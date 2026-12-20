@@ -10,8 +10,8 @@ import { deleteProject, getAssets, listProjects, loadProject, putAsset, saveProj
 import { openBoilFile, saveBoilFile } from '../storage/file';
 import { saveOrShare } from './share';
 import { el, safeStorage } from './tools';
-import { backupAll, backupDue, isBackupFile, readBackupLog, restoreBackup, writeBackupLog } from '../storage/backup';
-import { MOVE_HASH, NEW_HOME, isOldHome, newOrigin, parseMoveMessage, OLD_HOMES } from '../storage/move';
+import { RestoreStopped, backupAll, backupDue, isBackupFile, readBackupLog, restoreBackup, writeBackupLog, type RestoreResult } from '../storage/backup';
+import { MOVE_HASH, MOVE_WAIT_MS, NEW_HOME, isOldHome, newHomeIsUp, newOrigin, parseMoveMessage, OLD_HOMES } from '../storage/move';
 
 export interface ProjectsDeps {
   onOpen(id: string): void;
@@ -181,12 +181,15 @@ async function exportFile(id: string): Promise<void> {
   await saveOrShare(await saveBoilFile(p, assets), fileName(p.name));
 }
 
-const restoredText = (r: { added: number; updated: number; skipped: number }): string => {
+const restoredText = (r: RestoreResult): string => {
   const parts = [`${r.added} drawing${r.added === 1 ? '' : 's'} added`];
-  if (r.updated) parts.push(`${r.updated} updated`);
+  if (r.copied) parts.push(r.copied === 1 ? '1 other version added as a copy' : `${r.copied} other versions added as copies`);
   if (r.skipped) parts.push(`${r.skipped} already here`);
   return parts.join(', ');
 };
+/** What to say when a restore stops partway (storage full, say), or fails before anything arrived. */
+const stoppedText = (e: unknown, fallback: string): string =>
+  e instanceof RestoreStopped ? `${restoredText(e.done)}, then it stopped. The device may be full.` : fallback;
 /** "today", "yesterday", "5 days ago". */
 export const ago = (ms: number): string => {
   const d = Math.floor(ms / 86_400_000);
@@ -276,8 +279,10 @@ export function openProjectsScreen(root: HTMLElement, deps: ProjectsDeps): { clo
 
   async function importFile(f: File): Promise<void> {
     if (isVideoFile(f)) { await newFromVideo(f); return; }
-    if (deps.storageOk && await isBackupFile(f)) {
-      await guard(async () => { say(restoredText(await restoreBackup(f))); await refresh(); }, 'That backup did not open')();
+    // A single drawing is usually a .boil; only other files are checked for being a whole backup (it reads the file).
+    if (deps.storageOk && !/\.boil$/i.test(f.name) && await isBackupFile(f)) {
+      try { say(restoredText(await restoreBackup(f))); } catch (e) { console.error(e); say(stoppedText(e, 'That backup did not open')); }
+      await refresh().catch(() => {});
       return;
     }
     try {
@@ -375,26 +380,41 @@ export function openProjectsScreen(root: HTMLElement, deps: ProjectsDeps): { clo
   }
 
   /** The old address: opens the new one and sends it every drawing (see storage/move.ts). */
-  function moveDrawings(status: HTMLElement): void {
+  const moveStatus = el('p', 'bp-note bp-safety-status'); // made once, so a refresh mid-move keeps showing progress
+  let moving = false;
+  function moveDrawings(btn: HTMLButtonElement): void {
+    if (moving) return;
+    const status = moveStatus;
     const target = newOrigin();
+    const fallback = "Didn't connect. Tap Save a backup file, then open it in the new Boilpaint with Open file.";
     const w = window.open(NEW_HOME + MOVE_HASH, '_blank');
-    if (!w) { status.textContent = "The new Boilpaint didn't open. Use Save a backup file, then open it there."; return; }
+    if (!w) { status.textContent = fallback; return; }
+    moving = true;
+    btn.disabled = true;
     status.textContent = 'Opening the new Boilpaint…';
+    let answered = false;
+    const finish = () => { moving = false; btn.disabled = false; window.removeEventListener('message', onMsg); clearTimeout(timer); };
+    const timer = window.setTimeout(() => { if (!answered) { status.textContent = fallback; finish(); } }, MOVE_WAIT_MS);
     const onMsg = async (e: MessageEvent) => {
       if (e.origin !== target || e.source !== w) return;
       const m = parseMoveMessage(e.data);
       if (!m) return;
       if (m.type === 'boilpaint-move-ready') {
-        status.textContent = 'Packing your drawings…';
-        try { const { blob } = await backupAll(); w.postMessage({ type: 'boilpaint-move', backup: blob }, target); status.textContent = 'Sending…'; }
-        catch (err) { console.error(err); status.textContent = 'Could not pack the drawings. Try Save a backup file.'; window.removeEventListener('message', onMsg); }
+        if (answered) return;
+        answered = true;
+        clearTimeout(timer);
+        try {
+          const { blob } = await backupAll((d, n) => { status.textContent = `Packing your drawings… ${d} of ${n}`; });
+          w.postMessage({ type: 'boilpaint-move', backup: blob }, target);
+          status.textContent = 'Sending…';
+        } catch (err) { console.error(err); status.textContent = 'Could not pack the drawings. Try Save a backup file.'; finish(); }
       } else if (m.type === 'boilpaint-move-done') {
         status.textContent = `Moved: ${restoredText(m)}. Use the new Boilpaint from now on; these copies stay here too.`;
         writeBackupLog(safeStorage(), { ...readBackupLog(safeStorage()), lastBackup: Date.now() });
-        window.removeEventListener('message', onMsg);
+        finish();
       } else if (m.type === 'boilpaint-move-failed') {
-        status.textContent = "The new Boilpaint couldn't take them. Try Save a backup file.";
-        window.removeEventListener('message', onMsg);
+        status.textContent = "The new Boilpaint couldn't take them all. Try Save a backup file.";
+        finish();
       }
     };
     window.addEventListener('message', onMsg);
@@ -410,12 +430,20 @@ export function openProjectsScreen(root: HTMLElement, deps: ProjectsDeps): { clo
       safety.hidden = false;
     };
     if (isOldHome(location.origin)) {
-      const status = el('p', 'bp-note bp-safety-status');
+      // Only once the new home is up (never a card that leads to a missing page), and only with drawings to move.
+      if (!metas.length || !(await newHomeIsUp()) || disposed) { safety.hidden = true; return; }
+      const move: HTMLButtonElement = button('Move my drawings', 'primary', () => moveDrawings(move));
+      move.disabled = moving;
       card('Boilpaint has a new home',
         'Other apps on this address could wipe your drawings. Move them to the new Boilpaint, where only Boilpaint keeps them.',
-        button('Move my drawings', 'primary', () => moveDrawings(status)),
-        button('Save a backup file', '', () => void backUp()));
-      safety.appendChild(status);
+        move, button('Save a backup file', '', () => void backUp()));
+      safety.appendChild(moveStatus);
+      return;
+    }
+    if (location.hash === MOVE_HASH && !window.opener) {
+      // Opened from the old Boilpaint, but the link to it was cut (an installed app opens links elsewhere): use the file.
+      card('Bring your drawings over', 'In the old Boilpaint, tap Save a backup file. Then open that file here.',
+        button('Open the backup file', 'primary', () => fileInput.click()));
       return;
     }
     const persisted = (await navigator.storage?.persisted?.().catch(() => false)) ?? false;
@@ -462,18 +490,26 @@ export function openProjectsScreen(root: HTMLElement, deps: ProjectsDeps): { clo
   refresh().catch((e) => { console.error(e); say('Could not load your drawings'); });
 
   // The new address, opened by the old one to receive the drawings.
+  // Only from the very window that opened this one, once, within a few minutes of opening.
+  const moveOpenedAt = Date.now();
+  let moveTaken = false;
   const onMoveIn = async (e: MessageEvent) => {
-    if (!OLD_HOMES.includes(e.origin) || e.origin === location.origin || !e.source) return;
+    if (moveTaken || !OLD_HOMES.includes(e.origin) || e.origin === location.origin || !e.source || e.source !== window.opener) return;
+    if (Date.now() - moveOpenedAt > 5 * 60_000) return;
     const m = parseMoveMessage(e.data);
     if (m?.type !== 'boilpaint-move') return;
+    moveTaken = true;
+    window.removeEventListener('message', onMoveIn);
     const reply = (msg: unknown) => (e.source as Window).postMessage(msg, e.origin);
+    say('Bringing your drawings over…');
     try {
       const r = await restoreBackup(m.backup);
       reply({ type: 'boilpaint-move-done', ...r });
+      writeBackupLog(safeStorage(), { ...readBackupLog(safeStorage()), lastBackup: Date.now() }); // the old site still has them
       say(`Welcome! ${restoredText(r)}`);
-      history.replaceState(null, '', location.pathname + location.search);
-      await refresh();
-    } catch (err) { console.error(err); reply({ type: 'boilpaint-move-failed' }); say("Your drawings didn't arrive"); }
+    } catch (err) { console.error(err); reply({ type: 'boilpaint-move-failed' }); say(stoppedText(err, "Your drawings didn't arrive")); }
+    history.replaceState(null, '', location.pathname + location.search);
+    await refresh().catch(() => {});
   };
   if (location.hash === MOVE_HASH && window.opener && deps.storageOk) {
     window.addEventListener('message', onMoveIn);

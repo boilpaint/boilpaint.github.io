@@ -74,6 +74,18 @@ export async function saveProject(p: Project, thumb?: Blob): Promise<void> {
   await tx.done;
 }
 
+/** Stores a restored drawing, its pictures and its row in one transaction: all of it, or (storage full) none of it. */
+export async function restoreDrawing(p: Project, assets: Map<string, Blob>, thumb?: Blob): Promise<void> {
+  const db = await openDb();
+  const tx = db.transaction(['projects', 'meta', 'assets'], 'readwrite');
+  for (const [id, blob] of assets) void tx.objectStore('assets').put(blob, `${p.id}/${id}`);
+  void tx.objectStore('projects').put(p, p.id);
+  const row: ProjectMeta = { id: p.id, name: p.name, updatedAt: p.updatedAt };
+  if (thumb) row.thumb = thumb;
+  void tx.objectStore('meta').put(row, p.id);
+  await tx.done;
+}
+
 export async function deleteProject(id: string): Promise<void> {
   const db = await openDb();
   const tx = db.transaction(['projects', 'meta', 'assets'], 'readwrite');

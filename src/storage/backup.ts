@@ -1,40 +1,55 @@
-import { strFromU8, strToU8, unzipSync, zipSync, type Zippable } from 'fflate';
-import { getAssets, listProjects, loadProject, putAsset, saveProject } from './db';
-import { openBoilFile, saveBoilFile } from './file';
+import { Zip, ZipPassThrough, strFromU8, strToU8, unzipSync } from 'fflate';
+import { getAssets, listProjects, loadProject, restoreDrawing } from './db';
+import { openBoilFile, saveBoilBytes } from './file';
 import { makeThumb } from './thumb';
 import { assetsToDecode } from '../model/assets';
+import type { Project } from '../model/types';
 
 /**
  * One file with every drawing on this device: a zip of backup.json plus drawings/<n>.boil (each a normal .boil file).
- * Drawings live only on the device, so this file is their one copy elsewhere. Restoring keeps each drawing's id, so
- * restoring twice adds nothing, and a drawing changed since the backup keeps its newer copy.
+ * Drawings live only on the device, so this file is their one copy elsewhere.
+ * Restoring keeps each drawing's id and never replaces one: a drawing already here is left as it is, and a different
+ * version of it from the backup comes in beside it as "<name> (from backup)", once.
+ * Both directions work one drawing at a time, so a tablet holds about one drawing in memory, not the whole backup.
  */
 const FORMAT = 'boilpaint-backup';
 const MAX_DRAWINGS = 5000;
+const MAX_ENTRY = 600 * 1024 * 1024; // one .boil is at most 512 MiB (file.ts)
 
-export async function backupAll(): Promise<{ blob: Blob; count: number }> {
+export async function backupAll(onProgress?: (done: number, total: number) => void): Promise<{ blob: Blob; count: number }> {
   const metas = await listProjects();
-  const files: Zippable = {};
+  const chunks: Uint8Array[] = [];
+  let failed: unknown = null;
+  const zip = new Zip((err, chunk) => { if (err) failed = err; else chunks.push(chunk); });
+  const put = (name: string, bytes: Uint8Array) => { const f = new ZipPassThrough(name); zip.add(f); f.push(bytes, true); };
   let count = 0;
   for (const m of metas) {
     const [p, assets] = await Promise.all([loadProject(m.id), getAssets(m.id)]);
     if (!p) continue;
-    const boil = await saveBoilFile(p, assets);
-    files[`drawings/${String(count).padStart(4, '0')}.boil`] = [new Uint8Array(await boil.arrayBuffer()), { level: 0 }]; // already zipped
+    put(`drawings/${String(count).padStart(4, '0')}.boil`, await saveBoilBytes(p, assets)); // already zipped: stored as is
     count++;
+    onProgress?.(count, metas.length);
+    if (failed) throw failed;
   }
-  files['backup.json'] = [strToU8(JSON.stringify({ format: FORMAT, version: 1, count, createdAt: Date.now() })), { level: 6 }];
-  return { blob: new Blob([zipSync(files) as BlobPart], { type: 'application/zip' }), count };
+  put('backup.json', strToU8(JSON.stringify({ format: FORMAT, version: 1, count, createdAt: Date.now() })));
+  zip.end();
+  if (failed) throw failed;
+  return { blob: new Blob(chunks as BlobPart[], { type: 'application/zip' }), count };
 }
 
-function entriesOf(bytes: Uint8Array): Record<string, Uint8Array> | null {
+/** The drawing entries of a backup (names only; nothing big is unpacked), or null when it isn't one. */
+function backupEntries(bytes: Uint8Array): string[] | null {
   try {
-    let n = 0;
-    const out = unzipSync(bytes, { filter: (f) => { if (++n > MAX_DRAWINGS + 1) throw new Error('too many'); return f.name === 'backup.json' || /^drawings\/\d{1,6}\.boil$/.test(f.name); } });
-    const head = out['backup.json'];
+    const names: string[] = [];
+    const head = unzipSync(bytes, {
+      filter: (f) => {
+        if (/^drawings\/\d{1,6}\.boil$/.test(f.name)) { if (names.length >= MAX_DRAWINGS) throw new Error('too many'); names.push(f.name); return false; }
+        return f.name === 'backup.json' && f.originalSize < 4096;
+      },
+    })['backup.json'];
     if (!head) return null;
     const doc = JSON.parse(strFromU8(head)) as { format?: unknown; version?: unknown };
-    return doc.format === FORMAT && doc.version === 1 ? out : null;
+    return doc.format === FORMAT && doc.version === 1 ? names : null;
   } catch {
     return null;
   }
@@ -42,41 +57,59 @@ function entriesOf(bytes: Uint8Array): Record<string, Uint8Array> | null {
 
 /** Whether this file is a whole backup (not a single drawing). */
 export async function isBackupFile(blob: Blob): Promise<boolean> {
-  return entriesOf(new Uint8Array(await blob.arrayBuffer())) !== null;
+  return backupEntries(new Uint8Array(await blob.arrayBuffer())) !== null;
 }
 
-export type RestoreStep = 'add' | 'update' | 'skip';
-/** For each incoming drawing: add it (new here), update it (the backup's copy is newer) or skip it. Pure. */
+export type RestoreStep = 'add' | 'copy' | 'skip';
+/** The id a different version of drawing p gets when it comes in beside the one already here. Pure. */
+export const copyId = (p: { id: string; updatedAt: number }): string => `${p.id}-from-${p.updatedAt}`;
+/**
+ * For each incoming drawing: add it (new here), skip it (this very version, or its copy, is already here), or copy it
+ * (a different version is here: it comes in beside it under copyId). Never replace. Pure.
+ */
 export function restorePlan(have: { id: string; updatedAt: number }[], incoming: { id: string; updatedAt: number }[]): RestoreStep[] {
   const byId = new Map(have.map((h) => [h.id, h.updatedAt]));
   return incoming.map((p) => {
     const t = byId.get(p.id);
-    return t === undefined ? 'add' : p.updatedAt > t ? 'update' : 'skip';
+    if (t === undefined) return 'add';
+    return t === p.updatedAt || byId.has(copyId(p)) ? 'skip' : 'copy';
   });
 }
 
+export interface RestoreResult { added: number; copied: number; skipped: number }
+/** Thrown when restoring stops partway (storage full, say): `done` says what arrived before it stopped. */
+export class RestoreStopped extends Error {
+  constructor(public done: RestoreResult, cause: unknown) { super('restore stopped', { cause }); }
+}
+
 /** Puts a backup's drawings on this device (see restorePlan). A drawing that doesn't open is counted as skipped. */
-export async function restoreBackup(blob: Blob): Promise<{ added: number; updated: number; skipped: number }> {
-  const entries = entriesOf(new Uint8Array(await blob.arrayBuffer()));
-  if (!entries) throw new Error('Not a Boilpaint backup');
+export async function restoreBackup(blob: Blob): Promise<RestoreResult> {
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  const names = backupEntries(bytes);
+  if (!names) throw new Error('Not a Boilpaint backup');
   const have = await listProjects();
-  const r = { added: 0, updated: 0, skipped: 0 };
-  for (const [name, bytes] of Object.entries(entries)) {
-    if (name === 'backup.json') continue;
+  const r: RestoreResult = { added: 0, copied: 0, skipped: 0 };
+  for (const name of names) {
     let d: Awaited<ReturnType<typeof openBoilFile>>;
-    try { d = await openBoilFile(new Blob([bytes as BlobPart]), { keepId: true }); } catch { r.skipped++; continue; }
-    const [step] = restorePlan(have, [d.project]);
+    try {
+      const one = unzipSync(bytes, { filter: (f) => f.name === name && f.originalSize <= MAX_ENTRY })[name];
+      if (!one) { r.skipped++; continue; }
+      d = await openBoilFile(new Blob([one as BlobPart]), { keepId: true });
+    } catch { r.skipped++; continue; }
+    const p0: Project = { ...d.project, updatedAt: Math.min(d.project.updatedAt, Date.now()) }; // a clock ahead can't win later
+    const [step] = restorePlan(have, [p0]);
     if (step === 'skip') { r.skipped++; continue; }
-    for (const [id, b] of d.assets) await putAsset(d.project.id, id, b);
-    await saveProject(d.project, await previewOf(d.project, d.assets));
-    have.push({ id: d.project.id, name: d.project.name, updatedAt: d.project.updatedAt });
-    r[step === 'add' ? 'added' : 'updated']++;
+    const p = step === 'add' ? p0 : { ...p0, id: copyId(p0), name: `${p0.name} (from backup)` };
+    try { await restoreDrawing(p, d.assets, await previewOf(p, d.assets)); } catch (e) { throw new RestoreStopped(r, e); }
+    have.push({ id: p.id, name: p.name, updatedAt: p.updatedAt });
+    if (step === 'copy') have.push({ id: copyId(p0), name: p.name, updatedAt: p0.updatedAt });
+    r[step === 'add' ? 'added' : 'copied']++;
   }
   return r;
 }
 
 /** The drawing's little picture for the drawings screen (a .boil file doesn't carry one). None where it can't be drawn. */
-async function previewOf(p: Parameters<typeof makeThumb>[0], blobs: Map<string, Blob>): Promise<Blob | undefined> {
+async function previewOf(p: Project, blobs: Map<string, Blob>): Promise<Blob | undefined> {
   if (typeof OffscreenCanvas === 'undefined' || typeof createImageBitmap === 'undefined') return undefined;
   const bitmaps = new Map<string, ImageBitmap>();
   try {

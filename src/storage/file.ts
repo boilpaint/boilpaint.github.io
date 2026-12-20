@@ -10,6 +10,11 @@ const NOT_BOIL = 'Not a Boilpaint file';
 
 /** A .boil file is a zip: project.json ({format, version, project}) plus assets/<id>.png. */
 export async function saveBoilFile(p: Project, assets: Map<string, Blob>): Promise<Blob> {
+  return new Blob([await saveBoilBytes(p, assets) as BlobPart], { type: 'application/zip' });
+}
+
+/** The .boil file's bytes (for packing many into one backup without another copy). */
+export async function saveBoilBytes(p: Project, assets: Map<string, Blob>): Promise<Uint8Array> {
   const files: Zippable = {
     'project.json': [strToU8(JSON.stringify({ format: 'boilpaint', version: 1, project: p })), { level: 6 }],
   };
@@ -17,7 +22,7 @@ export async function saveBoilFile(p: Project, assets: Map<string, Blob>): Promi
   // Every asset is named .png, though video frames are JPEG bytes: createImageBitmap sniffs the real type.
   const used = referencedAssets(p);
   for (const [id, blob] of assets) if (used.has(id)) files[`assets/${id}.png`] = [new Uint8Array(await blob.arrayBuffer()), { level: 0 }];
-  return new Blob([zipSync(files) as BlobPart], { type: 'application/zip' });
+  return zipSync(files);
 }
 
 const MAX_ENTRIES = 2000;
@@ -122,6 +127,6 @@ export async function openBoilFile(blob: Blob, opts: { keepId?: boolean } = {}):
     if (bytes.length > MAX_ASSET || total > MAX_TOTAL) throw new Error(NOT_BOIL);
     assets.set(name.slice(7, -4), new Blob([bytes as BlobPart], { type: 'image/png' }));
   }
-  const keep = opts.keepId && typeof project.id === 'string' && /^[\w-]{1,64}$/.test(project.id);
+  const keep = opts.keepId && typeof project.id === 'string' && /^[\w-]{1,128}$/.test(project.id);
   return { project: keep ? project : { ...project, id: newId() }, assets };
 }

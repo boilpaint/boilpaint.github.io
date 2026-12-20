@@ -13,6 +13,7 @@ const drawing = (name: string, mask?: string): Project => {
 
 describe('backup of every drawing', () => {
   test('backs up all drawings with their pictures, and restores them with the same ids', async () => {
+    for (const m of await listProjects()) await deleteProject(m.id);
     const a = drawing('Lyon', 'm1'), b = drawing('Paris');
     await saveProject(a); await saveProject(b);
     await putAsset(a.id, 'm1', new Blob([new Uint8Array([1, 2, 3])]));
@@ -23,13 +24,14 @@ describe('backup of every drawing', () => {
     // a fresh device (every drawing gone), then restore
     for (const m of await listProjects()) await deleteProject(m.id);
     expect(await listProjects()).toEqual([]);
+    expect(await listProjects()).toEqual([]);
     const r = await restoreBackup(blob);
-    expect(r).toEqual({ added: 2, updated: 0, skipped: 0 });
+    expect(r).toEqual({ added: 2, copied: 0, skipped: 0 });
     expect((await listProjects()).map((m) => m.name).sort()).toEqual(['Lyon', 'Paris']);
     expect((await loadProject(a.id))!.name).toBe('Lyon');
     expect([...(await getAssets(a.id)).keys()]).toEqual(['m1']);
     // restoring the same backup again adds nothing
-    expect(await restoreBackup(blob)).toEqual({ added: 0, updated: 0, skipped: 2 });
+    expect(await restoreBackup(blob)).toEqual({ added: 0, copied: 0, skipped: 2 });
   });
 
   test('a single drawing file is not a backup', async () => {
@@ -39,10 +41,23 @@ describe('backup of every drawing', () => {
   });
 });
 
-test('restore keeps the newer copy of a drawing', () => {
-  const have = [{ id: 'a', updatedAt: 10 }, { id: 'b', updatedAt: 10 }];
-  expect(restorePlan(have, [{ id: 'a', updatedAt: 5 }, { id: 'b', updatedAt: 20 }, { id: 'c', updatedAt: 1 }]))
-    .toEqual(['skip', 'update', 'add']);
+test('restore never replaces a drawing: a different version comes in as a copy, once', () => {
+  const have = [{ id: 'a', updatedAt: 10 }, { id: 'b', updatedAt: 10 }, { id: 'b-from-20', updatedAt: 20 }];
+  expect(restorePlan(have, [{ id: 'a', updatedAt: 10 }, { id: 'a', updatedAt: 99 }, { id: 'b', updatedAt: 20 }, { id: 'c', updatedAt: 1 }]))
+    .toEqual(['skip', 'copy', 'skip', 'add']);
+});
+
+test('a drawing edited after the backup keeps its edits; the backup version arrives as a copy', async () => {
+  for (const m of await listProjects()) await deleteProject(m.id);
+  const x = drawing('Paris');
+  await saveProject(x);
+  const { blob } = await backupAll();
+  await saveProject({ ...x, name: 'Paris (edited)', updatedAt: x.updatedAt + 5000 });
+  expect(await restoreBackup(blob)).toMatchObject({ added: 0, copied: 1 });
+  const names = (await listProjects()).map((m) => m.name);
+  expect(names).toContain('Paris (edited)');
+  expect(names).toContain('Paris (from backup)');
+  expect(await restoreBackup(blob)).toMatchObject({ added: 0, copied: 0, skipped: 1 }); // not a second copy
 });
 
 describe('backup reminder', () => {
