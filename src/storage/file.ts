@@ -10,6 +10,11 @@ const NOT_BOIL = 'Not a Boilpaint file';
 
 /** A .boil file is a zip: project.json ({format, version, project}) plus assets/<id>.png. */
 export async function saveBoilFile(p: Project, assets: Map<string, Blob>): Promise<Blob> {
+  return new Blob([await saveBoilBytes(p, assets) as BlobPart], { type: 'application/zip' });
+}
+
+/** The .boil file's bytes (for packing many into one backup without another copy). */
+export async function saveBoilBytes(p: Project, assets: Map<string, Blob>): Promise<Uint8Array> {
   const files: Zippable = {
     'project.json': [strToU8(JSON.stringify({ format: 'boilpaint', version: 1, project: p })), { level: 6 }],
   };
@@ -17,7 +22,7 @@ export async function saveBoilFile(p: Project, assets: Map<string, Blob>): Promi
   // Every asset is named .png, though video frames are JPEG bytes: createImageBitmap sniffs the real type.
   const used = referencedAssets(p);
   for (const [id, blob] of assets) if (used.has(id)) files[`assets/${id}.png`] = [new Uint8Array(await blob.arrayBuffer()), { level: 0 }];
-  return new Blob([zipSync(files) as BlobPart], { type: 'application/zip' });
+  return zipSync(files);
 }
 
 const MAX_ENTRIES = 2000;
@@ -89,7 +94,8 @@ export function sanitizeProject(x: unknown): Project | null {
   });
 }
 
-export async function openBoilFile(blob: Blob): Promise<{ project: Project; assets: Map<string, Blob> }> {
+/** keepId: keep the drawing's own id (restoring a backup), instead of a new one (opening a file as a new drawing). */
+export async function openBoilFile(blob: Blob, opts: { keepId?: boolean } = {}): Promise<{ project: Project; assets: Map<string, Blob> }> {
   let entries: Record<string, Uint8Array>;
   let doc: { format?: unknown; version?: unknown; project?: unknown };
   try {
@@ -121,5 +127,6 @@ export async function openBoilFile(blob: Blob): Promise<{ project: Project; asse
     if (bytes.length > MAX_ASSET || total > MAX_TOTAL) throw new Error(NOT_BOIL);
     assets.set(name.slice(7, -4), new Blob([bytes as BlobPart], { type: 'image/png' }));
   }
-  return { project: { ...project, id: newId() }, assets };
+  const keep = opts.keepId && typeof project.id === 'string' && /^[\w-]{1,128}$/.test(project.id);
+  return { project: keep ? project : { ...project, id: newId() }, assets };
 }
