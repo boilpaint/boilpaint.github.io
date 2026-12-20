@@ -89,7 +89,8 @@ export function sanitizeProject(x: unknown): Project | null {
   });
 }
 
-export async function openBoilFile(blob: Blob): Promise<{ project: Project; assets: Map<string, Blob> }> {
+/** keepId: keep the drawing's own id (restoring a backup), instead of a new one (opening a file as a new drawing). */
+export async function openBoilFile(blob: Blob, opts: { keepId?: boolean } = {}): Promise<{ project: Project; assets: Map<string, Blob> }> {
   let entries: Record<string, Uint8Array>;
   let doc: { format?: unknown; version?: unknown; project?: unknown };
   try {
@@ -121,5 +122,6 @@ export async function openBoilFile(blob: Blob): Promise<{ project: Project; asse
     if (bytes.length > MAX_ASSET || total > MAX_TOTAL) throw new Error(NOT_BOIL);
     assets.set(name.slice(7, -4), new Blob([bytes as BlobPart], { type: 'image/png' }));
   }
-  return { project: { ...project, id: newId() }, assets };
+  const keep = opts.keepId && typeof project.id === 'string' && /^[\w-]{1,64}$/.test(project.id);
+  return { project: keep ? project : { ...project, id: newId() }, assets };
 }

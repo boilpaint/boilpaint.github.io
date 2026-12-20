@@ -782,7 +782,16 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bp-bg)
 .bp-place-preview { width: 68px; height: 68px; display: grid; place-items: center; }
 .bp-place-art { position: relative; background: var(--bp-field); outline: 1.5px solid var(--bp-line2); overflow: hidden; }
 .bp-place-pic { position: absolute; background: color-mix(in srgb, var(--bp-accent) 55%, transparent); }
-.bp-phead-btns { display: flex; gap: 8px; align-items: center; }
+.bp-phead-btns { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; justify-content: flex-end; }
+/* the card above the drawings: move to the new home, storage warning, backup reminder */
+.bp-safety {
+  display: flex; flex-direction: column; gap: 8px; margin-bottom: 14px; padding: 14px 16px;
+  background: var(--bp-panel); border: 2px solid var(--bp-accent); border-radius: 16px;
+}
+.bp-safety[hidden] { display: none; }
+.bp-safety-title { font-weight: 600; font-size: 17px; }
+.bp-safety-btns { display: flex; gap: 8px; flex-wrap: wrap; }
+.bp-safety-status:empty { display: none; }
 
 /* ---- animation view: the timeline docked along the bottom ---- */
 .bp-timeline { display: none; }

@@ -9,7 +9,9 @@ import type { Project } from '../model/types';
 import { deleteProject, getAssets, listProjects, loadProject, putAsset, saveProject, type ProjectMeta } from '../storage/db';
 import { openBoilFile, saveBoilFile } from '../storage/file';
 import { saveOrShare } from './share';
-import { el } from './tools';
+import { el, safeStorage } from './tools';
+import { backupAll, backupDue, isBackupFile, readBackupLog, restoreBackup, writeBackupLog } from '../storage/backup';
+import { MOVE_HASH, NEW_HOME, isOldHome, newOrigin, parseMoveMessage, OLD_HOMES } from '../storage/move';
 
 export interface ProjectsDeps {
   onOpen(id: string): void;
@@ -179,6 +181,18 @@ async function exportFile(id: string): Promise<void> {
   await saveOrShare(await saveBoilFile(p, assets), fileName(p.name));
 }
 
+const restoredText = (r: { added: number; updated: number; skipped: number }): string => {
+  const parts = [`${r.added} drawing${r.added === 1 ? '' : 's'} added`];
+  if (r.updated) parts.push(`${r.updated} updated`);
+  if (r.skipped) parts.push(`${r.skipped} already here`);
+  return parts.join(', ');
+};
+/** "today", "yesterday", "5 days ago". */
+export const ago = (ms: number): string => {
+  const d = Math.floor(ms / 86_400_000);
+  return d <= 0 ? 'today' : d === 1 ? 'yesterday' : `${d} days ago`;
+};
+
 export function nextDrawingName(names: string[]): string {
   let n = 0;
   for (const name of names) {
@@ -209,14 +223,17 @@ export function openProjectsScreen(root: HTMLElement, deps: ProjectsDeps): { clo
   // Drive and chat apps often label .boil files as octet-stream; listing it keeps them pickable. The contents are checked on open.
   fileInput.accept = '.boil,application/zip,application/octet-stream,video/*';
   fileInput.hidden = true;
+  const backupBtn = button('Back up all', 'bp-openfile', () => void backUp());
   const headBtns = el('div', 'bp-phead-btns');
-  headBtns.append(importBtn, openBtn);
+  headBtns.append(importBtn, openBtn, backupBtn);
   head.append(headBtns, fileInput, mediaInput);
   const grid = el('div', 'bp-pgrid');
   const toast = el('div', 'bp-toast');
   screen.append(head);
   if (!deps.storageOk) screen.appendChild(el('div', 'bp-notice', "Storage unavailable — drawings won't be kept; use Save file."));
-  screen.append(grid, toast);
+  const safety = el('div', 'bp-safety');
+  safety.hidden = true;
+  screen.append(safety, grid, toast);
   root.appendChild(screen);
 
   let urls: string[] = [];
@@ -259,6 +276,10 @@ export function openProjectsScreen(root: HTMLElement, deps: ProjectsDeps): { clo
 
   async function importFile(f: File): Promise<void> {
     if (isVideoFile(f)) { await newFromVideo(f); return; }
+    if (deps.storageOk && await isBackupFile(f)) {
+      await guard(async () => { say(restoredText(await restoreBackup(f))); await refresh(); }, 'That backup did not open')();
+      return;
+    }
     try {
       const { project, assets } = await openBoilFile(f);
       const now = Date.now();
@@ -337,6 +358,83 @@ export function openProjectsScreen(root: HTMLElement, deps: ProjectsDeps): { clo
     return t;
   }
 
+  /** Saves every drawing as one file (share sheet or download) and remembers when, for the reminder. */
+  async function backUp(): Promise<void> {
+    if (!deps.storageOk) { say('Storage unavailable: use Save file on each drawing'); return; }
+    backupBtn.disabled = true;
+    try {
+      say('Packing your drawings…');
+      const { blob, count } = await backupAll();
+      if (!count) { say('No drawings to back up yet'); return; }
+      if (await saveOrShare(blob, `boilpaint-backup-${new Date().toISOString().slice(0, 10)}.zip`)) {
+        writeBackupLog(safeStorage(), { ...readBackupLog(safeStorage()), lastBackup: Date.now() });
+        say(`Backed up ${count} drawing${count === 1 ? '' : 's'}`);
+        void showSafety();
+      }
+    } catch (e) { console.error(e); say('Could not make the backup'); } finally { backupBtn.disabled = false; }
+  }
+
+  /** The old address: opens the new one and sends it every drawing (see storage/move.ts). */
+  function moveDrawings(status: HTMLElement): void {
+    const target = newOrigin();
+    const w = window.open(NEW_HOME + MOVE_HASH, '_blank');
+    if (!w) { status.textContent = "The new Boilpaint didn't open. Use Save a backup file, then open it there."; return; }
+    status.textContent = 'Opening the new Boilpaint…';
+    const onMsg = async (e: MessageEvent) => {
+      if (e.origin !== target || e.source !== w) return;
+      const m = parseMoveMessage(e.data);
+      if (!m) return;
+      if (m.type === 'boilpaint-move-ready') {
+        status.textContent = 'Packing your drawings…';
+        try { const { blob } = await backupAll(); w.postMessage({ type: 'boilpaint-move', backup: blob }, target); status.textContent = 'Sending…'; }
+        catch (err) { console.error(err); status.textContent = 'Could not pack the drawings. Try Save a backup file.'; window.removeEventListener('message', onMsg); }
+      } else if (m.type === 'boilpaint-move-done') {
+        status.textContent = `Moved: ${restoredText(m)}. Use the new Boilpaint from now on; these copies stay here too.`;
+        writeBackupLog(safeStorage(), { ...readBackupLog(safeStorage()), lastBackup: Date.now() });
+        window.removeEventListener('message', onMsg);
+      } else if (m.type === 'boilpaint-move-failed') {
+        status.textContent = "The new Boilpaint couldn't take them. Try Save a backup file.";
+        window.removeEventListener('message', onMsg);
+      }
+    };
+    window.addEventListener('message', onMsg);
+  }
+
+  /** The card above the drawings: the move (on the old address), else a storage warning or a backup reminder. */
+  async function showSafety(): Promise<void> {
+    if (disposed || !deps.storageOk) return;
+    const card = (title: string, note: string, ...btns: HTMLElement[]) => {
+      const row = el('div', 'bp-safety-btns');
+      row.append(...btns);
+      safety.replaceChildren(el('div', 'bp-safety-title', title), el('p', 'bp-note', note), row);
+      safety.hidden = false;
+    };
+    if (isOldHome(location.origin)) {
+      const status = el('p', 'bp-note bp-safety-status');
+      card('Boilpaint has a new home',
+        'Other apps on this address could wipe your drawings. Move them to the new Boilpaint, where only Boilpaint keeps them.',
+        button('Move my drawings', 'primary', () => moveDrawings(status)),
+        button('Save a backup file', '', () => void backUp()));
+      safety.appendChild(status);
+      return;
+    }
+    const persisted = (await navigator.storage?.persisted?.().catch(() => false)) ?? false;
+    const now = Date.now(), log = readBackupLog(safeStorage());
+    if (metas.length && !log.firstSeen) writeBackupLog(safeStorage(), { ...log, firstSeen: (log.firstSeen = now) });
+    const lastChange = Math.max(0, ...metas.map((m) => m.updatedAt));
+    const due = backupDue({ drawings: metas.length, lastChange, lastBackup: log.lastBackup, firstSeen: log.firstSeen, now });
+    const changed = metas.filter((m) => m.updatedAt > log.lastBackup).length;
+    const last = log.lastBackup ? `Last backup: ${ago(now - log.lastBackup)}.` : 'No backup yet.';
+    const backNow = button('Back up now', 'primary', () => void backUp());
+    if (disposed) return;
+    if (!persisted && metas.length && (due || !log.lastBackup)) { // a recent backup protects them too
+      card("Your drawings aren't protected yet",
+        `Chrome may clear them when the device runs low on space. Install Boilpaint (⋮ → Install app) and keep a backup. ${last}`, backNow);
+    } else if (due) {
+      card('Time for a backup', `${last} ${changed} drawing${changed === 1 ? '' : 's'} changed since.`, backNow);
+    } else safety.hidden = true;
+  }
+
   async function refresh(): Promise<void> {
     metas = deps.storageOk ? await listProjects() : [];
     if (disposed) return;
@@ -358,13 +456,34 @@ export function openProjectsScreen(root: HTMLElement, deps: ProjectsDeps): { clo
     nt.append(nb, el('div', 'bp-tile-name', ' '));
     grid.appendChild(nt);
     for (const m of metas) grid.appendChild(tile(m));
-    if (!metas.length) grid.appendChild(el('p', 'bp-empty', 'Nothing here yet. Tap New to start your first wobbly drawing, or open a .boil file.'));
+    if (!metas.length) grid.appendChild(el('p', 'bp-empty', 'Nothing here yet. Tap New to start your first wobbly drawing, or open a .boil file or backup.'));
+    void showSafety();
   }
   refresh().catch((e) => { console.error(e); say('Could not load your drawings'); });
+
+  // The new address, opened by the old one to receive the drawings.
+  const onMoveIn = async (e: MessageEvent) => {
+    if (!OLD_HOMES.includes(e.origin) || e.origin === location.origin || !e.source) return;
+    const m = parseMoveMessage(e.data);
+    if (m?.type !== 'boilpaint-move') return;
+    const reply = (msg: unknown) => (e.source as Window).postMessage(msg, e.origin);
+    try {
+      const r = await restoreBackup(m.backup);
+      reply({ type: 'boilpaint-move-done', ...r });
+      say(`Welcome! ${restoredText(r)}`);
+      history.replaceState(null, '', location.pathname + location.search);
+      await refresh();
+    } catch (err) { console.error(err); reply({ type: 'boilpaint-move-failed' }); say("Your drawings didn't arrive"); }
+  };
+  if (location.hash === MOVE_HASH && window.opener && deps.storageOk) {
+    window.addEventListener('message', onMoveIn);
+    for (const o of OLD_HOMES) { try { (window.opener as Window).postMessage({ type: 'boilpaint-move-ready' }, o); } catch { /* not that one */ } }
+  }
 
   return {
     close() {
       disposed = true;
+      window.removeEventListener('message', onMoveIn);
       for (const u of urls) URL.revokeObjectURL(u);
       clearTimeout(toastTimer);
       document.querySelector('.bp-menu')?.remove();
