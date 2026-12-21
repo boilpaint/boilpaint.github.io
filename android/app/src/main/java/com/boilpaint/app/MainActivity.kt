@@ -1,8 +1,10 @@
 package com.boilpaint.app
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.net.Uri
 import android.os.Build
@@ -87,7 +89,13 @@ class MainActivity : Activity() {
 
     if (Build.VERSION.SDK_INT >= 33) {
       onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT) { handleBack() }
+      // For the "Boilpaint x.y.z is ready" notification.
+      if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+        requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 3)
+      }
     }
+    Updater.schedule(this)
+    Updater.checkSoon(this)
     handleIncoming(intent)
   }
 
