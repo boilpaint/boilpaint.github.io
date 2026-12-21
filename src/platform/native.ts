@@ -45,6 +45,23 @@ export function onNative(fn: (e: NativeEvent) => void): () => void {
   return () => window.removeEventListener(NATIVE_EVENT, h);
 }
 
+/**
+ * Files opened or shared into the app can arrive before the drawings screen is up (at launch) or while a
+ * drawing is open. They wait here until a screen calls handleOpened, which takes them all and the ones after.
+ */
+type Opened = Extract<NativeEvent, { type: 'opened' }>;
+const waitingOpened: Opened[] = [];
+let openedHandler: ((e: Opened) => void) | null = null;
+onNative((e) => {
+  if (e.type !== 'opened') return;
+  if (openedHandler) openedHandler(e); else waitingOpened.push(e);
+});
+export function handleOpened(fn: (e: Opened) => void): () => void {
+  openedHandler = fn;
+  for (const e of waitingOpened.splice(0)) fn(e);
+  return () => { if (openedHandler === fn) openedHandler = null; };
+}
+
 function toBase64(bytes: Uint8Array): string {
   let s = '';
   for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
