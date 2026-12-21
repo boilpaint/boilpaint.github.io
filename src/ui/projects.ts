@@ -11,6 +11,8 @@ import { openBoilFile, saveBoilFile } from '../storage/file';
 import { saveOrShare } from './share';
 import { el, safeStorage } from './tools';
 import { RestoreStopped, backupAll, backupDue, isBackupFile, readBackupLog, restoreBackup, writeBackupLog, type RestoreResult } from '../storage/backup';
+import { handleOpened, nativeBridge, onNative } from '../platform/native';
+import { autoBackupDue, readAutoLog, runAutoBackup } from '../storage/autobackup';
 import { MOVE_HASH, MOVE_WAIT_MS, NEW_HOME, isOldHome, newHomeIsUp, newOrigin, parseMoveMessage, OLD_HOMES } from '../storage/move';
 
 export interface ProjectsDeps {
@@ -204,6 +206,33 @@ export function nextDrawingName(names: string[]): string {
   }
   return `Drawing ${n + 1}`;
 }
+
+/**
+ * In the Android app: save a backup to the chosen folder when one is due (or `force`, right after a folder is picked).
+ * Runs one at a time; reads the drawings fresh, so it also works while a drawing is open.
+ */
+let autoRunning: Promise<'saved' | 'no-folder' | 'failed' | 'skipped'> | null = null;
+export function maybeAutoBackup(force = false): Promise<'saved' | 'no-folder' | 'failed' | 'skipped'> {
+  const bridge = nativeBridge();
+  if (!bridge) return Promise.resolve('skipped');
+  if (autoRunning) return autoRunning;
+  autoRunning = (async () => {
+    try {
+      if (!bridge.backupFolderName()) return 'no-folder';
+      const metas = await listProjects();
+      const lastChange = Math.max(0, ...metas.map((m) => m.updatedAt));
+      if (!metas.length || (!force && !autoBackupDue({ lastChange, lastAuto: readAutoLog(safeStorage()).lastAuto, now: Date.now() }))) return 'skipped';
+      return await runAutoBackup({ bridge, now: Date.now, storage: safeStorage(), backup: () => backupAll() });
+    } catch (e) {
+      console.warn('automatic backup', e);
+      return 'failed';
+    }
+  })();
+  const run = autoRunning;
+  void run.then(() => { if (autoRunning === run) autoRunning = null; }); // after the assignment, even if it finished at once
+  return run;
+}
+if (nativeBridge()) document.addEventListener('visibilitychange', () => { if (document.hidden) void maybeAutoBackup(); });
 
 /** Renders the projects screen into root; returns a teardown. */
 export function openProjectsScreen(root: HTMLElement, deps: ProjectsDeps): { close(): void } {
@@ -428,6 +457,7 @@ export function openProjectsScreen(root: HTMLElement, deps: ProjectsDeps): { clo
       row.append(...btns);
       safety.replaceChildren(el('div', 'bp-safety-title', title), el('p', 'bp-note', note), row);
       safety.hidden = false;
+      safety.classList.remove('quiet');
     };
     if (isOldHome(location.origin)) {
       // Only once the new home is up (never a card that leads to a missing page), and only with drawings to move.
@@ -444,6 +474,26 @@ export function openProjectsScreen(root: HTMLElement, deps: ProjectsDeps): { clo
       // Opened from the old Boilpaint, but the link to it was cut (an installed app opens links elsewhere): use the file.
       card('Bring your drawings over', 'In the old Boilpaint, tap Save a backup file. Then open that file here.',
         button('Open the backup file', 'primary', () => fileInput.click()));
+      return;
+    }
+    const app = nativeBridge();
+    if (app) {
+      // The Android app keeps drawings safe from Chrome; what matters here is the backup folder.
+      const folder = app.backupFolderName();
+      const auto = readAutoLog(safeStorage()), now = Date.now();
+      const lastChange = Math.max(0, ...metas.map((m) => m.updatedAt));
+      const choose = () => button('Choose a folder', 'primary', () => app.chooseBackupFolder());
+      if (!folder) {
+        card('Turn on automatic backups',
+          'Pick a folder (Documents or Drive). Boilpaint saves a backup there each day you draw, and keeps the last 5.', choose());
+      } else if (auto.failed || (auto.lastAuto > 0 && lastChange > auto.lastAuto && now - auto.lastAuto > 3 * 86_400_000)) {
+        card('Backups paused', `Boilpaint couldn't save to ${folder}. Choose the folder again.`, choose());
+      } else {
+        safety.replaceChildren(el('p', 'bp-note',
+          auto.lastAuto ? `Backed up to ${folder} · ${ago(now - auto.lastAuto)}` : `Backups go to ${folder}`));
+        safety.hidden = false;
+        safety.classList.add('quiet');
+      }
       return;
     }
     const persisted = (await navigator.storage?.persisted?.().catch(() => false)) ?? false;
@@ -486,8 +536,44 @@ export function openProjectsScreen(root: HTMLElement, deps: ProjectsDeps): { clo
     for (const m of metas) grid.appendChild(tile(m));
     if (!metas.length) grid.appendChild(el('p', 'bp-empty', 'Nothing here yet. Tap New to start your first wobbly drawing, or open a .boil file or backup.'));
     void showSafety();
+    if (nativeBridge()) void maybeAutoBackup().then((r) => { if (r === 'saved' || r === 'failed') void showSafety(); });
   }
   refresh().catch((e) => { console.error(e); say('Could not load your drawings'); });
+
+  // The Android app: files opened or shared into it, the backup folder, and updates.
+  const app = nativeBridge();
+  let offOpened = () => {}, offNative = () => {};
+  if (app) {
+    offOpened = handleOpened(async ({ url, name }) => {
+      try {
+        const blob = await (await fetch(url)).blob();
+        await importFile(new File([blob], name, { type: blob.type }));
+      } catch (e) { console.error(e); say('That file did not open'); }
+    });
+    const ver = el('button', 'bp-app-version', `Boilpaint ${app.appVersion()} · Check for updates`);
+    ver.type = 'button';
+    let ready = false;
+    ver.addEventListener('click', () => {
+      if (ready) { app.installUpdate(); return; }
+      ver.textContent = 'Checking…';
+      app.checkForUpdates();
+    });
+    screen.insertBefore(ver, toast);
+    offNative = onNative((e) => {
+      if (e.type === 'folder' && e.name) {
+        void showSafety();
+        void maybeAutoBackup(true).then((r) => {
+          if (r === 'saved') say(`Backed up to ${e.name}`);
+          else if (r === 'failed') say(`Couldn't save to ${e.name}`);
+          void showSafety();
+        });
+      } else if (e.type === 'update') {
+        ready = e.state === 'ready';
+        ver.textContent = e.state === 'ready' ? `${e.version ?? 'A new version'} is ready, tap to install`
+          : e.state === 'none' ? 'Up to date' : "Couldn't check";
+      }
+    });
+  }
 
   // The new address, opened by the old one to receive the drawings.
   // Only from the very window that opened this one, once, within a few minutes of opening.
@@ -519,6 +605,8 @@ export function openProjectsScreen(root: HTMLElement, deps: ProjectsDeps): { clo
   return {
     close() {
       disposed = true;
+      offOpened();
+      offNative();
       window.removeEventListener('message', onMoveIn);
       for (const u of urls) URL.revokeObjectURL(u);
       clearTimeout(toastTimer);
