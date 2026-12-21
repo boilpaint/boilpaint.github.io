@@ -11,8 +11,8 @@ import { openBoilFile, saveBoilFile } from '../storage/file';
 import { saveOrShare } from './share';
 import { el, safeStorage } from './tools';
 import { RestoreStopped, backupAll, backupDue, isBackupFile, readBackupLog, restoreBackup, writeBackupLog, type RestoreResult } from '../storage/backup';
-import { handleOpened, nativeBridge, onNative } from '../platform/native';
-import { autoBackupDue, readAutoLog, runAutoBackup } from '../storage/autobackup';
+import { handleOpened, nativeBridge, onNative, savesInFlight } from '../platform/native';
+import { appBackupState, autoBackupDue, readAutoLog, runAutoBackup } from '../storage/autobackup';
 import { MOVE_HASH, MOVE_WAIT_MS, NEW_HOME, isOldHome, newHomeIsUp, newOrigin, parseMoveMessage, OLD_HOMES } from '../storage/move';
 
 export interface ProjectsDeps {
@@ -215,7 +215,10 @@ let autoRunning: Promise<'saved' | 'no-folder' | 'failed' | 'skipped'> | null = 
 export function maybeAutoBackup(force = false): Promise<'saved' | 'no-folder' | 'failed' | 'skipped'> {
   const bridge = nativeBridge();
   if (!bridge) return Promise.resolve('skipped');
-  if (autoRunning) return autoRunning;
+  // A forced run (a folder was just picked) waits for any run already going, then goes to the new folder.
+  if (autoRunning) return force ? autoRunning.then(() => maybeAutoBackup(true)) : autoRunning;
+  // While a file is being saved, packing every drawing too would double the memory: try again later.
+  if (!force && savesInFlight()) return Promise.resolve('skipped');
   autoRunning = (async () => {
     try {
       if (!bridge.backupFolderName()) return 'no-folder';
@@ -232,7 +235,13 @@ export function maybeAutoBackup(force = false): Promise<'saved' | 'no-folder' | 
   void run.then(() => { if (autoRunning === run) autoRunning = null; }); // after the assignment, even if it finished at once
   return run;
 }
-if (nativeBridge()) document.addEventListener('visibilitychange', () => { if (document.hidden) void maybeAutoBackup(); });
+// Back up a little after Boilpaint comes back to the front, not as it goes behind: in the background Android may
+// stop a page holding hundreds of MB, and a Save or file screen covering Boilpaint also hides it.
+let autoTimer = 0;
+if (nativeBridge()) document.addEventListener('visibilitychange', () => {
+  clearTimeout(autoTimer);
+  if (!document.hidden) autoTimer = window.setTimeout(() => void maybeAutoBackup(), 8000);
+});
 
 /** Renders the projects screen into root; returns a teardown. */
 export function openProjectsScreen(root: HTMLElement, deps: ProjectsDeps): { close(): void } {
@@ -483,11 +492,12 @@ export function openProjectsScreen(root: HTMLElement, deps: ProjectsDeps): { clo
       const auto = readAutoLog(safeStorage()), now = Date.now();
       const lastChange = Math.max(0, ...metas.map((m) => m.updatedAt));
       const choose = () => button('Choose a folder', 'primary', () => app.chooseBackupFolder());
-      if (!folder) {
+      const state = appBackupState({ folder, lastAuto: auto.lastAuto, failed: auto.failed, lastChange, now });
+      if (state === 'setup') {
         card('Turn on automatic backups',
           'Pick a folder (Documents or Drive). Boilpaint saves a backup there each day you draw, and keeps the last 5.', choose());
-      } else if (auto.failed || (auto.lastAuto > 0 && lastChange > auto.lastAuto && now - auto.lastAuto > 3 * 86_400_000)) {
-        card('Backups paused', `Boilpaint couldn't save to ${folder}. Choose the folder again.`, choose());
+      } else if (state === 'paused') {
+        card('Backups paused', `Boilpaint couldn't save to ${folder || 'your backup folder'}. Choose the folder again.`, choose());
       } else {
         safety.replaceChildren(el('p', 'bp-note',
           auto.lastAuto ? `Backed up to ${folder} · ${ago(now - auto.lastAuto)}` : `Backups go to ${folder}`));

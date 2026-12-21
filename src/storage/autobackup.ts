@@ -38,6 +38,17 @@ function writeAutoLog(storage: Pick<Storage, 'setItem'> | null, log: AutoLog): v
   try { storage?.setItem(AUTO_KEY, JSON.stringify(log)); } catch { /* next time it just tries again */ }
 }
 
+/**
+ * What the drawings screen says about automatic backups in the app:
+ * 'setup' never turned on; 'paused' they worked before but the last one failed, the folder or its permission is gone,
+ * or drawings changed and none went out for 3 days; 'ok' otherwise.
+ */
+export function appBackupState(s: { folder: string; lastAuto: number; failed: boolean; lastChange: number; now: number }): 'setup' | 'paused' | 'ok' {
+  if (!s.folder) return s.lastAuto > 0 ? 'paused' : 'setup';
+  if (s.failed || (s.lastAuto > 0 && s.lastChange > s.lastAuto && s.now - s.lastAuto > 3 * 86_400_000)) return 'paused';
+  return 'ok';
+}
+
 export async function runAutoBackup(deps: {
   bridge: NativeBridge;
   now: () => number;

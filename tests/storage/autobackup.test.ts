@@ -76,3 +76,15 @@ test("runAutoBackup returns 'saved', deletes the extras and counts as a backup",
   expect(JSON.parse(s.storage.getItem(AUTO_KEY)!).lastAuto).toBe(s.now);
   expect(readBackupLog(s.storage).lastBackup).toBe(s.now);
 });
+
+test('appBackupState: never set up, paused, or fine', async () => {
+  const { appBackupState } = await import('../../src/storage/autobackup');
+  const D = 86_400_000, now = 100 * D;
+  expect(appBackupState({ folder: '', lastAuto: 0, failed: false, lastChange: now, now })).toBe('setup');
+  // backups worked before and the folder is gone or its permission was taken away: paused, not "turn on"
+  expect(appBackupState({ folder: '', lastAuto: now - D, failed: false, lastChange: now, now })).toBe('paused');
+  expect(appBackupState({ folder: 'Docs', lastAuto: now - D, failed: true, lastChange: now, now })).toBe('paused');
+  expect(appBackupState({ folder: 'Docs', lastAuto: now - 4 * D, failed: false, lastChange: now, now })).toBe('paused');
+  expect(appBackupState({ folder: 'Docs', lastAuto: now - 4 * D, failed: false, lastChange: now - 5 * D, now })).toBe('ok');
+  expect(appBackupState({ folder: 'Docs', lastAuto: 0, failed: false, lastChange: now, now })).toBe('ok');
+});

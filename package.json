@@ -7,6 +7,7 @@
     "dev": "vite --port 5173",
     "build": "tsc --noEmit && vite build",
     "build:android": "tsc --noEmit && vite build --mode android",
+    "publish:android": "node tools/publish-android.mjs",
     "test": "vitest run",
     "preview": "vite preview"
   },

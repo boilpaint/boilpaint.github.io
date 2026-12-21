@@ -84,3 +84,14 @@ test('saveOrShare goes through the app when it is there', async () => {
   expect(share).not.toHaveBeenCalled();
   expect(calls.finish).toBe(1);
 });
+
+test('savesInFlight counts a save until the app answers', async () => {
+  const { savesInFlight } = await import('../../src/platform/native');
+  fakeWindow();
+  const { bridge } = fakeBridge();
+  expect(savesInFlight()).toBe(0);
+  const p = nativeSave(new Blob(['x']), 'a.boil', 'pick', bridge);
+  expect(savesInFlight()).toBe(1);
+  await p;
+  expect(savesInFlight()).toBe(0);
+});

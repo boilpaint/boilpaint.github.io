@@ -53,5 +53,15 @@
         <data android:mimeType="video/*" />
       </intent-filter>
     </activity>
+
+    <!-- Twice-a-day update check, re-armed after a restart or an update. -->
+    <receiver android:name=".UpdateReceiver" android:exported="false">
+      <intent-filter>
+        <action android:name="android.intent.action.BOOT_COMPLETED" />
+        <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+      </intent-filter>
+    </receiver>
+    <!-- Android's installer reports back here. -->
+    <receiver android:name=".InstallReceiver" android:exported="false" />
   </application>
 </manifest>

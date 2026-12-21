@@ -1,8 +1,10 @@
 package com.boilpaint.app
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.net.Uri
 import android.os.Build
@@ -11,6 +13,7 @@ import android.provider.OpenableColumns
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsController
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -59,6 +62,14 @@ class MainActivity : Activity() {
           try { startActivity(Intent(Intent.ACTION_VIEW, request.url)) } catch (e: Exception) { /* nothing opens it */ }
           return true
         }
+        // Android may stop the page's renderer (most often for memory). Start a fresh page instead of
+        // letting the whole app crash; the drawings are in IndexedDB and come back with it.
+        override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+          (view.parent as? android.view.ViewGroup)?.removeView(view)
+          view.destroy()
+          recreate()
+          return true
+        }
         override fun onPageFinished(view: WebView, url: String) {
           pageReady = true
           val queued = waitingEvents.toList()
@@ -87,7 +98,13 @@ class MainActivity : Activity() {
 
     if (Build.VERSION.SDK_INT >= 33) {
       onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT) { handleBack() }
+      // For the "Boilpaint x.y.z is ready" notification.
+      if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+        requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 3)
+      }
     }
+    Updater.schedule(this)
+    Updater.checkSoon(this)
     handleIncoming(intent)
   }
 
