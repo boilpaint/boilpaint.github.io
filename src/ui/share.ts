@@ -1,3 +1,5 @@
+import { nativeBridge, nativeSave } from '../platform/native';
+
 const fileOf = (blob: Blob, filename: string) => new File([blob], filename, { type: blob.type || 'application/octet-stream' });
 
 /** Whether this browser can hand this file to the share sheet (Galaxy Tab Chrome: yes for videos and pictures). */
@@ -28,6 +30,8 @@ export function downloadBlob(blob: Blob, filename: string): void {
  * The share sheet needs a recent tap (transient user activation), so call this straight from a tap handler.
  */
 export async function saveOrShare(blob: Blob, filename: string): Promise<boolean> {
+  const app = nativeBridge();
+  if (app) return nativeSave(blob, filename, 'pick', app); // the Android app: its own Save screen
   const file = fileOf(blob, filename);
   if (navigator.canShare?.({ files: [file] })) {
     try {

@@ -1,8 +1,21 @@
 import { resolve } from 'node:path'
 import { defineConfig } from 'vitest/config'
+import type { UserConfig } from 'vite'
 import { VitePWA } from 'vite-plugin-pwa'
 
-export default defineConfig({
+// `vite build --mode android` makes the copy bundled inside the Android app: no service worker
+// (the APK already has every file), only the app page, written straight into the app's assets.
+export default defineConfig(({ mode }): UserConfig => {
+  if (mode === 'android') return {
+  base: './',
+  build: {
+    outDir: 'android/app/src/main/assets/web',
+    emptyOutDir: true,
+    rollupOptions: { input: { main: resolve(import.meta.dirname, 'index.html') } },
+  },
+  plugins: [],
+  }
+  return {
   base: './',
   build: {
     rollupOptions: {
@@ -44,4 +57,5 @@ export default defineConfig({
     }),
   ],
   test: { passWithNoTests: true },
+  }
 })
