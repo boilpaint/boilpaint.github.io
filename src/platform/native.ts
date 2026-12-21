@@ -68,6 +68,10 @@ function toBase64(bytes: Uint8Array): string {
   return btoa(s);
 }
 
+let inFlight = 0;
+/** Saves sent to the app and not answered yet (an automatic backup waits for them, to keep memory low). */
+export const savesInFlight = (): number => inFlight;
+
 /** Stream a file to the app in chunks; resolves true once saved, false if the save was cancelled or failed. */
 export async function nativeSave(
   blob: Blob,
@@ -77,6 +81,7 @@ export async function nativeSave(
 ): Promise<boolean> {
   if (!bridge) throw new Error('Not in the Boilpaint app');
   const id = bridge.beginSave(name, blob.type || 'application/octet-stream', target);
+  inFlight++;
   try {
     for (let at = 0; at < blob.size; at += SAVE_CHUNK) {
       const piece = new Uint8Array(await blob.slice(at, at + SAVE_CHUNK).arrayBuffer());
@@ -84,11 +89,12 @@ export async function nativeSave(
     }
   } catch (e) {
     try { bridge.cancelSave(id); } catch { /* the bridge is gone too */ }
+    inFlight--;
     throw e;
   }
   return new Promise<boolean>((resolve) => {
     const off = onNative((e) => {
-      if (e.type === 'saved' && e.id === id) { off(); resolve(e.ok); }
+      if (e.type === 'saved' && e.id === id) { off(); inFlight--; resolve(e.ok); }
     });
     bridge.finishSave(id);
   });

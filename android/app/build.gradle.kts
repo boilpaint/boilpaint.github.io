@@ -8,8 +8,10 @@ plugins {
 val ver = Properties().apply { rootProject.file("version.properties").inputStream().use { load(it) } }
 
 // The release key lives outside the (public) repo, in ~/.boilpaint/. Android only installs an update
-// signed with the same key, so back that folder up. Without it, release builds use the debug key.
-val signingFile = File(System.getProperty("user.home"), ".boilpaint/signing.properties")
+// signed with the same key, so back that folder up. A release build without it stops: an APK signed with
+// any other key could never be updated, and the only way out (uninstalling) would wipe every drawing.
+val signingFile = (project.findProperty("boilpaint.signingFile") as String?)?.let { File(it) }
+  ?: File(System.getProperty("user.home"), ".boilpaint/signing.properties")
 val signing = if (signingFile.exists()) Properties().apply { signingFile.inputStream().use { load(it) } } else null
 
 android {
@@ -39,7 +41,7 @@ android {
   buildTypes {
     release {
       isMinifyEnabled = false
-      signingConfig = if (signing != null) signingConfigs.getByName("boilpaint") else signingConfigs.getByName("debug")
+      if (signing != null) signingConfig = signingConfigs.getByName("boilpaint")
     }
   }
   compileOptions {
@@ -54,4 +56,11 @@ dependencies {
   implementation("androidx.documentfile:documentfile:1.1.0")
   testImplementation("junit:junit:4.13.2")
   testImplementation("org.json:json:20240303")
+}
+
+// No key, no release APK (debug builds are fine: they are never published).
+tasks.matching { it.name.startsWith("assembleRelease") || it.name.startsWith("packageRelease") || it.name == "bundleRelease" }.configureEach {
+  doFirst {
+    if (signing == null) throw GradleException("No release key at $signingFile. Restore ~/.boilpaint from your backup; never make a new key.")
+  }
 }

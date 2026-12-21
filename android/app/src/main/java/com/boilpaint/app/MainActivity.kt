@@ -13,6 +13,7 @@ import android.provider.OpenableColumns
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsController
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -59,6 +60,14 @@ class MainActivity : Activity() {
         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
           if (request.url.host == HOST) return false
           try { startActivity(Intent(Intent.ACTION_VIEW, request.url)) } catch (e: Exception) { /* nothing opens it */ }
+          return true
+        }
+        // Android may stop the page's renderer (most often for memory). Start a fresh page instead of
+        // letting the whole app crash; the drawings are in IndexedDB and come back with it.
+        override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+          (view.parent as? android.view.ViewGroup)?.removeView(view)
+          view.destroy()
+          recreate()
           return true
         }
         override fun onPageFinished(view: WebView, url: String) {

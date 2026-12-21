@@ -178,7 +178,7 @@ class InstallReceiver : BroadcastReceiver() {
       PackageInstaller.STATUS_SUCCESS -> {}
       PackageInstaller.STATUS_FAILURE_ABORTED -> {}
       PackageInstaller.STATUS_FAILURE_CONFLICT, PackageInstaller.STATUS_FAILURE_INCOMPATIBLE ->
-        Toast.makeText(ctx, "This update doesn't match the installed Boilpaint, so it wasn't installed. Your drawings are safe.", Toast.LENGTH_LONG).show()
+        Toast.makeText(ctx, "This update doesn't match the installed Boilpaint, so it wasn't installed. Your drawings are safe. Don't uninstall Boilpaint: tap Back up all first.", Toast.LENGTH_LONG).show()
       else -> Toast.makeText(ctx, "Update failed: " + (intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE) ?: "unknown error"), Toast.LENGTH_LONG).show()
     }
   }
