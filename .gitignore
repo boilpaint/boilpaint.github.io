@@ -1,3 +1,11 @@
 .superpowers/
 node_modules/
 dist/
+# Android app
+android/keystore/
+*.jks
+android/local.properties
+android/**/build/
+android/.gradle/
+android/app/src/main/assets/web/
+dist-android/
