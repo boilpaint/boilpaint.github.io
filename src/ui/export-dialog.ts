@@ -1,11 +1,11 @@
 import { exportGif, gifSize } from '../export/gif';
-import { ContextLostError, canExportMp4, exportMp4, exportPng, planExport } from '../export/mp4';
+import { ContextLostError, canExportMp4, exportMp4, exportPng, planExport, type ExportTarget } from '../export/mp4';
 import { exportLoopFrames, exportsByPass } from '../model/anim';
 import type { Project } from '../model/types';
 import type { AssetCache } from '../render/brushes';
 import { button, modal } from './projects';
 import { canShareFile, downloadBlob, saveOrShare } from './share';
-import { el } from './tools';
+import { chips, el } from './tools';
 
 /** Exports longer than this get the lower-quality note. */
 export const LONG_EXPORT_S = 120;
@@ -13,6 +13,7 @@ export const LONG_EXPORT_S = 120;
 export const MAX_EXPORT_S = 3600;
 
 let lastSeconds = 6; // remembered for the rest of the session
+let lastTarget: ExportTarget = 'normal'; // likewise
 
 const safeName = (name: string) => name.replace(/[\\/:*?"<>|]+/g, '_').trim() || 'drawing';
 
@@ -37,6 +38,11 @@ export function openExportDialog(p: Project, assets: AssetCache, onClose?: () =>
   lenIn.value = String(lastSeconds);
   lenRow.append(el('span', 'bp-row-label', 'Length'), lenIn, el('span', '', `seconds (up to ${MAX_EXPORT_S})`));
   box.appendChild(lenRow);
+
+  const toRow = el('div', 'bp-custom bp-export-to');
+  toRow.append(el('span', 'bp-row-label', 'Video for'),
+    chips<ExportTarget>(['normal', 'instagram'], { normal: 'Anywhere', instagram: 'Instagram' }, lastTarget, (v) => { lastTarget = v; clearReady(); update(); checkMp4(); }));
+  box.appendChild(toRow);
 
   const willText = el('p', 'bp-note bp-export-will');
   const warn = el('p', 'bp-notice bp-export-warn', '');
@@ -78,10 +84,10 @@ export function openExportDialog(p: Project, assets: AssetCache, onClose?: () =>
     return Number.isFinite(v) && v > 0 ? Math.min(MAX_EXPORT_S, v) : 6;
   };
   const update = () => {
-    const plan = planExport(p, seconds());
+    const plan = planExport(p, seconds(), lastTarget);
     const loops = plan.frames / exportLoopFrames(p);
     const unit = exportsByPass(p) ? (loops === 1 ? 'pass' : 'passes') : (loops === 1 ? 'loop' : 'loops');
-    willText.textContent = `Will export ${plan.seconds.toFixed(3)} s (${loops} ${unit})`;
+    willText.textContent = `Will export ${plan.seconds.toFixed(3)} s (${loops} ${unit}), ${plan.width} × ${plan.height}`;
     warn.hidden = plan.seconds <= LONG_EXPORT_S;
     warn.textContent = 'Long videos are saved at lower quality to fit in memory.';
   };
@@ -105,15 +111,26 @@ export function openExportDialog(p: Project, assets: AssetCache, onClose?: () =>
   box.appendChild(actions);
 
   const setBusy = (on: boolean) => {
+    for (const c of toRow.querySelectorAll('button')) c.disabled = on;
     lenIn.disabled = pngBtn.disabled = gifBtn.disabled = closeBtn.disabled = on;
     mp4Btn.disabled = on || !mp4Ok;
   };
 
-  void canExportMp4(planExport(p, seconds())).then((ok) => {
-    mp4Ok = ok;
-    if (ok) mp4Btn.disabled = !!busy || pngBusy;
-    else { noMp4.hidden = false; mp4Btn.hidden = true; }
-  });
+  /** Asks the encoder about the chosen kind of video; only the latest question counts. */
+  function checkMp4(): void {
+    const asked = lastTarget;
+    mp4Ok = false;
+    mp4Btn.disabled = true;
+    void canExportMp4(planExport(p, seconds(), asked)).then((ok) => {
+      if (asked !== lastTarget) return;
+      mp4Ok = ok;
+      noMp4.textContent = asked === 'instagram' ? "This browser can't make Instagram videos. Try Anywhere." : "This browser can't make MP4s";
+      noMp4.hidden = ok;
+      mp4Btn.hidden = !ok;
+      mp4Btn.disabled = !ok || !!busy || pngBusy;
+    });
+  }
+  checkMp4();
 
   /** Runs straight from the Share / Save tap. Closes once the file is shared or the download started; a cancelled sheet stays. */
   async function deliver(how: 'share' | 'save'): Promise<void> {
@@ -138,9 +155,9 @@ export function openExportDialog(p: Project, assets: AssetCache, onClose?: () =>
 
   async function doMp4(): Promise<void> {
     if (busy || pngBusy) return;
-    const s = seconds();
+    const s = seconds(), to = lastTarget;
     lastSeconds = s;
-    await runLong((onP, signal) => exportMp4(p, assets, s, onP, signal), '.mp4', 'Your video', "The video didn't finish. Try a shorter length.");
+    await runLong((onP, signal) => exportMp4(p, assets, s, onP, signal, to), to === 'instagram' ? '-instagram.mp4' : '.mp4', 'Your video', "The video didn't finish. Try a shorter length.");
   }
 
   async function doGif(): Promise<void> {
