@@ -18,7 +18,7 @@ import {
 import {
   beginDrawing, deleteRun, endHere, holdBlanks, isHeld, onionRuns, pasteRun, playFrameAt, playRange, repeatToEnd, runAt, runsOf, setExposure,
 } from '../model/cels';
-import { addVideoLayer, videoAssetsAt, videoImportFits } from '../model/video';
+import { addVideoLayer, atMoment, playMoment, smoothRate, videoAssetsAt, videoImportFits } from '../model/video';
 import { effectDepth, isLassoPaper, LASSO_LOOKS, LASSO_NOTES, LASSO_PAPER, lassoPaperItem, roughenLoop, type LassoLook } from '../model/mixed-media';
 import { openVideoImport } from './import-video';
 import { isVideoFile } from '../model/video-sampling';
@@ -123,6 +123,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
   let p = atFrame(full, cur);
   const history = new History(full, 100);
   let preparedFor = -1, prepareMs = 0; // the frame whose next one was built ahead during playback; how long that took
+  let playU = 0, shownVideo = ''; // how far through the frame shown a full-speed video is, and its picture on screen
   let playing = false, playT0 = 0, playV0 = 0; // playback clock: started at playT0 from video frame playV0
   let onion: { key: string; canvas: OffscreenCanvas | null } | null = null; // cached onion-skin image
   const settings = loadSettings();
@@ -348,6 +349,8 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     dirty = true;
     // While exporting the editor's rasters are released (the export needs the memory); closing the dialog rebuilds them.
     if (exporting || glLost) return;
+    if (playing) q = atMoment(q, cur, playU);
+    shownVideo = videoAssetsAt(full, cur, playing ? playU : 0).join();
     q = expandStickers(q, stickerClock());
     lastStickerKey = stickerKey(stickerClock());
     compositor.setProject(q, deps.assets);
@@ -360,13 +363,17 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
   function wantVideo(): void {
     const ensure = deps.assets.ensure;
     if (!ensure || !full.layers.some(isVideo)) return;
-    const at = cur;
-    const ready = () => videoAssetsAt(full, at).every((id) => deps.assets.get(id));
+    const at = cur, u = playing ? playU : 0, rate = playing ? smoothRate(full) : 0;
+    const ready = () => videoAssetsAt(full, at, u).every((id) => deps.assets.get(id));
     const missing = !ready();
     const ids: string[] = [];
-    for (let d = -1; d <= (playing ? 8 : 2); d++) if (d) ids.push(...videoAssetsAt(full, at + d));
-    ids.push(...videoAssetsAt(full, at)); // newest last: the window keeps it longest
-    void ensure.call(deps.assets, ids).then(() => { if (missing && !closed && at === cur && ready()) pushGL(); });
+    if (rate) {
+      // Full-speed video: the next few of its own pictures, soonest last (the window keeps those longest).
+      const v = ((performance.now() - playT0) * 24) / 1000 + playV0;
+      for (let k = 10; k > 0; k--) { const m = playMoment(full, v + (k * 24) / rate); ids.push(...videoAssetsAt(full, m.cel, m.u)); }
+    } else for (let d = -1; d <= (playing ? 8 : 2); d++) if (d) ids.push(...videoAssetsAt(full, at + d));
+    ids.push(...videoAssetsAt(full, at, u)); // newest last: the window keeps it longest
+    void ensure.call(deps.assets, ids).then(() => { if (missing && !closed && at === cur && u === (playing ? playU : 0) && ready()) pushGL(); });
   }
   // No WebGL2 (or the canvas is over this GPU's limit): undo what was set up and let the caller recover.
   let compositor!: Compositor;
@@ -500,6 +507,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     endSelection(true);
     popover.close();
     playing = true;
+    playU = 0;
     preparedFor = -1; prepareMs = 0;
     playT0 = performance.now();
     const [from, to] = playRange(full);
@@ -513,7 +521,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     playing = false;
     overlayDirty = true;
     dirty = true; // back to the straight sheet
-    if (full.layers.some((l) => l.kind === 'sticker')) pushGL(); // stickers back to the shown frame's moment
+    if (smoothRate(full) || full.layers.some((l) => l.kind === 'sticker')) pushGL(); // stickers and full-speed video back to the shown frame's moment
     syncSelect(); // a picture or sticker gets its move box back
     refreshFrames();
     refreshLayers();
@@ -2423,8 +2431,10 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     raf = requestAnimationFrame(tick); // first, so a throw below can't stop the loop for good
     if (playing) {
       const v = playV0 + Math.floor(((now - playT0) * 24) / 1000);
-      const f = playFrameAt(full, v);
+      const m = playMoment(full, playV0 + ((now - playT0) * 24) / 1000), f = m.cel;
+      playU = m.u;
       if (f !== cur) goFrame(f, true);
+      else if (smoothRate(full) && videoAssetsAt(full, cur, playU).join() !== shownVideo) pushGL(); // the video moved on under the same drawing
       else if (stickerKey(stickerClock()) !== lastStickerKey) pushGL(); // a sticker's own frame moved on
       else if (preparedFor !== cur && !glLost && !exporting && prepareMs < (animHold(animOf(full)) * 1000) / 24) {
         // In the gap before the next drawing is due, build it, so showing it is just a switch (long animations

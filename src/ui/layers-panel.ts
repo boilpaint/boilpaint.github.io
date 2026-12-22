@@ -141,7 +141,7 @@ export function buildLayersPanel(ctx: LayersCtx): { box: HTMLElement; refresh():
       name.appendChild(input);
       queueMicrotask(() => { input.focus(); input.select(); });
     } else {
-      name.textContent = l.kind === 'video' ? `${l.name} · ${new Set(l.frames).size} frames` : l.name;
+      name.textContent = l.kind === 'video' ? `${l.name} · ${l.smooth ? 'full speed' : `${new Set(l.frames).size} frames`}` : l.name;
       name.addEventListener('click', (e) => {
         if (!active) return;
         e.stopPropagation();

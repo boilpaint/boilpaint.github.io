@@ -1,8 +1,8 @@
 import { expandStickers, stickerKeyAt } from '../model/sticker';
 import { BufferTarget, CanvasSource, Mp4OutputFormat, Output, Quality, canEncodeVideo } from 'mediabunny';
 import { evenSize } from '../model/presets';
-import { animFrameAt, animHold, animOf, atFrame, exportLoopFrames, frameCount } from '../model/anim';
-import { videoAssetsAt } from '../model/video';
+import { animHold, animOf, atFrame, exportLoopFrames, frameCount } from '../model/anim';
+import { atMoment, playMoment, smoothRate, videoAssetsAt } from '../model/video';
 import { boilFrameAt, roundExportLength, slowestBoil } from '../model/timing';
 import { VIDEO_FPS, type Project } from '../model/types';
 import type { AssetCache } from '../render/brushes';
@@ -40,25 +40,27 @@ export function instagramSize(w: number, h: number): [number, number] {
   return evenSize(Math.max(1, Math.round(w * k)), Math.max(1, Math.round(h * k)));
 }
 
-export interface ExportPlan { frames: number; seconds: number; width: number; height: number; bitrate: number }
+/** `frames` at `fps`: 24, or a full-speed video's own rate up to 30. */
+export interface ExportPlan { fps: number; loops: number; frames: number; seconds: number; width: number; height: number; bitrate: number }
 
 /** What an export of `seconds` will be: whole loops, even-sized frames, a bitrate for the size. Pure. */
 export function planExport(p: Project, seconds: number, to: ExportTarget = 'normal'): ExportPlan {
   const insta = to === 'instagram', loop = exportLoopFrames(p);
   const least = insta ? Math.ceil((INSTAGRAM_MIN_S * VIDEO_FPS) / loop) * loop : 0; // whole loops, long enough to post
-  const frames = Math.max(least, roundExportLength(seconds, loop).frames), s = frames / VIDEO_FPS;
+  const v = Math.max(least, roundExportLength(seconds, loop).frames), s = v / VIDEO_FPS;
+  const fps = Math.max(VIDEO_FPS, Math.min(30, Math.round(smoothRate(p)))), frames = Math.round(s * fps);
   const [width, height] = insta ? instagramSize(p.width, p.height) : evenSize(p.width, p.height);
-  const quality = insta ? INSTAGRAM_BITRATE : Math.min(12e6, Math.max(2e6, width * height * VIDEO_FPS * 0.12));
+  const quality = insta ? INSTAGRAM_BITRATE : Math.min(12e6, Math.max(2e6, width * height * fps * 0.12));
   // The whole file sits in memory (BufferTarget, then the Blob): long videos get softer instead of crashing the tab.
   const bitrate = Math.round(Math.max(MIN_BITRATE, Math.min(quality, (MAX_FILE_BYTES * 8) / s))); // encoders want whole bits/s
-  return { frames, seconds: s, width, height, bitrate };
+  return { fps, loops: v / loop, frames, seconds: s, width, height, bitrate };
 }
 
 /** Whether this browser can encode an H.264 MP4 of the plan's size. */
 export async function canExportMp4(plan: ExportPlan): Promise<boolean> {
   if (typeof VideoEncoder === 'undefined') return false;
   try {
-    return await canEncodeVideo('avc', { width: plan.width, height: plan.height, quality: new Quality({ bitrate: plan.bitrate }), frameRate: VIDEO_FPS });
+    return await canEncodeVideo('avc', { width: plan.width, height: plan.height, quality: new Quality({ bitrate: plan.bitrate }), frameRate: plan.fps });
   } catch (e) {
     console.warn('avc encoder check failed', e);
     return false;
@@ -72,7 +74,7 @@ export async function canExportMp4(plan: ExportPlan): Promise<boolean> {
 async function pickAcceleration(plan: ExportPlan): Promise<'prefer-software' | 'no-preference'> {
   if (plan.width % 8 === 0) return 'no-preference';
   try {
-    const ok = await canEncodeVideo('avc', { width: plan.width, height: plan.height, quality: new Quality({ bitrate: plan.bitrate }), frameRate: VIDEO_FPS, hardwareAcceleration: 'prefer-software' });
+    const ok = await canEncodeVideo('avc', { width: plan.width, height: plan.height, quality: new Quality({ bitrate: plan.bitrate }), frameRate: plan.fps, hardwareAcceleration: 'prefer-software' });
     return ok ? 'prefer-software' : 'no-preference';
   } catch {
     return 'no-preference';
@@ -103,10 +105,11 @@ export async function exportMp4(p: Project, assets: AssetCache, seconds: number,
   const plan = planExport(p, seconds, to);
   const frames = Math.max(1, Math.floor(p.timing.frames)) * slowestBoil(p.layers);
   const slow = slowestBoil(p.layers);
-  const anim = animOf(p), cels = frameCount(p);
-  const keep = frameCacheSize(frames * cels, p.width, p.height);
+  const whole = { ...p, anim: { ...animOf(p), range: undefined } }; // the part being looped is only for playback
+  const cels = frameCount(p), smooth = smoothRate(p) > 0;
+  const keep = frameCacheSize(frames * (smooth ? plan.frames : cels), p.width, p.height);
   const bitmaps = new Map<string, ImageBitmap>(); // animation frame × boil frame × sticker frames -> render, least recently used first
-  let shown = '0|'; // the animation frame (and sticker frames) the export compositor holds
+  let shown = ''; // the animation frame (and sticker frames) the export compositor holds
   let comp: Compositor | null = null;
   let output: Output | null = null;
   let started = false;
@@ -122,21 +125,23 @@ export async function exportMp4(p: Project, assets: AssetCache, seconds: number,
     if (signal.aborted) throw abortError();
     output = new Output({ format: new Mp4OutputFormat({ fastStart: 'in-memory' }), target: new BufferTarget() });
     const source = new CanvasSource(frameCanvas, { codec: 'avc', quality: new Quality({ bitrate: plan.bitrate }), hardwareAcceleration });
-    output.addVideoTrack(source, { frameRate: VIDEO_FPS });
+    output.addVideoTrack(source, { frameRate: plan.fps });
     await output.start();
     started = true;
 
     let lastYield = performance.now();
     for (let f = 0; f < plan.frames; f++) {
       if (signal.aborted) throw abortError();
-      const bf = boilFrameAt(f, p.timing, slow);
-      const cel = cels > 1 ? animFrameAt(f, anim) : 0;
-      const t = f / VIDEO_FPS, sk = stickerKeyAt(p, t);
-      const key = `${cel}|${bf}|${sk}`;
+      const v = (f * VIDEO_FPS) / plan.fps;
+      const bf = boilFrameAt(Math.floor(v + 1e-6), p.timing, slow);
+      const { cel, u } = cels > 1 ? playMoment(whole, v) : { cel: 0, u: 0 };
+      const t = f / plan.fps, sk = stickerKeyAt(p, t);
+      const footage = videoAssetsAt(p, cel, u), held = `${cel}|${sk}|${smooth ? footage.join() : ''}`;
+      const key = `${bf}|${held}`;
       let bmp = bitmaps.get(key);
       if (bmp) { bitmaps.delete(key); bitmaps.set(key, bmp); }
       else {
-        if (`${cel}|${sk}` !== shown) { await assets.ensure?.(videoAssetsAt(p, cel)); comp.setProject(expandStickers(atFrame(p, cel), t), assets); shown = `${cel}|${sk}`; }
+        if (held !== shown) { await assets.ensure?.(footage); comp.setProject(expandStickers(atMoment(atFrame(p, cel), cel, u), t), assets); shown = held; }
         comp.render(bf, null, { cel, sheet: true });
         if (comp.isLost()) throw new ContextLostError();
         bmp = ex.gl.transferToImageBitmap();
@@ -151,7 +156,7 @@ export async function exportMp4(p: Project, assets: AssetCache, seconds: number,
       ctx.fillRect(0, 0, plan.width, plan.height); // the odd-size padding row/column gets the background
       if (to === 'instagram') ctx.drawImage(bmp, 0, 0, plan.width, plan.height);
       else ctx.drawImage(bmp, 0, 0);
-      await source.add(f / VIDEO_FPS, 1 / VIDEO_FPS);
+      await source.add(f / plan.fps, 1 / plan.fps);
       onProgress((f + 1) / plan.frames);
       if (performance.now() - lastYield > 30) { await nextTask(); lastYield = performance.now(); } // let the progress bar paint
     }
