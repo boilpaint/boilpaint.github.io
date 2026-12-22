@@ -58,3 +58,27 @@ test('exportLoopFrames is one pass for a long animation, whole loops for a short
   const short = { ...base, anim: { count: 2, fps: 8 as const, onion: true } };
   expect(exportLoopFrames(short)).toBe(projectLoopFrames(short));
 });
+
+test('Instagram size: short side 1080, long side at most 1920, same shape', async () => {
+  const { instagramSize } = await import('../../src/export/mp4');
+  expect(instagramSize(1080, 1350)).toEqual([1080, 1350]);
+  expect(instagramSize(1080, 1920)).toEqual([1080, 1920]);
+  expect(instagramSize(1920, 1080)).toEqual([1920, 1080]);
+  expect(instagramSize(2160, 2700)).toEqual([1080, 1350]);
+  expect(instagramSize(540, 675)).toEqual([1080, 1350]);
+  expect(instagramSize(1080, 566)).toEqual([1920, 1006]);
+});
+
+test('Instagram plan: about 20 Mbps, still under the file cap', () => {
+  const plan = planExport(proj(2160, 2700), 6, 'instagram');
+  expect([plan.width, plan.height, plan.bitrate]).toEqual([1080, 1350, 20e6]);
+  expect(planExport(proj(1080, 1350), 600, 'instagram').bitrate).toBeLessThanOrEqual((300e6 * 8) / 600);
+});
+
+test('Instagram plan is never under 3 s and stays whole loops', () => {
+  const p = proj(1080, 1350);
+  const plan = planExport(p, 0.5, 'instagram');
+  expect(plan.seconds).toBeGreaterThanOrEqual(3);
+  expect(plan.frames % planExport(p, 0.01).frames).toBe(0);
+  expect(planExport(p, 0.5).seconds).toBeLessThan(1);
+});

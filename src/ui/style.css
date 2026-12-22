@@ -364,6 +364,7 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bp-bg)
 
 .bp-export .bp-export-will { margin-top: 12px; font-weight: 500; color: var(--bp-ink); font-variant-numeric: tabular-nums; }
 .bp-export .bp-notice { margin: 10px 0 0; }
+.bp-export .bp-chip { font-family: inherit; }
 .bp-export-prog { display: flex; align-items: center; gap: 10px; margin-top: 14px; }
 .bp-export-prog[hidden], .bp-export-err[hidden], .bp-export .bp-notice[hidden] { display: none; }
 .bp-progress { flex: 1; height: 14px; accent-color: var(--bp-accent); }

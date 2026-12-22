@@ -27,13 +27,28 @@ export class ContextLostError extends Error {
   constructor() { super('The graphics context was lost'); this.name = 'ContextLostError'; }
 }
 
+/** Who the MP4 is for: 'instagram' is sized and packed so Instagram's own recompression starts from a clean file. */
+export type ExportTarget = 'normal' | 'instagram';
+/** Instagram takes up to 25 Mbps; aim under it, since encoders overshoot. */
+export const INSTAGRAM_BITRATE = 20e6;
+/** The shortest video Instagram accepts. */
+export const INSTAGRAM_MIN_S = 3;
+
+/** The canvas at Instagram's own size: short side 1080, long side at most 1920, same shape. Pure. */
+export function instagramSize(w: number, h: number): [number, number] {
+  const k = Math.min(1080 / Math.min(w, h), 1920 / Math.max(w, h));
+  return evenSize(Math.max(1, Math.round(w * k)), Math.max(1, Math.round(h * k)));
+}
+
 export interface ExportPlan { frames: number; seconds: number; width: number; height: number; bitrate: number }
 
 /** What an export of `seconds` will be: whole loops, even-sized frames, a bitrate for the size. Pure. */
-export function planExport(p: Project, seconds: number): ExportPlan {
-  const { frames, seconds: s } = roundExportLength(seconds, exportLoopFrames(p));
-  const [width, height] = evenSize(p.width, p.height);
-  const quality = Math.min(12e6, Math.max(2e6, width * height * VIDEO_FPS * 0.12));
+export function planExport(p: Project, seconds: number, to: ExportTarget = 'normal'): ExportPlan {
+  const insta = to === 'instagram', loop = exportLoopFrames(p);
+  const least = insta ? Math.ceil((INSTAGRAM_MIN_S * VIDEO_FPS) / loop) * loop : 0; // whole loops, long enough to post
+  const frames = Math.max(least, roundExportLength(seconds, loop).frames), s = frames / VIDEO_FPS;
+  const [width, height] = insta ? instagramSize(p.width, p.height) : evenSize(p.width, p.height);
+  const quality = insta ? INSTAGRAM_BITRATE : Math.min(12e6, Math.max(2e6, width * height * VIDEO_FPS * 0.12));
   // The whole file sits in memory (BufferTarget, then the Blob): long videos get softer instead of crashing the tab.
   const bitrate = Math.round(Math.max(MIN_BITRATE, Math.min(quality, (MAX_FILE_BYTES * 8) / s))); // encoders want whole bits/s
   return { frames, seconds: s, width, height, bitrate };
@@ -83,9 +98,9 @@ export function exportCompositor(p: Project, assets: AssetCache): { gl: Offscree
  * Rejects with an AbortError when `signal` aborts.
  */
 export async function exportMp4(p: Project, assets: AssetCache, seconds: number,
-  onProgress: (f: number) => void, signal: AbortSignal): Promise<Blob> {
+  onProgress: (f: number) => void, signal: AbortSignal, to: ExportTarget = 'normal'): Promise<Blob> {
   if (signal.aborted) throw abortError();
-  const plan = planExport(p, seconds);
+  const plan = planExport(p, seconds, to);
   const frames = Math.max(1, Math.floor(p.timing.frames)) * slowestBoil(p.layers);
   const slow = slowestBoil(p.layers);
   const anim = animOf(p), cels = frameCount(p);
@@ -101,6 +116,7 @@ export async function exportMp4(p: Project, assets: AssetCache, seconds: number,
     comp = ex.comp;
     const frameCanvas = new OffscreenCanvas(plan.width, plan.height);
     const ctx = frameCanvas.getContext('2d', { alpha: false })!;
+    ctx.imageSmoothingQuality = 'high';
 
     const hardwareAcceleration = await pickAcceleration(plan);
     if (signal.aborted) throw abortError();
@@ -133,7 +149,8 @@ export async function exportMp4(p: Project, assets: AssetCache, seconds: number,
       }
       ctx.fillStyle = p.background;
       ctx.fillRect(0, 0, plan.width, plan.height); // the odd-size padding row/column gets the background
-      ctx.drawImage(bmp, 0, 0);
+      if (to === 'instagram') ctx.drawImage(bmp, 0, 0, plan.width, plan.height);
+      else ctx.drawImage(bmp, 0, 0);
       await source.add(f / VIDEO_FPS, 1 / VIDEO_FPS);
       onProgress((f + 1) / plan.frames);
       if (performance.now() - lastYield > 30) { await nextTask(); lastYield = performance.now(); } // let the progress bar paint
