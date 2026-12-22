@@ -350,7 +350,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     // While exporting the editor's rasters are released (the export needs the memory); closing the dialog rebuilds them.
     if (exporting || glLost) return;
     if (playing) q = atMoment(q, cur, playU);
-    shownVideo = videoAssetsAt(full, cur, playing ? playU : 0).join();
+    shownVideo = videoAssetsAt(full, cur, playing ? playU : undefined).join();
     q = expandStickers(q, stickerClock());
     lastStickerKey = stickerKey(stickerClock());
     compositor.setProject(q, deps.assets);
@@ -363,7 +363,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
   function wantVideo(): void {
     const ensure = deps.assets.ensure;
     if (!ensure || !full.layers.some(isVideo)) return;
-    const at = cur, u = playing ? playU : 0, rate = playing ? smoothRate(full) : 0;
+    const at = cur, u = playing ? playU : undefined, rate = playing ? smoothRate(full) : 0;
     const ready = () => videoAssetsAt(full, at, u).every((id) => deps.assets.get(id));
     const missing = !ready();
     const ids: string[] = [];
@@ -373,7 +373,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
       for (let k = 10; k > 0; k--) { const m = playMoment(full, v + (k * 24) / rate); ids.push(...videoAssetsAt(full, m.cel, m.u)); }
     } else for (let d = -1; d <= (playing ? 8 : 2); d++) if (d) ids.push(...videoAssetsAt(full, at + d));
     ids.push(...videoAssetsAt(full, at, u)); // newest last: the window keeps it longest
-    void ensure.call(deps.assets, ids).then(() => { if (missing && !closed && at === cur && u === (playing ? playU : 0) && ready()) pushGL(); });
+    void ensure.call(deps.assets, ids).then(() => { if (missing && !closed && at === cur && u === (playing ? playU : undefined) && ready()) pushGL(); });
   }
   // No WebGL2 (or the canvas is over this GPU's limit): undo what was set up and let the caller recover.
   let compositor!: Compositor;

@@ -83,7 +83,8 @@ export function projectLoopFrames(p: Project): number {
 
 /**
  * The project as seen at animation frame f: every animated layer's `items` is that frame's drawing.
- * Item arrays are shared, not copied, so renders cached per array stay valid.
+ * Item arrays are shared, not copied, so renders cached per array stay valid. A full-speed video shows the picture in
+ * the middle of the frame's time: right at its start, footage that is itself animated may still show the drawing before.
  */
 export function atFrame(p: Project, f: number): Project {
   if (!p.layers.some(perFrame)) return p;
@@ -93,10 +94,28 @@ export function atFrame(p: Project, f: number): Project {
     ...p,
     layers: p.layers.map((l) => {
       if (isAnimated(l)) return { ...l, items: l.frames[i] ?? [] };
-      if (isVideo(l)) return { ...l, asset: l.frames[Math.min(i, l.frames.length - 1)] };
+      if (isVideo(l)) return { ...l, asset: pictureAt(l, i, 0.5) };
       return l;
     }),
   };
+}
+
+const EPS = 1e-6;
+const places = new WeakMap<string[], Map<string, number>>(); // clip pictures -> where each one is
+function placeOf(all: string[], id: string): number | undefined {
+  let m = places.get(all);
+  if (!m) { m = new Map(); for (let i = all.length - 1; i >= 0; i--) m.set(all[i], i); places.set(all, m); }
+  return m.get(id);
+}
+
+/** The picture a video shows `u` (0..1) of the way through animation frame `cel`. A repeated frame stands still. */
+export function pictureAt(l: VideoLayer, cel: number, u: number): string {
+  const f = Math.min(cel, l.frames.length - 1), id = l.frames[f], s = l.smooth;
+  const at = s && placeOf(s.frames, id);
+  if (!s || at === undefined) return id;
+  const k = Math.ceil(at / s.per - EPS); // which drawing of the import this was: 7.5 pictures each don't start on whole ones
+  const x = f > 0 && l.frames[f - 1] === id ? 1 - 1e-4 : u;
+  return s.frames[Math.min(s.frames.length - 1, Math.max(at, Math.floor((k + x) * s.per + EPS)))];
 }
 
 /** Writes a frame view (from atFrame, then edited) back: each animated layer's `items` becomes the drawing on frame f, on every frame it lasts. */

@@ -1,7 +1,7 @@
 import { ANIM_FPS, MAX_ANIM_FRAMES } from '../model/anim';
 import { newId } from '../model/project';
 import type { AnimFps, Project, VideoLayer } from '../model/types';
-import { clampStart, clipRate, estimateBytes, maxEnd, sampleSize, sampleTimes, smoothTimes } from '../model/video-sampling';
+import { clampStart, clipRate, estimateBytes, maxEnd, midTimes, sampleSize, sampleTimes, smoothTimes } from '../model/video-sampling';
 import { smoothFrames, videoLayerFor } from '../model/video';
 import { PLACE_LABELS, type PlaceMode } from '../model/presets';
 import { PLACE_MODES } from './import-image';
@@ -125,7 +125,7 @@ export async function openVideoImport(file: Blob, p: Project, assets: EditorAsse
 
     async function run(): Promise<void> {
       const smooth = smoothOn(), at = fps;
-      const times = smooth ? smoothTimes(start, end, rate) : sampleTimes(start, end, fps);
+      const times = smooth ? smoothTimes(start, end, rate) : midTimes(sampleTimes(start, end, fps), end, fps);
       if (!times.length) return;
       importing = new AbortController();
       go.disabled = true;

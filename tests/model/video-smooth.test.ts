@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import { createProject } from '../../src/model/project';
-import { deleteFrame, insertHold, setAnim } from '../../src/model/anim';
+import { atFrame, deleteFrame, insertHold, setAnim } from '../../src/model/anim';
 import { addVideoLayer, playMoment, smoothFrames, smoothRate, videoAssetsAt, videoLayerFor } from '../../src/model/video';
 import { assetsToDecode, referencedAssets } from '../../src/model/assets';
 import { planExport } from '../../src/export/mp4';
@@ -29,9 +29,13 @@ describe('a full-speed video under slower drawings', () => {
     expect(seen(p, 1000)).toEqual(upTo(1000));
   });
   test('25 fps works the same', () => { expect(seen(clip(100, 25), 100, 25)).toEqual(upTo(100)); });
-  test('standing still, a frame shows the moment its drawing starts', () => {
-    const p = clip(60);
-    expect([0, 1, 2, 3].map((f) => videoAssetsAt(p, f)[0])).toEqual(['s0', 's7', 's15', 's22']);
+  test('footage that is itself 4 fps: standing still, no frame repeats the drawing before it', () => {
+    for (const rate of [24, 25, 30]) for (const late of [0, 1]) { // `late`: the change was rounded up a picture
+      const p = clip(1000, rate), n = p.anim!.count - 1;
+      const drawing = upTo(n).map((f) => Math.floor((+videoAssetsAt(p, f)[0].slice(1) - late) / (rate / 4)));
+      expect(drawing).toEqual(upTo(n));
+      expect((atFrame(p, 1).layers.find((l) => l.kind === 'video') as VideoLayer).asset).toBe(videoAssetsAt(p, 1)[0]);
+    }
   });
   test('an added frame freezes the video, then it goes on without a jump', () => {
     const s = seen(insertHold(clip(60), 1, 'x'), 68);

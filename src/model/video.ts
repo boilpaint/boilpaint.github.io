@@ -1,5 +1,5 @@
 import { fitFrames, playRange, rangeAnim } from './cels';
-import { animHold, animOf, animSteps, atFrame, fitVideoFrames, frameCount, holding, isAnimated, isVideo } from './anim';
+import { animHold, animOf, animSteps, atFrame, pictureAt, fitVideoFrames, frameCount, holding, isAnimated, isVideo } from './anim';
 import { fitImageSize, placeSize, type PlaceMode } from './presets';
 import { newId } from './project';
 import type { AnimFps, DrawingLayer, Project, SmoothVideo, VideoLayer } from './types';
@@ -75,31 +75,14 @@ export function playMoment(p: Project, v: number): { cel: number; u: number } {
   return i < n ? { cel: from + i, u } : { cel: from + 2 * n - 2 - i, u: Math.max(0, 1 - u - 1e-4) }; // ping pong: on the way back
 }
 
-const places = new WeakMap<string[], Map<string, number>>(); // clip pictures -> where each one is
-function placeOf(all: string[], id: string): number | undefined {
-  let m = places.get(all);
-  if (!m) { m = new Map(); for (let i = all.length - 1; i >= 0; i--) m.set(all[i], i); places.set(all, m); }
-  return m.get(id);
-}
-
-/** The picture a video shows `u` (0..1) of the way through animation frame `cel`. A repeated frame stands still. */
-function pictureAt(l: VideoLayer, cel: number, u: number): string {
-  const f = Math.min(cel, l.frames.length - 1), id = l.frames[f], s = l.smooth;
-  const at = s && placeOf(s.frames, id);
-  if (!s || at === undefined) return id;
-  const k = Math.ceil(at / s.per - EPS); // which drawing of the import this was: 7.5 pictures each don't start on whole ones
-  const x = f > 0 && l.frames[f - 1] === id ? 1 - 1e-4 : u;
-  return s.frames[Math.min(s.frames.length - 1, Math.max(at, Math.floor((k + x) * s.per + EPS)))];
-}
-
 /** A frame view (from atFrame) with its video moved `u` of the way through the frame. */
 export function atMoment(view: Project, cel: number, u: number): Project {
   if (!smoothRate(view)) return view;
   return { ...view, layers: view.layers.map((l) => (isVideo(l) ? { ...l, asset: pictureAt(l, cel, u) } : l)) };
 }
 
-/** Asset ids of the visible video frames shown at animation frame `cel` (`u`: how far through it, for a full-speed video). */
-export function videoAssetsAt(p: Project, cel: number, u = 0): string[] {
-  if (u && smoothRate(p)) return p.layers.filter((l): l is VideoLayer => isVideo(l) && l.visible).map((l) => pictureAt(l, cel, u));
+/** Asset ids of the visible video frames shown at animation frame `cel` (`u`: how far through it a full-speed video is while playing; left out: standing still). */
+export function videoAssetsAt(p: Project, cel: number, u?: number): string[] {
+  if (u !== undefined && smoothRate(p)) return p.layers.filter((l): l is VideoLayer => isVideo(l) && l.visible).map((l) => pictureAt(l, cel, u));
   return atFrame(p, cel).layers.filter((l): l is VideoLayer => isVideo(l) && l.visible).map((l) => l.asset);
 }
