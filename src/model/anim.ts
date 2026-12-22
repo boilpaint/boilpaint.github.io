@@ -158,7 +158,7 @@ export function insertFrameAt(p: Project, at: number, copyOf: number | 'hold' | 
   const tags = a.tags ? spliced(a.tags, i, null) : undefined;
   return touch({
     ...q,
-    anim: { ...a, count: n + 1, ...(tags ? { tags } : {}) },
+    anim: { ...a, count: n + 1, ...(tags ? { tags } : {}), ...(a.range ? { range: [a.range[0] + +(i <= a.range[0]), a.range[1] + +(i <= a.range[1])] as [number, number] } : {}) },
     layers: q.layers.map((l) => {
       if (isVideo(l)) { const frames = l.frames.slice(); frames.splice(i, 0, frames[Math.max(0, i - 1)]); return { ...l, frames, asset: frames[0] }; } // footage holds
       if (!isAnimated(l)) return l;
@@ -211,9 +211,11 @@ export function pasteFrame(p: Project, f: number, clip: FrameClip): Project {
 export function deleteFrame(p: Project, f: number): Project {
   const n = frameCount(p);
   if (n <= 1 || f < 0 || f >= n) return p;
+  const r = animOf(p).range;
+  const range = r ? ([r[0] - +(f < r[0]), r[1] - +(f <= r[1])] as [number, number]) : undefined; // the looped part moves along
   return touch({
     ...p,
-    anim: { ...animOf(p), count: n - 1, ...(animOf(p).tags ? { tags: animOf(p).tags!.filter((_, i) => i !== f) } : {}) },
+    anim: { ...animOf(p), count: n - 1, ...(animOf(p).tags ? { tags: animOf(p).tags!.filter((_, i) => i !== f) } : {}), ...(range ? { range: range[1] < range[0] ? undefined : range } : {}) },
     layers: p.layers.map((l) => {
       if (isVideo(l)) { const frames = l.frames.filter((_, i) => i !== f); return { ...l, frames, asset: frames[0] }; }
       return isAnimated(l) ? tidy({ ...l, frames: l.frames.filter((_, i) => i !== f), ...(l.held ? { held: l.held.filter((_, i) => i !== f) } : {}) }) : l;
@@ -261,7 +263,10 @@ function sanitizeSkin(x: unknown): OnionSkin | undefined {
 }
 
 /** Untrusted anim settings → valid ones; animated layers get exactly `count` frames. */
-export function sanitizeAnim(p: Project): Project {
+export function sanitizeAnim(p0: Project): Project {
+  // Holds mean nothing on a layer that is the same on every frame.
+  const p = p0.layers.some((l) => 'held' in l && !isAnimated(l))
+    ? { ...p0, layers: p0.layers.map((l) => { if (!('held' in l) || isAnimated(l)) return l; const { held: _, ...rest } = l as DrawingLayer; return rest as Layer; }) } : p0;
   const raw = (p as { anim?: Partial<Anim> }).anim;
   const animated = p.layers.filter(perFrame);
   if (!raw && !animated.length) return p;
@@ -275,7 +280,7 @@ export function sanitizeAnim(p: Project): Project {
     : undefined;
   const pingpong = raw?.pingpong === true;
   const rr = raw?.range as unknown;
-  const range = Array.isArray(rr) && rr.length === 2 && rr.every(Number.isInteger) && rr[0] >= 0 && rr[0] <= rr[1] && rr[1] < count ? (rr as [number, number]) : undefined;
+  const range = Array.isArray(rr) && rr.length === 2 && rr.every(Number.isInteger) && rr[0] >= 0 && rr[0] <= rr[1] && rr[0] < count ? ([rr[0], Math.min(rr[1], count - 1)] as [number, number]) : undefined;
   const skin = sanitizeSkin(raw?.skin);
   return {
     ...p,

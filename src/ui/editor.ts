@@ -286,6 +286,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
   let lastStickerKey = ''; // frame pictures waiting to be drawn (declared up here: refreshFrames runs during setup)
   let lastInkAt = 0;
   const timeline = buildTimeline({
+    busy: () => !!live && live.kind !== 'pick',
     project: () => full,
     current: () => cur,
     fps: () => animOf(full).fps,
@@ -294,7 +295,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     tag: (f) => frameTag(full, f),
     thumb: (f) => thumbPool.get(frameKeys[f]) ?? null,
     cel: (items) => celPics.get(items) ?? null,
-    range: () => (animOf(full).range ? playRange(full) : null),
+    range: () => (animOf(full).range && frameCount(full) > 1 ? playRange(full) : null),
     setRange: (r) => { stopPlay(); setAnimSetting({ range: r ?? undefined }); timeline.refresh(); },
     go: (f) => goFrame(f),
     pick: (id, f) => { stopPlay(); layersCtx.activate(id); goFrame(f); },
@@ -484,7 +485,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
   /** Seconds into the animation: where animated stickers are in their own loops. */
   function stickerClock(): number {
     const h = animHold(animOf(full));
-    if (!playing) return (cur * h) / 24;
+    if (!playing || (animOf(full).range && frameCount(full) < 2)) return playing ? playV0 / 24 + (performance.now() - playT0) / 1000 : (cur * h) / 24;
     const t = playV0 / 24 + (performance.now() - playT0) / 1000;
     return animOf(full).range ? (cur * h) / 24 + (t % (h / 24)) : t; // looping a part: stickers stay with the frame shown
   }
@@ -1703,10 +1704,18 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
   function dropFresh(was: typeof fresh): void {
     if (!was) return;
     if (fresh === was) fresh = null;
-    if (full === was.now && !closed) showFresh(was.before);
+    if (closed && full !== was.now) return;
+    if (full === was.now) { if (closed) full = was.before; else showFresh(was.before); return; }
+    // Something else changed the project meanwhile (another layer picked, a setting): still give the held drawing back,
+    // unless ink landed in the new one.
+    const l = getLayer(full, was.now.activeLayerId), now = getLayer(was.now, was.now.activeLayerId), old = getLayer(was.before, was.before.activeLayerId);
+    if (!l || !now || !old || !isAnimated(l) || !isAnimated(now) || !isAnimated(old) || l.frames !== now.frames) return;
+    showFresh({ ...full, layers: full.layers.map((x) => (x === l ? { ...l, frames: old.frames, held: old.held } : x)) });
   }
   /** Puts new ink on frame f of a layer (its own drawing there, when the frame was held): one undo step. */
   function addInk(layerId: string, item: Item, f = cur): void {
+    if (fresh && fresh.now.activeLayerId !== layerId) dropFresh(fresh);
+    endSelection(true);
     if (f >= frameCount(full)) return;
     const q = newOnHeld ? beginDrawing(full, layerId, f) : full;
     if (!getLayer(q, layerId)) return;
@@ -1925,6 +1934,8 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     const layer = activeDrawingLayer();
     if (!layer || filling) return;
     filling = true;
+    // The fill belongs to the drawing you tapped, even if you are on another frame (or drawing) when it lands.
+    const l0 = getLayer(full, layer.id), at = l0 && isAnimated(l0) ? runAt(l0, cur).start : cur;
     // Capture the look at tap time: the color or brush may change while the mask encodes.
     const color = palette.color();
     const { boil } = settings.fill;
@@ -1942,7 +1953,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
       for (let i = 0; i < res.mask.length; i++) img.data[i * 4 + 3] = res.mask[i];
       const mc = new OffscreenCanvas(res.w, res.h);
       mc.getContext('2d')!.putImageData(img, 0, 0);
-      await addFillMask(layer.id, mc, res, color, opacity, boil);
+      await addFillMask(layer.id, mc, res, color, opacity, boil, undefined, { frame: at, fresh: false });
     } catch (err) {
       console.error('fill failed', err);
       say('That fill did not work');
@@ -1985,7 +1996,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
       g.closePath();
       g.fillStyle = '#000';
       g.fill('nonzero');
-      await addFillMask(layer.id, mc, box, color, 1, boil, effect ? { effect: effect as FillEffect, depth } : undefined, at);
+      await addFillMask(layer.id, mc, box, color, 1, boil, effect ? { effect: effect as FillEffect, depth } : undefined, { frame: at, fresh: true });
     } catch (err) {
       console.error('lasso fill failed', err);
       say('That fill did not work');
@@ -1994,9 +2005,9 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     }
   }
 
-  /** Stores an alpha mask as a fill item on the layer (one undo step). `newOn`: as new ink on that frame. */
+  /** Stores an alpha mask as a fill item on the layer (one undo step). `on`: which frame's drawing it goes to; fresh = as new ink there. */
   async function addFillMask(layerId: string, mc: OffscreenCanvas, box: { x: number; y: number; w: number; h: number },
-    color: string, opacity: number, boil: FillItem['boil'], fx?: { effect: FillEffect; depth: number }, newOn?: number): Promise<void> {
+    color: string, opacity: number, boil: FillItem['boil'], fx?: { effect: FillEffect; depth: number }, on = { frame: cur, fresh: false }): Promise<void> {
     const blob = await mc.convertToBlob({ type: 'image/png' });
     const bmp = await decodeBitmap(blob);
     if (closed) return;
@@ -2007,9 +2018,14 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
       id: newId(), kind: 'fill', color, opacity, mask: maskId, x: box.x, y: box.y, w: box.w, h: box.h,
       boil: { ...boil }, transform: IDENTITY, ...fx,
     };
-    if (!getLayer(p, layerId)) return; // layer vanished while decoding
-    if (newOn !== undefined) addInk(layerId, item, newOn);
-    else commitProject(appendItem(p, layerId, item));
+    while (live && fresh && !closed) await new Promise((r) => setTimeout(r, 40)); // a new drawing is being started: let that stroke finish
+    if (closed || !getLayer(p, layerId)) return; // layer vanished while decoding
+    if (on.fresh) addInk(layerId, item, on.frame);
+    else {
+      endSelection(true);
+      if (on.frame >= frameCount(full)) return;
+      commitFull(storeFrame(appendItem(atFrame(full, on.frame), layerId, item), on.frame));
+    }
     if (fx?.effect === 'raise' || fx?.effect === 'press') return; // they don't use the color
     palette.noteUsed(color);
     panelsColor();
@@ -2247,7 +2263,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
   });
 
   // Palms resting on the tools or colors press nothing (the canvas has its own palm rejection).
-  const unguard = [top, rail.root, palette.root, bar, frameBar, stepper].map((e) => guardTouches(e, () => performance.now() < tracker.penActiveUntil()));
+  const unguard = [top, rail.root, palette.root, bar, frameBar, stepper, timeline.root].map((e) => guardTouches(e, () => performance.now() < tracker.penActiveUntil()));
   {
     const saved = safeStorage()?.getItem(LAYOUT_KEY);
     if (saved === 'studio' || saved === 'compact') setLayout(saved);

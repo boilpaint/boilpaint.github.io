@@ -37,6 +37,8 @@ export function grabAt(x: number, width: number): 'edge' | 'slide' {
 }
 
 export interface TimelineHost {
+  /** The pen is drawing: presses here wait. */
+  busy(): boolean;
   project(): Project;
   current(): number;
   playing(): boolean;
@@ -403,7 +405,7 @@ export function buildTimeline(host: TimelineHost): Timeline {
   };
 
   scroller.addEventListener('pointerdown', (e) => {
-    if (e.button > 0) return;
+    if (e.button > 0 || host.busy()) return;
     e.preventDefault();
     touches.set(e.pointerId, e.clientX);
     try { scroller.setPointerCapture(e.pointerId); } catch { /* still works while over the timeline */ }
@@ -474,6 +476,7 @@ export function buildTimeline(host: TimelineHost): Timeline {
       if (next[0] !== cur[0] || next[1] !== cur[1]) host.setRange(next);
       return;
     }
+    if (host.project() !== op.base) { dropOp(); return; }
     const next = op.kind === 'edge' ? moveEdge(op.base, op.layer, op.start, Math.round(at)) : slideRun(op.base, op.layer, op.start, Math.round(at - op.from));
     if (next === (preview ?? op.base)) return;
     preview = next === op.base ? null : next;
@@ -487,6 +490,8 @@ export function buildTimeline(host: TimelineHost): Timeline {
     if (!o || o.id !== e.pointerId) return;
     if (e.type === 'pointercancel') { dropOp(); return; }
     op = null;
+    // Something else changed the drawing meanwhile (a fill landing, an undo): keep that, and drop the drag.
+    if ((o.kind === 'edge' || o.kind === 'slide') && o.moved && host.project() !== o.base) { dropOp(); return; }
     if (!o.moved) { o.tap?.(); return; }
     if ((o.kind === 'edge' || o.kind === 'slide') && preview) {
       const next = preview;

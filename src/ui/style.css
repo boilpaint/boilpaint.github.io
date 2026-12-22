@@ -85,7 +85,7 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bp-bg)
   position: absolute; left: 16px; top: 68px; bottom: var(--bp-dock, 16px); margin: auto 0; height: fit-content;
   display: flex; flex-direction: column; align-items: flex-start; gap: 2px;
   padding: 12px 6px; width: 72px; box-sizing: border-box;
-  background: var(--bp-rail); border-radius: 36px; max-height: calc(100% - 68px - var(--bp-dock, 16px)); overflow: hidden;
+  background: var(--bp-rail); border-radius: 36px; max-height: calc(100% - 68px - var(--bp-dock, 16px)); overflow: hidden auto; scrollbar-width: none !important;
 }
 .bp-rail-gap { height: 8px; }
 .bp-rail-tools { display: flex; flex-direction: column; align-items: inherit; gap: 2px; flex: 0 1 auto; min-height: 60px; overflow-y: auto; }
@@ -972,8 +972,8 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bp-bg)
 .bp-topbar .bp-btn { flex: 0 1 40px; min-width: 0; }
 .bp-framebar { box-sizing: border-box; }
 .bp-frames { flex: 0 1 auto; min-width: 0; }
-.bp-framebar .bp-fbtn { flex: 0 1 auto; min-width: 28px; }
-.bp-animview .bp-toast { bottom: calc(var(--bp-dock, 40px) * var(--bp-ui, 1) + 8px); } /* messages stay clear of the timeline */
+.bp-framebar .bp-fbtn { flex: 0 1 auto; min-width: 20px; }
+.bp-animview .bp-toast { bottom: calc(var(--bp-dock, 40px) + 8px); } /* messages stay clear of the timeline */
 .bp-c-colorhead { flex-wrap: wrap; }
 .bp-c-colorhead .bp-sets-head { flex: 1 0 100%; } /* the set's name gets a line of its own */
 .bp-c-sets .bp-swatch-grid { scrollbar-width: none !important; }

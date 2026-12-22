@@ -1,5 +1,5 @@
 import { animFrameAt, animOf, fitVideoFrames, frameCount, isAnimated, isVideo, MAX_ANIM_FRAMES } from './anim';
-import type { Anim, DrawingLayer, Item, Project } from './types';
+import type { Anim, DrawingLayer, FrameTag, Item, Project } from './types';
 
 /**
  * Holds: a drawing on an animated layer can last for several frames. Every frame still has its item list; a frame that
@@ -184,7 +184,14 @@ export function setExposure(p: Project, ids: string[] | null, k: number): Projec
     for (const r of runs) for (let i = 0; i < k; i++) { frames.push(l.frames[r.start]); held.push(i > 0); }
     return { ...l, frames, held };
   });
-  return { ...withCount({ ...p, layers }, n), updatedAt: Date.now() };
+  const q = withCount({ ...p, layers }, n), old = p.anim?.tags;
+  if (ids || !old) return { ...q, updatedAt: Date.now() };
+  // Everything was retimed: each tag goes to where its drawing is now (going by the first animated layer).
+  const tags: (FrameTag | null)[] = Array.from({ length: n }, () => null);
+  runsOf(mine[0]).forEach((r, i) => {
+    for (let f = r.start; f < r.end; f++) if (old[f]) tags[Math.min(n - 1, i * k + Math.min(k - 1, f - r.start))] = old[f];
+  });
+  return { ...q, updatedAt: Date.now(), anim: { ...q.anim!, tags } };
 }
 
 /** The frames playback goes through (first and last, both included): all of them, or the part being looped. */

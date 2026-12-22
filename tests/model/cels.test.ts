@@ -139,6 +139,35 @@ describe('playback range and onion skin', () => {
   });
 });
 
+describe('tags and the looped part follow the drawings', () => {
+  const ranged = (p: Project, a: number, b: number): Project => ({ ...p, anim: { ...p.anim!, range: [a, b] } });
+  test('on 2s for every layer: a tag stays with its drawing', () => {
+    const p = make('abc');
+    const q = setExposure({ ...p, anim: { ...p.anim!, tags: [null, null, 'red'] } }, null, 2)!;
+    expect(q.anim!.tags).toEqual([null, null, null, null, 'red', null]);
+  });
+  test('frames added or removed before or inside the loop move it along', () => {
+    const p = ranged(make('abcdef'), 2, 4);
+    expect(insertFrameAt(p, 0, null, 'L0').anim!.range).toEqual([3, 5]);
+    expect(insertFrameAt(p, 3, null, 'L0').anim!.range).toEqual([2, 5]);
+    expect(insertFrameAt(p, 5, null, 'L0').anim!.range).toEqual([2, 4]);
+    expect(deleteFrame(p, 0).anim!.range).toEqual([1, 3]);
+    expect(deleteFrame(p, 2).anim!.range).toEqual([2, 3]);
+    expect(deleteFrame(p, 5).anim!.range).toEqual([2, 4]);
+    expect(deleteFrame(ranged(make('ab'), 1, 1), 1).anim!.range).toBeUndefined();
+  });
+  test('a loop past the end is cut to fit when a file opens', () => {
+    expect(sanitizeAnim(ranged(make('abcd'), 1, 9)).anim!.range).toEqual([1, 3]);
+    expect(sanitizeAnim(ranged(make('abcd'), 7, 9)).anim!.range).toBeUndefined();
+  });
+  test('junk holds on a still layer are dropped', () => {
+    const p = createProject({ name: 'a', width: 100, height: 100, background: '#fff' });
+    const bad = sanitizeAnim({ ...p, layers: [{ ...p.layers[0], held: 'x' as unknown as boolean[] } as DrawingLayer] });
+    expect('held' in bad.layers[0]).toBe(false);
+    expect(insertHold(bad, 0, bad.activeLayerId).anim!.count).toBe(2);
+  });
+});
+
 describe('saving, opening, peeling', () => {
   test('holds survive a file, held copies are not written out', async () => {
     const p = make('a---b-');
