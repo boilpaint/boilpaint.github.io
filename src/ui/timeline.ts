@@ -1,5 +1,5 @@
 import { frameCount, isAnimated } from '../model/anim';
-import { moveEdge, runAt, runsOf, slideRun } from '../model/cels';
+import { isHeld, moveEdge, runAt, runsOf, slideRun } from '../model/cels';
 import type { FrameTag, Item, Layer, Project } from '../model/types';
 import { el, safeStorage } from './tools';
 
@@ -31,9 +31,12 @@ const GUTTER = 84, TAIL = 40;
 /** Narrower than this (its own px), the buttons go above the frames instead of beside them. */
 const NARROW = 660;
 
-/** What a press on the selected drawing's block does, x px into its `width`: its right end stretches, the rest moves. Pure. */
-export function grabAt(x: number, width: number): 'edge' | 'slide' {
-  return x >= width - Math.min(18, width / 2) ? 'edge' : 'slide';
+/**
+ * What a drag on the keyframe you are on does, x px into the `width` it holds for: it moves the keyframe, except that the
+ * end of the layer's last one can be pulled (nothing follows it, so that is how the animation gets longer). Pure.
+ */
+export function grabAt(x: number, width: number, last: boolean): 'edge' | 'slide' {
+  return last && x >= width - Math.min(18, width / 2) ? 'edge' : 'slide';
 }
 
 export interface TimelineHost {
@@ -64,6 +67,8 @@ export interface TimelineHost {
   add(): void;
   /** New frame after this one, copying it. */
   copy(): void;
+  /** An empty keyframe here, on the layer you are on. */
+  addKey(): void;
   /** On 1s, 2s or 3s: each drawing lasts k frames. */
   exposure(k: number): void;
   /** Tapped the frame you are on: open its menu next to `anchor`. */
@@ -89,7 +94,7 @@ interface Row { root: HTMLElement; name: HTMLElement; track: HTMLElement; key: u
 
 /**
  * The animation view, docked along the bottom: a seconds ruler (drag to scrub, drag its marks to loop a part), the
- * frames with their pictures, and a row for each layer whose blocks are its drawings, as long as each one lasts.
+ * frames with their pictures, and a row for each layer with its keyframes: ◆ holds its drawing until the next one, ◇ is empty.
  */
 export function buildTimeline(host: TimelineHost): Timeline {
   const root = el('div', 'bp-timeline');
@@ -104,8 +109,9 @@ export function buildTimeline(host: TimelineHost): Timeline {
   const play = button('bp-fbtn bp-play', '▶', 'Play', () => host.togglePlay());
   const add = button('bp-fbtn', '+', 'New frame after this one', () => host.add());
   const dup = button('bp-fbtn bp-dupframe', '⧉', 'New frame, copying this one', () => host.copy());
+  const keyBtn = button('bp-fbtn bp-tl-key', '◇', 'Empty keyframe here', () => host.addKey());
   const more = button('bp-fbtn', '⋯', 'Onion skin and speed', () => host.more(more));
-  const ones = [1, 2, 3].map((k) => button('bp-fbtn bp-tl-on', `On ${k}`, `On ${k}s: every drawing on this layer lasts ${k} frame${k > 1 ? 's' : ''}`, () => host.exposure(k)));
+  const ones = [1, 2, 3].map((k) => button('bp-fbtn bp-tl-on', `On ${k}`, `On ${k}s: a keyframe every ${k > 1 ? `${k} frames` : 'frame'} on this layer`, () => host.exposure(k)));
   const loop = button('bp-fbtn bp-tl-loop', '⟲', 'Loop just a part', () => {
     if (host.range()) { host.setRange(null); return; }
     const n = count(), f = host.current();
@@ -115,14 +121,14 @@ export function buildTimeline(host: TimelineHost): Timeline {
   });
   const leave = button('bp-fbtn bp-tl-leave', '▾', 'Small frame bar', () => host.leave());
   const btns = el('div', 'bp-tl-btns');
-  btns.append(play, add, dup, more, ...ones, loop);
+  btns.append(play, add, keyBtn, dup, more, ...ones, loop, leave);
   const zoomBox = el('label', 'bp-tl-zoom');
   const zoomIn = el('input', 'bp-range');
   zoomIn.type = 'range'; zoomIn.min = '0'; zoomIn.max = '1'; zoomIn.step = '0.01';
   zoomIn.setAttribute('aria-label', 'Timeline zoom');
   zoomBox.append(el('span', 'bp-tl-zoom-ic', '−'), zoomIn, el('span', 'bp-tl-zoom-ic', '+'));
   const foot = el('div', 'bp-tl-foot');
-  foot.append(zoomBox, leave);
+  foot.append(zoomBox);
   side.append(btns, foot);
 
   const scroller = el('div', 'bp-tl-scroll');
@@ -302,7 +308,7 @@ export function buildTimeline(host: TimelineHost): Timeline {
     };
     r.track.replaceChildren();
     r.blocks = [];
-    if (isAnimated(l)) for (const run of runsOf(l)) add_(run.start, run.end, run.blank ? 'blank' : '', run.blank ? null : l.frames[run.start]);
+    if (isAnimated(l)) for (const run of runsOf(l)) add_(run.start, run.end, `key${run.blank ? ' blank' : ''}${run.end === n ? ' last' : ''}`, run.blank ? null : l.frames[run.start]);
     else if (l.kind === 'sticker') add_(Math.min(n - 1, l.start ?? 0), n, 'still', null, 'Sticker');
     else if (l.kind === 'drawing') add_(0, n, 'still', l.items, 'Same on every frame');
     else add_(0, n, 'still', null, l.kind === 'video' ? 'Video' : 'Picture');
@@ -330,6 +336,8 @@ export function buildTimeline(host: TimelineHost): Timeline {
     play.title = host.playing() ? 'Pause' : 'Play';
     play.disabled = !host.canPlay();
     loop.disabled = n < 2;
+    const act = p.layers.find((l) => l.id === p.activeLayerId);
+    keyBtn.disabled = n < 2 || act?.kind !== 'drawing' || (isAnimated(act) ? !isHeld(act, cur) : cur === 0);
     for (const b of ones) b.disabled = !p.layers.some(isAnimated);
     readout.textContent = `${cur + 1} / ${n}`;
     speed.textContent = `${host.fps()} fps`;
@@ -433,11 +441,10 @@ export function buildTimeline(host: TimelineHost): Timeline {
     const sel = t.closest<HTMLElement>('.bp-tl-block.sel');
     if (sel && l && isAnimated(l) && !host.playing()) {
       const run = runAt(l, host.current());
-      if (!run.blank) {
-        host.settle();
-        op = { ...base, tap, kind: grabAt((at - run.start) * cell, (run.end - run.start) * cell), layer: id, start: run.start, last: run.end - 1, from: at, base: host.project() };
-        return;
-      }
+      host.settle();
+      const kind = grabAt((at - run.start) * cell, (run.end - run.start) * cell, run.end === l.frames.length);
+      op = { ...base, tap, kind, layer: id, start: run.start, last: run.end - 1, from: at, base: host.project() };
+      return;
     }
     op = pan(tap);
   });

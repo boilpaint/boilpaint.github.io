@@ -70,6 +70,25 @@ describe('holds', () => {
   });
 });
 
+describe('keyframes', () => {
+  test('an empty keyframe shows nothing until the next keyframe, also inside a blank', () => {
+    expect(show(beginDrawing(make('a----b'), 'L0', 2))).toBe('a-.--b');
+    expect(show(beginDrawing(make('a.---b'), 'L0', 3))).toBe('a.-.-b');
+  });
+  test('sliding never swallows an empty keyframe, except the blank a layer starts with', () => {
+    expect(show(slideRun(make('a-.-b-'), 'L0', 4, -9))).toBe('a-.b--');
+    expect(show(slideRun(make('.--b-'), 'L0', 3, -9))).toBe('b----');
+  });
+  test('an empty keyframe slides too, and deleting it gives the drawing before it its time back', () => {
+    expect(show(slideRun(make('a-.-b-'), 'L0', 2, 1))).toBe('a--.b-');
+    expect(show(deleteRun(make('a-.-b-'), 'L0', 2))).toBe('a---b-');
+  });
+  test('empty keyframes survive a file', async () => {
+    const { project } = await openBoilFile(await saveBoilFile(make('a-.-.-b'), new Map()));
+    expect(show(project)).toBe('a-.-.-b');
+  });
+});
+
 describe('whole-frame edits inside a hold', () => {
   test('a new held frame, a blank, and a copy', () => {
     expect(show(insertHold(make('a-b'), 0, 'L0'))).toBe('a--b');

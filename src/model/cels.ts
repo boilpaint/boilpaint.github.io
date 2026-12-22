@@ -8,7 +8,7 @@ import type { Anim, DrawingLayer, FrameTag, Item, Project } from './types';
  */
 type Animated = DrawingLayer & { frames: Item[][] };
 
-/** One drawing (or blank stretch) of a layer: frames start..end-1. */
+/** One keyframe of a layer and the time it holds: its drawing (or nothing, when it is empty) shows on frames start..end-1. */
 export interface Run { start: number; end: number; blank: boolean }
 
 export const isHeld = (l: DrawingLayer, f: number): boolean => f > 0 && l.held?.[f] === true;
@@ -74,7 +74,7 @@ function editLayer(p: Project, id: string, fn: (l: Animated) => Animated): Proje
   return next === l ? p : { ...p, updatedAt: Date.now(), layers: p.layers.map((x) => (x === l ? next : x)) };
 }
 
-/** Clears the way for a new drawing on held frame f, lasting to the end of the hold. Unchanged when f starts its own. */
+/** Puts an empty keyframe on held frame f: nothing shows from there to the next keyframe. Unchanged when f has one. */
 export function beginDrawing(p: Project, id: string, f: number): Project {
   return editLayer(p, id, (l) => (isHeld(l, f) ? endAt(l, f) : l));
 }
@@ -136,13 +136,13 @@ export function moveEdge(p: Project, id: string, start: number, end: number): Pr
   });
 }
 
-/** Moves when the drawing starting at `start` begins, by `delta` frames; every other drawing keeps its own start. */
+/** Moves the keyframe on `start` by `delta` frames, never onto its neighbours; only the blank a layer starts with gives way. */
 export function slideRun(p: Project, id: string, start: number, delta: number): Project {
   const l0 = p.layers.find((x) => x.id === id);
   if (!l0 || !isAnimated(l0)) return p;
   const r = runAt(l0, start);
   const before = r.start > 0 ? runAt(l0, r.start - 1) : null;
-  const least = before ? (before.blank ? before.start : before.start + 1) : 0;
+  const least = before ? (before.blank && before.start === 0 ? 0 : before.start + 1) : 0;
   const to = Math.max(least, Math.min(r.end - 1, r.start + Math.round(delta)));
   if (to === r.start) return p;
   return editLayer(p, id, (l) => {

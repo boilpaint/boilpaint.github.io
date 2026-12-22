@@ -17,9 +17,10 @@ describe('cellWidth', () => {
 });
 
 describe('grabAt', () => {
-  test('the end stretches, the rest moves; a small block still has both', () => {
-    expect([grabAt(10, 100), grabAt(81, 100), grabAt(90, 100)]).toEqual(['slide', 'slide', 'edge']);
-    expect([grabAt(4, 20), grabAt(12, 20)]).toEqual(['slide', 'edge']);
+  test('a drag moves the keyframe; only the end of the last one can be pulled', () => {
+    expect([grabAt(10, 100, false), grabAt(99, 100, false)]).toEqual(['slide', 'slide']);
+    expect([grabAt(10, 100, true), grabAt(81, 100, true), grabAt(90, 100, true)]).toEqual(['slide', 'slide', 'edge']);
+    expect([grabAt(4, 20, true), grabAt(12, 20, true)]).toEqual(['slide', 'edge']);
   });
 });
 

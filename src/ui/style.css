@@ -800,7 +800,7 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bp-bg)
 .bp-timeline.narrow { flex-direction: column; gap: 6px; }
 .bp-tl-anchor { position: absolute; top: 0; width: 0; height: 0; }
 .bp-tl-side { flex: none; display: flex; flex-direction: column; justify-content: space-between; gap: 6px; }
-.bp-tl-btns { display: grid; grid-template-columns: repeat(4, 38px); gap: 5px; }
+.bp-tl-btns { display: grid; grid-template-columns: repeat(5, 38px); gap: 5px; }
 .bp-tl-btns .bp-fbtn, .bp-tl-foot .bp-fbtn { width: 38px; height: 34px; min-width: 0; padding: 0; }
 .bp-tl-btns .bp-tl-on { font-size: 12.5px; font-weight: 600; white-space: nowrap; }
 .bp-tl-loop.on { background: var(--bp-accent); color: var(--bp-on-accent); }
@@ -809,7 +809,7 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bp-bg)
 .bp-tl-zoom .bp-range { flex: 1; min-width: 0; width: 60px; }
 .bp-tl-zoom-ic { font-weight: 600; color: var(--bp-soft); }
 .narrow .bp-tl-side { flex-direction: row; align-items: center; }
-.narrow .bp-tl-btns { grid-template-columns: repeat(8, minmax(28px, 38px)); }
+.narrow .bp-tl-btns { grid-template-columns: repeat(10, minmax(26px, 38px)); }
 .narrow .bp-tl-btns .bp-fbtn { width: 100%; }
 .narrow .bp-tl-foot { flex: 0 1 200px; min-width: 90px; }
 .bp-tl-scroll {
@@ -866,22 +866,34 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bp-bg)
   background: var(--bp-field); border-radius: 7px; box-shadow: inset 0 0 0 1.5px var(--bp-line2);
 }
 .bp-tl-block.blank { background: none; box-shadow: inset 0 0 0 1px var(--bp-line); }
+/* ◆ a keyframe, ◇ an empty one, in the middle of its frame (or near its start when frames are wide) */
+.bp-tl-block.key { --k: min(var(--bp-tl-cell), 24px); padding-left: var(--k); }
+.bp-tl-block.key::before {
+  content: ''; position: absolute; left: calc(var(--k) / 2); top: 50%; width: min(11px, calc(var(--k) - 3px)); aspect-ratio: 1; box-sizing: border-box;
+  transform: translate(-50%, -50%) rotate(45deg); border-radius: 2px; background: var(--bp-ink); border: 2px solid var(--bp-ink);
+}
+.bp-tl-block.key.blank::before { background: var(--bp-panel); }
+.bp-tl-block.key.sel::before { border-color: var(--bp-accent); }
+.bp-tl-block.key.sel:not(.blank)::before { background: var(--bp-accent); }
+.bp-tl-key { font-size: 20px; }
 .bp-tl-block.still { background: repeating-linear-gradient(135deg, var(--bp-field) 0 8px, transparent 8px 12px); box-shadow: inset 0 0 0 1px var(--bp-line); }
 .bp-tl-lrow.active .bp-tl-block:not(.blank):not(.still) { background: var(--bp-accent-soft); }
 .bp-tl-block.sel { box-shadow: inset 0 0 0 2.5px var(--bp-accent); }
-.bp-tl-block.sel:not(.blank):not(.still) { cursor: grab; }
-.bp-tl-block.sel:not(.blank):not(.still)::after { /* the end to pull */
+.bp-tl-block.key.sel { cursor: grab; }
+.bp-tl-block.key.last.sel::after { /* the end to pull */
   content: ''; position: absolute; right: 0; top: 0; bottom: 0; width: min(9px, 40%); background: var(--bp-accent); border-radius: 0 7px 7px 0; cursor: ew-resize;
 }
 .bp-tl-cel { flex: none; height: 100%; max-width: 100%; object-fit: contain; border-radius: 4px; background: var(--bp-panel); }
 .bp-tl-cel[hidden] { display: none; }
 .bp-tl-hold { flex: 1 1 0; min-width: 0; height: 2px; margin-right: 12px; border-radius: 2px; background: var(--bp-line2); }
-.bp-tl-block.blank .bp-tl-hold { visibility: hidden; }
+.bp-tl-block.blank .bp-tl-hold { height: 0; border-top: 2px dotted var(--bp-line2); background: none; }
 .bp-tl-still { font-size: 11px; font-weight: 500; color: var(--bp-soft); white-space: nowrap; background: var(--bp-panel); border-radius: 6px; padding: 1px 6px; }
 .bp-tl-playhead {
   position: absolute; left: 0; top: 20px; bottom: 0; z-index: 1; width: var(--bp-tl-cell); pointer-events: none; box-sizing: border-box;
   background: color-mix(in srgb, var(--bp-accent) 14%, transparent); border: solid var(--bp-accent); border-width: 0 1.5px;
 }
+.bp-frame-n.key { position: relative; }
+.bp-frame-n.key::after { content: ''; position: absolute; left: 50%; bottom: 1px; width: 5px; height: 5px; margin-left: -2.5px; background: currentColor; border-radius: 1px; transform: rotate(45deg); }
 .bp-frame-n.held { background: none; opacity: 0.6; } /* goes on showing the drawing before it */
 .bp-row-chips[hidden] { display: none; }
 .bp-row-chips .bp-range { min-width: 0; width: 100%; box-sizing: border-box; margin: 0; }

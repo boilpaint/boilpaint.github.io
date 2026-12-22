@@ -43,8 +43,8 @@ The app lives at https://johnnyhjhj.github.io/boilpaint/
 - [ ] **Background:** add a layer, pick **Same on every frame** for it in Layers, and draw a background. It shows on every frame.
 - [ ] **⋯ menu:** try Duplicate, Move, Delete, onion skin off/on, and a different speed.
 - [ ] **Holds:** tap **+** a few times: the drawing stays. Go to the 4th frame and draw: the old drawing holds until there, and yours starts. One undo takes it back.
-- [ ] **Timeline rows:** tap ▴ for the timeline. On the drawing you are on, pull its right end to make it longer or shorter, and drag its middle to move it. Tap it for Copy, Paste, Repeat and Blank.
-- [ ] **Timing:** tap **On 2**: every drawing on that layer lasts 2 frames. Tap ⟲ and drag the two marks on the ruler: play loops only that part.
+- [ ] **Timeline rows:** tap ▴ for the timeline. Each ◆ is a keyframe: its drawing holds until the next one. Drag the one you are on to move it. Tap ◇ between two of them: an empty keyframe, so nothing shows until the next ◆ or until you draw there. Pull the end of the last one to make the animation longer.
+- [ ] **Timing:** tap **On 2**: that layer gets a keyframe every 2 frames. Tap ⟲ and drag the two marks on the ruler: play loops only that part.
 - [ ] **Portrait Studio:** turn the tablet upright. Tools and Color open over the canvas, one at a time.
 - [ ] **Export:** export an MP4 and a GIF of the animation. Both loop smoothly, with the boil on top.
 

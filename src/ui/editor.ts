@@ -305,6 +305,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
       const a = getLayer(full, full.activeLayerId);
       exposure(k, a && isAnimated(a) ? [a.id] : null);
     },
+    addKey: () => addKey(),
     drawingMenu: (id, f, anchor) => openDrawingMenu(id, f, anchor),
     togglePlay: () => (playing ? stopPlay() : startPlay()),
     add: () => addFrame(false),
@@ -529,7 +530,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     // The new frame goes on showing the drawing before it, until you draw on it (or stays blank, in the old way).
     commitFull(copy ? insertFrame(full, cur, true, full.activeLayerId, one) : newOnHeld ? insertHold(full, cur, full.activeLayerId) : insertFrame(full, cur, false, full.activeLayerId));
     goFrame(cur + 1);
-    if (frameCount(full) === 2 && !copy) say(newOnHeld ? 'Frame 2 — draw to start its own drawing' : 'Frame 2 — the layer you draw on is now animated');
+    if (frameCount(full) === 2 && !copy) say(newOnHeld ? 'Frame 2 — draw on it to make a keyframe' : 'Frame 2 — the layer you draw on is now animated');
   }
   let lastFramesKey = '';
   function refreshFrames(): void {
@@ -560,7 +561,9 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
       b.classList.toggle('on', i === cur);
       const tag = frameTag(full, i);
       b.classList.toggle('tagged', !!tag);
-      b.classList.toggle('held', !!act && isAnimated(act) && isHeld(act, i));
+      const an = !!act && isAnimated(act);
+      b.classList.toggle('held', an && isHeld(act, i));
+      b.classList.toggle('key', an && !isHeld(act, i));
     });
     timeline.refresh();
     if (animView && !playing) remapThumbs();
@@ -684,6 +687,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     act('Move ▶', () => { commitFull(moveFrame(full, f, f + 1)); goFrame(f + 1); }, f >= n - 1);
     act('Blank before', () => { if (!animates()) return; commitFull(insertFrameAt(full, f, null, full.activeLayerId)); goFrame(f); }, full_);
     act('Blank after', () => { if (!animates()) return; commitFull(insertFrameAt(full, f + 1, null, full.activeLayerId)); goFrame(f + 1); }, full_);
+    act('Empty keyframe', () => { if (cur !== f) goFrame(f); addKey(); }, n < 2);
     act('Copy', () => { frameClip = copyFrame(full, f); say(`Frame ${f + 1} copied`); }, !full.layers.some(isAnimated));
     act('Paste over', () => { if (frameClip) commitFull(pasteFrame(full, f, frameClip)); }, !frameClip);
     box.appendChild(row);
@@ -727,22 +731,36 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
       act('Animate this layer', () => commitFull(setAnimated(full, id, true)), frameCount(full) < 2);
     } else {
       const r = runAt(l, f), items = l.frames[f], long = r.end - r.start;
-      box.appendChild(el('div', 'bp-panel-title', `${l.name}: ${r.blank ? 'blank' : 'drawing'} on ${long === 1 ? `frame ${f + 1}` : `frames ${r.start + 1}–${r.end}`}`));
-      act('Copy', () => { celClip = items; say('Drawing copied'); }, r.blank);
+      box.appendChild(el('div', 'bp-panel-title', `${l.name}: ${r.blank ? '◇ empty keyframe' : '◆ keyframe'} on frame ${r.start + 1}${long > 1 ? `, holds to ${r.end}` : ''}`));
+      if (f > r.start) act('Empty keyframe here', () => commitFull(beginDrawing(full, id, f)));
+      if (!r.blank && f > r.start) act('Copy of it here', () => commitFull(pasteRun(full, id, f, items.slice())));
+      act('Copy', () => { celClip = items; say('Keyframe copied'); }, r.blank);
       act('Paste here', () => { if (celClip) commitFull(pasteRun(full, id, f, celClip)); }, !celClip || celClip === items);
       act('Repeat to the end', () => {
         const next = repeatToEnd(full, id, f);
         if (next === full) say('No frames left after it to repeat on');
         else commitFull(next);
       });
-      if (!r.blank && f > r.start) act('Own copy from here', () => commitFull(pasteRun(full, id, f, items.slice())));
-      act('Blank from here', () => commitFull(endHere(full, id, f)), r.blank);
-      act('Delete', () => commitFull(deleteRun(full, id, f)), r.blank && r.start === 0);
+      if (f === r.start) act('Make it empty', () => commitFull(endHere(full, id, f)), r.blank);
+      act('Delete keyframe', () => commitFull(deleteRun(full, id, f)), r.blank && r.start === 0);
       const filled = holdBlanks(full, id);
-      if (filled !== full) act('Hold drawings through blanks', () => commitFull(filled));
+      if (filled !== full) act('Remove empty keyframes', () => commitFull(filled));
     }
     box.appendChild(row);
     popover.open(anchor, box, 'above');
+  }
+
+  /** An empty keyframe on the layer you are on, here: nothing shows until the next keyframe, or until you draw on it. */
+  function addKey(): void {
+    stopPlay();
+    endSelection(true);
+    const l = getLayer(full, full.activeLayerId);
+    if (l?.kind !== 'drawing') { say('Pick a drawing layer for keyframes'); return; }
+    if (frameCount(full) < 2) { say('Add a frame first'); return; }
+    const q = isAnimated(l) ? full : setAnimated(full, l.id, true);
+    const next = beginDrawing(q, l.id, cur);
+    if (next === q) { say('This frame already has a keyframe'); return; }
+    commitFull(next);
   }
 
   /** On 1s, 2s…: every drawing (of these layers, or of all) lasts k frames. */
@@ -754,7 +772,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     if (next === full) return;
     commitFull(next);
     const name = ids ? getLayer(full, ids[0])?.name : 'Every layer';
-    say(`${name}: each drawing lasts ${k} frame${k > 1 ? 's' : ''}`);
+    say(`${name}: a keyframe every ${k > 1 ? `${k} frames` : 'frame'}`);
   }
 
   function framePanel(): HTMLElement {
@@ -783,13 +801,13 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     box.appendChild(el('div', 'bp-row-label bp-sub', 'At the last frame'));
     box.appendChild(chips(['loop', 'pingpong'], { loop: 'Start over', pingpong: 'Play backwards (ping pong)' }, a.pingpong ? 'pingpong' : 'loop',
       (v) => setAnimSetting({ pingpong: v === 'pingpong' })));
-    box.appendChild(el('div', 'bp-row-label bp-sub', 'Drawing on a held frame'));
-    box.appendChild(chips(['new', 'edit'], { new: 'Starts a new drawing', edit: 'Adds to the held one' }, newOnHeld ? 'new' : 'edit', (v) => {
+    box.appendChild(el('div', 'bp-row-label bp-sub', 'Drawing between keyframes'));
+    box.appendChild(chips(['new', 'edit'], { new: 'Makes a new keyframe', edit: 'Adds to the held drawing' }, newOnHeld ? 'new' : 'edit', (v) => {
       newOnHeld = v === 'new';
       try { safeStorage()?.setItem(HELD_KEY, v); } catch { /* not remembered */ }
     }));
     if (full.layers.some(isAnimated)) {
-      box.appendChild(el('div', 'bp-row-label bp-sub', 'Every drawing on every layer lasts (frames)'));
+      box.appendChild(el('div', 'bp-row-label bp-sub', 'A keyframe every … frames, on every layer'));
       const times = el('div', 'bp-chips');
       for (const k of [1, 2, 3, 4]) {
         const b = el('button', 'bp-chip', String(k));
