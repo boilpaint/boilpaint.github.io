@@ -4,7 +4,7 @@ import { exportLoopFrames, exportsByPass } from '../model/anim';
 import type { Project } from '../model/types';
 import type { AssetCache } from '../render/brushes';
 import { button, modal } from './projects';
-import { canShareFile, downloadBlob, saveOrShare } from './share';
+import { canShareFile, saveOrShare, saveToDevice } from './share';
 import { chips, el } from './tools';
 
 /** Exports longer than this get the lower-quality note. */
@@ -140,8 +140,7 @@ export function openExportDialog(p: Project, assets: AssetCache, onClose?: () =>
     delivering = true;
     shareBtn.disabled = saveBtn.disabled = true;
     try {
-      if (how === 'save') { downloadBlob(r.blob, r.filename); close(); }
-      else if (await saveOrShare(r.blob, r.filename)) close();
+      if (await (how === 'save' ? saveToDevice : saveOrShare)(r.blob, r.filename)) { delivering = false; close(); }
     } catch (e) {
       console.error('save failed', e);
       showError("Couldn't save the file. Try again.");
