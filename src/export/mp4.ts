@@ -1,5 +1,7 @@
 import { expandStickers, stickerKeyAt } from '../model/sticker';
-import { BufferTarget, CanvasSource, Mp4OutputFormat, Output, Quality, canEncodeVideo } from 'mediabunny';
+import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output, Quality, canEncodeAudio, canEncodeVideo } from 'mediabunny';
+import { decodeSound, soundChunk } from '../media/sound';
+import { exportPass, SOUND_RATE } from '../model/sound';
 import { evenSize } from '../model/presets';
 import { animHold, animOf, atFrame, exportLoopFrames, frameCount } from '../model/anim';
 import { atMoment, playMoment, smoothRate, videoAssetsAt } from '../model/video';
@@ -81,6 +83,16 @@ async function pickAcceleration(plan: ExportPlan): Promise<'prefer-software' | '
   }
 }
 
+const SOUND_BITRATE = 192e3;
+/** How this device can pack sound into an MP4: AAC plays everywhere; Opus where there is no AAC encoder. Null: it can't. */
+export async function soundCodec(): Promise<'aac' | 'opus' | null> {
+  if (typeof AudioEncoder === 'undefined') return null;
+  for (const c of ['aac', 'opus'] as const) {
+    try { if (await canEncodeAudio(c, { numberOfChannels: 2, sampleRate: SOUND_RATE, quality: new Quality({ bitrate: SOUND_BITRATE }) })) return c; } catch { /* the next one */ }
+  }
+  return null;
+}
+
 const abortError = () => new DOMException('Export cancelled', 'AbortError');
 const nextTask = () => new Promise<void>((r) => setTimeout(r, 0));
 
@@ -100,7 +112,7 @@ export function exportCompositor(p: Project, assets: AssetCache): { gl: Offscree
  * Rejects with an AbortError when `signal` aborts.
  */
 export async function exportMp4(p: Project, assets: AssetCache, seconds: number,
-  onProgress: (f: number) => void, signal: AbortSignal, to: ExportTarget = 'normal'): Promise<Blob> {
+  onProgress: (f: number) => void, signal: AbortSignal, to: ExportTarget = 'normal', withSound = true): Promise<Blob> {
   if (signal.aborted) throw abortError();
   const plan = planExport(p, seconds, to);
   const frames = Math.max(1, Math.floor(p.timing.frames)) * slowestBoil(p.layers);
@@ -126,6 +138,20 @@ export async function exportMp4(p: Project, assets: AssetCache, seconds: number,
     output = new Output({ format: new Mp4OutputFormat({ fastStart: 'in-memory' }), target: new BufferTarget() });
     const source = new CanvasSource(frameCanvas, { codec: 'avc', quality: new Quality({ bitrate: plan.bitrate }), hardwareAcceleration });
     output.addVideoTrack(source, { frameRate: plan.fps });
+    // The sound goes in alongside the pictures, a second at a time.
+    const track = withSound ? p.sound : undefined, file = track && track.volume > 0 ? assets.blob?.(track.asset) : undefined, codec = file ? await soundCodec() : null;
+    const pcm = file && codec ? await decodeSound(file) : null;
+    const audio = pcm && codec ? new AudioBufferSource({ codec, quality: new Quality({ bitrate: SOUND_BITRATE }) }) : null;
+    if (audio) output.addAudioTrack(audio);
+    const pass = exportPass(p), samples = Math.round(plan.seconds * SOUND_RATE);
+    let sent = 0;
+    const soundUpTo = async (s: number) => {
+      while (audio && pcm && sent < samples && sent < s * SOUND_RATE) {
+        const n = Math.min(SOUND_RATE, samples - sent);
+        await audio.add(soundChunk(pcm, track!, sent, n, pass));
+        sent += n;
+      }
+    };
     await output.start();
     started = true;
 
@@ -156,6 +182,7 @@ export async function exportMp4(p: Project, assets: AssetCache, seconds: number,
       ctx.fillRect(0, 0, plan.width, plan.height); // the odd-size padding row/column gets the background
       if (to === 'instagram') ctx.drawImage(bmp, 0, 0, plan.width, plan.height);
       else ctx.drawImage(bmp, 0, 0);
+      await soundUpTo(f / plan.fps + 0.001);
       await source.add(f / plan.fps, 1 / plan.fps);
       onProgress((f + 1) / plan.frames);
       if (performance.now() - lastYield > 30) { await nextTask(); lastYield = performance.now(); } // let the progress bar paint

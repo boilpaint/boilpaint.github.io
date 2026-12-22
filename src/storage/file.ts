@@ -3,6 +3,7 @@ import { newId } from '../model/project';
 import { referencedAssets } from '../model/assets';
 import { ANIM_FPS, MAX_ANIM_FRAMES, sanitizeAnim } from '../model/anim';
 import { MAX_SMOOTH_FRAMES } from '../model/video-sampling';
+import { sanitizeSound } from '../model/sound';
 import { DEFAULT_TIMING } from '../model/timing';
 import type { AnimFps, Layer, PaperType, Project, StickerLayer } from '../model/types';
 import { PAPER_TYPES } from '../render/paper';
@@ -101,7 +102,7 @@ export function sanitizeProject(x: unknown): Project | null {
     ? { strength: Math.max(0, Math.min(100, Math.round(sc.strength))), edge: sc.edge === true, ...(sc.dust === true ? { dust: true } : {}), ...(sc.tape === true ? { tape: true } : {}) }
     : undefined;
   return sanitizeAnim({
-    ...(x as unknown as Project), layers: layers.map(sanitizeLayerExtras), timing: { hold, frames }, activeLayerId, paper, scan,
+    ...(x as unknown as Project), layers: layers.map(sanitizeLayerExtras), timing: { hold, frames }, activeLayerId, paper, scan, sound: sanitizeSound(x.sound),
     createdAt: isNum(x.createdAt) ? x.createdAt : now, updatedAt: isNum(x.updatedAt) ? x.updatedAt : now,
   });
 }

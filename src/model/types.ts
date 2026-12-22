@@ -82,7 +82,9 @@ export type PaperType = 'sketch' | 'watercolor' | 'canvas' | 'kraft' | 'newsprin
 export interface Paper { type: PaperType; strength: number; moves: boolean }
 /** Print & scan: each animation frame looks printed, drawn on and rescanned. strength 0..100; `edge`: show the sheet's edge. */
 export interface Scan { strength: number; edge: boolean; dust?: boolean; tape?: boolean }
-export interface Project { id: string; name: string; width: number; height: number; background: string; timing: Timing; layers: Layer[]; activeLayerId: string; createdAt: number; updatedAt: number; anim?: Anim; paper?: Paper; scan?: Scan }
+export interface Project { id: string; name: string; width: number; height: number; background: string; timing: Timing; layers: Layer[]; activeLayerId: string; createdAt: number; updatedAt: number; anim?: Anim; paper?: Paper; scan?: Scan; sound?: Sound }
+/** The drawing's sound: a stored audio file. offset: seconds of it skipped at the start (below 0: silence first). volume 0..100. */
+export interface Sound { asset: string; name: string; duration: number; offset: number; volume: number }
 export const IDENTITY: Mat2D = [1, 0, 0, 1, 0, 0];
 export const VIDEO_FPS = 24;
 export const isPicture = (l: Layer): l is PictureLayer => l.kind === 'image' || l.kind === 'video';

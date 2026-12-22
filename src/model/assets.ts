@@ -1,6 +1,6 @@
 import type { Item, Project } from './types';
 
-/** Every asset id the project still uses: image pictures, video frames, and fill masks on any frame. */
+/** Every asset id the project still uses: its sound, image pictures, video frames, and fill masks on any frame. */
 export function referencedAssets(p: Project): Set<string> {
   const out = new Set<string>();
   const items = (list: readonly Item[]) => { for (const it of list) if (it.kind === 'fill') out.add(it.mask); };
@@ -11,6 +11,7 @@ export function referencedAssets(p: Project): Set<string> {
     else { items(l.items); for (const f of l.frames ?? []) items(f); }
   };
   p.layers.forEach(layer);
+  if (p.sound) out.add(p.sound.asset);
   return out;
 }
 
@@ -22,6 +23,7 @@ export function assetsToDecode(p: Project, stored: Iterable<string>): Set<string
   const used = referencedAssets(p);
   const video = new Set(p.layers.flatMap((l) => (l.kind === 'video' ? [...l.frames, ...(l.smooth?.frames ?? [])] : [])));
   const out = new Set<string>();
+  if (p.sound) used.delete(p.sound.asset); // not a picture
   for (const id of stored) if (used.has(id) && !video.has(id)) out.add(id);
   return out;
 }

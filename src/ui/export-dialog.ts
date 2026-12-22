@@ -1,5 +1,5 @@
 import { exportGif, gifSize } from '../export/gif';
-import { ContextLostError, canExportMp4, exportMp4, exportPng, planExport, type ExportTarget } from '../export/mp4';
+import { ContextLostError, canExportMp4, exportMp4, exportPng, planExport, type ExportTarget, soundCodec } from '../export/mp4';
 import { exportsByPass } from '../model/anim';
 import { smoothRate } from '../model/video';
 import type { Project } from '../model/types';
@@ -45,6 +45,20 @@ export function openExportDialog(p: Project, assets: AssetCache, onClose?: () =>
     chips<ExportTarget>(['normal', 'instagram'], { normal: 'Anywhere', instagram: 'Instagram' }, lastTarget, (v) => { lastTarget = v; clearReady(); update(); checkMp4(); }));
   box.appendChild(toRow);
 
+  let withSound = true;
+  const canSound = !!p.sound && p.sound.volume > 0 && !!assets.blob?.(p.sound.asset);
+  const noSound = el('p', 'bp-notice', "This browser can't add sound to videos: the MP4 will be silent");
+  noSound.hidden = true;
+  if (canSound) {
+    const row = el('div', 'bp-custom bp-export-to');
+    row.append(el('span', 'bp-row-label', 'Sound'), chips<'on' | 'off'>(['on', 'off'], { on: 'With sound', off: 'Silent' }, 'on', (v) => { withSound = v === 'on'; clearReady(); }));
+    toRow.after(row);
+    void soundCodec().then((c) => {
+      if (c === 'opus') noSound.textContent = "This device can only save sound in a format (Opus) that some apps, like Instagram, may not play";
+      noSound.hidden = c === 'aac';
+    });
+  }
+
   const willText = el('p', 'bp-note bp-export-will');
   const warn = el('p', 'bp-notice bp-export-warn', '');
   warn.hidden = true;
@@ -52,7 +66,7 @@ export function openExportDialog(p: Project, assets: AssetCache, onClose?: () =>
   noMp4.hidden = true;
   const err = el('p', 'bp-export-err');
   err.hidden = true;
-  box.append(willText, warn, noMp4);
+  box.append(willText, warn, noMp4, noSound);
 
   const prog = el('div', 'bp-export-prog');
   const progBar = el('progress', 'bp-progress');
@@ -155,9 +169,9 @@ export function openExportDialog(p: Project, assets: AssetCache, onClose?: () =>
 
   async function doMp4(): Promise<void> {
     if (busy || pngBusy) return;
-    const s = seconds(), to = lastTarget;
+    const s = seconds(), to = lastTarget, sound = withSound;
     lastSeconds = s;
-    await runLong((onP, signal) => exportMp4(p, assets, s, onP, signal, to), to === 'instagram' ? '-instagram.mp4' : '.mp4', 'Your video', "The video didn't finish. Try a shorter length.");
+    await runLong((onP, signal) => exportMp4(p, assets, s, onP, signal, to, sound), to === 'instagram' ? '-instagram.mp4' : '.mp4', 'Your video', "The video didn't finish. Try a shorter length.");
   }
 
   async function doGif(): Promise<void> {

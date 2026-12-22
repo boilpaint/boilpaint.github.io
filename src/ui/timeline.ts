@@ -1,5 +1,6 @@
 import { frameCount, isAnimated } from '../model/anim';
 import { isHeld, moveEdge, runAt, runsOf, slideRun } from '../model/cels';
+import { peakBetween } from '../model/sound';
 import type { FrameTag, Item, Layer, Project } from '../model/types';
 import { el, safeStorage } from './tools';
 
@@ -54,6 +55,7 @@ const padlock = (shackle: string) => `<svg viewBox="0 0 24 24" width="18" height
 const LOCK = padlock('M8 11V8a4 4 0 0 1 8 0v3'), UNLOCK = padlock('M8 11V7a4 4 0 0 1 7.6-1.7');
 
 const PICTURE_MIN_BLOCK = 20;
+const WAVE_PX = 4096;
 /** The layer names' column, and the room after the last frame where its edge can be dragged to add time. */
 const GUTTER = 84, TAIL = 40;
 /** Narrower than this (its own px), the buttons go above the frames instead of beside them. */
@@ -78,6 +80,10 @@ export interface TimelineHost {
   canPlay(): boolean;
   fps(): number;
   tag(f: number): FrameTag | null;
+  /** The loudest points of the drawing's sound (see soundPeaks), once they are ready. */
+  peaks(): Float32Array | null;
+  /** The sound's menu, for frame f. */
+  soundMenu(f: number, anchor: HTMLElement): void;
   /** The whole frame's small picture, if one is ready. */
   thumb(f: number): OffscreenCanvas | null;
   /** One drawing's small picture, if it is ready. */
@@ -181,7 +187,48 @@ export function buildTimeline(host: TimelineHost): Timeline {
   head.append(corner, top);
   const layerRows = el('div', 'bp-tl-layers');
   const playhead = el('div', 'bp-tl-playhead');
-  inner.append(head, layerRows, playhead);
+  // The sound, under the layers: its waveform, with the frames' colors behind it for marking beats.
+  const soundRow = el('div', 'bp-tl-lrow bp-tl-sound'), soundName = el('div', 'bp-tl-name'), wave = el('div', 'bp-tl-track');
+  soundRow.append(soundName, wave);
+  soundRow.hidden = true;
+  let soundKey: unknown[] = [];
+  function showSound(): void {
+    const p = host.project(), s = p.sound, n = count();
+    soundRow.hidden = !s;
+    if (!s) { soundKey = []; return; }
+    const h = parseFloat(root.style.getPropertyValue('--bp-tl-lh')) || ROW, peaks = host.peaks();
+    const color = getComputedStyle(root).getPropertyValue('--bp-accent');
+    const key = [s, peaks, n, cell, h, host.fps(), p.anim?.tags, color];
+    if (key.every((x, i) => x === soundKey[i])) return;
+    soundKey = key;
+    soundName.textContent = `♪ ${s.name}`;
+    soundName.title = s.name;
+    wave.style.width = `${n * cell}px`;
+    wave.replaceChildren();
+    for (let f = 0; f < n; f++) {
+      const t = host.tag(f);
+      if (!t) continue;
+      const m = el('div', 'bp-tl-mark');
+      m.style.left = `${f * cell}px`; m.style.width = `${cell}px`; m.style.background = TAG_COLORS[t];
+      wave.appendChild(m);
+    }
+    if (!peaks) return;
+    const perPx = 1 / (cell * host.fps()), mid = h / 2;
+    for (let x0 = 0; x0 < n * cell; x0 += WAVE_PX) { // in pieces: one canvas can't be as wide as a long timeline
+      const w = Math.min(WAVE_PX, Math.ceil(n * cell - x0)), cv = el('canvas', 'bp-tl-wave');
+      cv.width = w; cv.height = Math.round(h);
+      cv.style.left = `${x0}px`; cv.style.width = `${w}px`;
+      const g = cv.getContext('2d')!;
+      g.fillStyle = color;
+      for (let x = 0; x < w; x += 2) {
+        const a = (x0 + x) * perPx + s.offset, v = Math.sqrt(peakBetween(peaks, a, a + 2 * perPx)) * Math.max(0.15, s.volume / 100);
+        const bar = Math.max(a >= 0 && a < s.duration ? 1 : 0, v * (mid - 3));
+        if (bar) g.fillRect(x, mid - bar, 1.5, bar * 2);
+      }
+      wave.appendChild(cv);
+    }
+  }
+  inner.append(head, layerRows, soundRow, playhead);
   scroller.appendChild(inner);
   root.append(anchor, grip, side, scroller);
 
@@ -280,7 +327,7 @@ export function buildTimeline(host: TimelineHost): Timeline {
     const n = count(), p = host.project();
     // While a drawing is dragged past the end the cells keep their size, or it would run away from the finger.
     if (!preview) cell = cellWidth(zoom, n, Math.max(100, scroller.clientWidth - GUTTER - TAIL));
-    const { pic: h, row } = rowSizes(heightNow(), cell / Math.max(0.5, p.width / p.height), p.layers.length);
+    const { pic: h, row } = rowSizes(heightNow(), cell / Math.max(0.5, p.width / p.height), p.layers.length + (p.sound ? 1 : 0));
     root.style.setProperty('--bp-tl-lh', `${row}px`);
     root.style.setProperty('--bp-tl-cell', `${cell}px`);
     root.style.setProperty('--bp-tl-cellh', `${h}px`);
@@ -300,6 +347,7 @@ export function buildTimeline(host: TimelineHost): Timeline {
       ruler.appendChild(t);
     }
     placeMarks();
+    showSound();
     if (pics) drawThumbs();
   }
 
@@ -378,7 +426,8 @@ export function buildTimeline(host: TimelineHost): Timeline {
     }
     for (const id of gone) { rows.get(id)!.root.remove(); rows.delete(id); }
     if (order.length !== layerRows.childElementCount || order.some((x, i) => layerRows.children[i] !== x)) layerRows.replaceChildren(...order);
-    if (rowCount !== order.length) { rowCount = order.length; root.style.setProperty('--bp-tl-rows', String(rowCount)); if (tall.h !== null) layout(); }
+    const all = order.length + (host.project().sound ? 1 : 0);
+    if (rowCount !== all) { rowCount = all; root.style.setProperty('--bp-tl-rows', String(rowCount)); if (tall.h !== null) layout(); }
     mark();
   }
 
@@ -447,6 +496,7 @@ export function buildTimeline(host: TimelineHost): Timeline {
     tagsOf = tags; tagged = true;
     placeMarks();
     renderRows();
+    showSound();
     if (p.activeLayerId !== seenActive) { seenActive = p.activeLayerId; showRow(seenActive); }
   }
   /** Scrolls a layer's row into view, clear of the frames that stay on top. */
@@ -529,6 +579,11 @@ export function buildTimeline(host: TimelineHost): Timeline {
     if (c) { op = pan(() => tapFrame(+c.dataset.f!)); return; }
     const rowEl = t.closest<HTMLElement>('.bp-tl-lrow');
     if (!rowEl) { op = pan(); return; }
+    if (rowEl === soundRow) {
+      const f = t.closest('.bp-tl-name') ? host.current() : clampF(at);
+      op = pan(() => { if (f === host.current() && !host.playing()) host.soundMenu(f, anchorAt(f)); else host.go(f); });
+      return;
+    }
     const id = rowEl.dataset.id!, onName = !!t.closest('.bp-tl-name');
     const f = onName ? host.current() : clampF(at);
     const tap = () => tapRow(id, f, onName);
