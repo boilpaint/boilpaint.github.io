@@ -4,7 +4,7 @@ import { drawTorn, isTorn } from './torn';
 import type { BrushId, FillItem, Item, Mat2D } from '../model/types';
 
 /** Decoded pictures by asset id. `ensure` (when present) loads ids that are decoded on demand, such as video frames. */
-export interface AssetCache { get(id: string): ImageBitmap | undefined; ensure?(ids: string[]): Promise<void> }
+export interface AssetCache { get(id: string): ImageBitmap | undefined; ensure?(ids: string[]): Promise<void>; /** The stored file of an asset. */ blob?(id: string): Blob | undefined }
 
 type Ctx = OffscreenCanvasRenderingContext2D;
 type Rng = () => number;

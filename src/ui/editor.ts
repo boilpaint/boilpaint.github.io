@@ -3,6 +3,7 @@ import { stickerFor } from '../storage/db';
 import { loadStickerAssets, openStickerLibrary, saveDrawingAsSticker, stickerSaveMessage } from './stickers';
 import { GestureTracker } from '../input/gestures';
 import { PenTracker, guardTouches } from '../input/pointer';
+import type { Sound } from '../model/types';
 import { FingerHold, FINGER_HOLD_MS, FINGER_HOLD_SLOP_PX } from '../input/finger-hold';
 import { floodFill, growFill } from '../model/flood';
 import { History, assetsInUse } from '../model/history';
@@ -20,7 +21,9 @@ import {
 } from '../model/cels';
 import { addVideoLayer, atMoment, playMoment, smoothRate, videoAssetsAt, videoImportFits } from '../model/video';
 import { effectDepth, isLassoPaper, LASSO_LOOKS, LASSO_NOTES, LASSO_PAPER, lassoPaperItem, roughenLoop, type LassoLook } from '../model/mixed-media';
-import { openVideoImport } from './import-video';
+import { openVideoImport, soundName } from './import-video';
+import { isAudioFile, playPass, sanitizeSound } from '../model/sound';
+import { peaksOf, SoundError, SoundPlayer, takeSound } from '../media/sound';
 import { isVideoFile } from '../model/video-sampling';
 import { setScan } from '../model/scan';
 import { hasTape, peelTape } from '../model/peel';
@@ -187,7 +190,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
   const undoBtn = iconButton('undo', 'Undo');
   const redoBtn = iconButton('redo', 'Redo');
   const layersBtn = iconButton('layers', 'Layers');
-  const imageBtn = iconButton('image', 'Import image');
+  const imageBtn = iconButton('image', 'Import a picture, video or sound');
   const stickerBtn = iconButton('sticker', 'Stickers');
   const exportBtn = iconButton('export', 'Export');
   const paperBtn = iconButton('paper', 'Paper');
@@ -286,6 +289,30 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
   let thumbTimer = 0;
   let lastStickerKey = ''; // frame pictures waiting to be drawn (declared up here: refreshFrames runs during setup)
   let lastInkAt = 0;
+  // The drawing's sound: heard in playback, seen in the timeline. (Declared up here: refreshFrames runs during setup.)
+  const player = new SoundPlayer();
+  let heardSound: Sound | undefined, heardAnim: unknown = null;
+  const waves = new WeakMap<Blob, Float32Array | 'busy' | 'bad'>();
+  const soundBlob = () => (full.sound ? deps.assets.blob?.(full.sound.asset) : undefined);
+  function soundWave(): Float32Array | null {
+    const b = soundBlob();
+    if (!b) return null;
+    const w = waves.get(b);
+    if (w === undefined) {
+      waves.set(b, 'busy');
+      peaksOf(b).then((x) => { waves.set(b, x); if (!closed) timeline.refresh(); }, (e) => { console.error('sound did not open', e); waves.set(b, 'bad'); });
+    }
+    return typeof w === 'object' ? w : null;
+  }
+  /** Starts the sound where the pictures are (also again, when the speed, the looped part or the sound itself changed). */
+  function startSound(): void {
+    heardSound = full.sound; heardAnim = full.anim;
+    const b = soundBlob();
+    if (!full.sound || !b || !full.sound.volume || frameCount(full) < 2) { player.stop(); return; }
+    const now = () => playV0 / 24 + (performance.now() - playT0) / 1000;
+    player.play(full.sound, b, playPass(full), now).catch((e) => console.error('sound did not play', e));
+  }
+
   const timeline = buildTimeline({
     busy: () => !!live && live.kind !== 'pick',
     say: (msg) => say(msg),
@@ -295,6 +322,8 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     playing: () => playing,
     canPlay: () => canPlay(),
     tag: (f) => frameTag(full, f),
+    peaks: () => soundWave(),
+    soundMenu: (f, anchor) => openSoundMenu(f, anchor),
     thumb: (f) => thumbPool.get(frameKeys[f]) ?? null,
     cel: (items) => celPics.get(items) ?? null,
     range: () => (animOf(full).range && frameCount(full) > 1 ? playRange(full) : null),
@@ -509,10 +538,12 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     popover.close();
     playing = true;
     playU = 0;
+    heardAnim = null;
     preparedFor = -1; prepareMs = 0;
     playT0 = performance.now();
     const [from, to] = playRange(full);
     playV0 = (cur >= from && cur <= to ? cur - from : 0) * animHold(animOf(full));
+    startSound();
     overlayDirty = true;
     refreshFrames();
     syncPeel();
@@ -520,6 +551,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
   function stopPlay(): void {
     if (!playing) return;
     playing = false;
+    player.stop();
     overlayDirty = true;
     dirty = true; // back to the straight sheet
     if (smoothRate(full) || full.layers.some((l) => l.kind === 'sticker')) pushGL(); // stickers and full-speed video back to the shown frame's moment
@@ -700,7 +732,11 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     act('Copy', () => { frameClip = copyFrame(full, f); say(`Frame ${f + 1} copied`); }, !full.layers.some(isAnimated));
     act('Paste over', () => { if (frameClip) commitFull(pasteFrame(full, f, frameClip)); }, !frameClip);
     box.appendChild(row);
-    box.appendChild(el('div', 'bp-row-label bp-sub', 'Color tag'));
+    box.append(el('div', 'bp-row-label bp-sub', 'Color tag'), tagDots(f));
+    popover.open(anchor, box, 'above');
+  }
+  /** The colors to mark frame f with. */
+  function tagDots(f: number): HTMLElement {
     const tags = el('div', 'bp-tagrow');
     const cur_ = frameTag(full, f);
     for (const t of [null, ...FRAME_TAGS] as const) {
@@ -715,8 +751,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
       });
       tags.appendChild(b);
     }
-    box.appendChild(tags);
-    popover.open(anchor, box, 'above');
+    return tags;
   }
 
   /** The menu of one drawing: tapped again in its layer's row. */
@@ -810,6 +845,13 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     box.appendChild(el('div', 'bp-row-label bp-sub', 'At the last frame'));
     box.appendChild(chips(['loop', 'pingpong'], { loop: 'Start over', pingpong: 'Play backwards (ping pong)' }, a.pingpong ? 'pingpong' : 'loop',
       (v) => setAnimSetting({ pingpong: v === 'pingpong' })));
+    box.appendChild(el('div', 'bp-row-label bp-sub', 'Sound'));
+    const snd = el('button', 'bp-chip', full.sound ? `♪ ${full.sound.name}: change…` : 'Add from an audio file or video…');
+    snd.type = 'button';
+    snd.addEventListener('click', () => { popover.close(); soundInput.click(); });
+    const sndRow = el('div', 'bp-chips');
+    sndRow.appendChild(snd);
+    box.appendChild(sndRow);
     box.appendChild(el('div', 'bp-row-label bp-sub', 'Drawing between keyframes'));
     box.appendChild(chips(['new', 'edit'], { new: 'Makes a new keyframe', edit: 'Adds to the held drawing' }, newOnHeld ? 'new' : 'edit', (v) => {
       newOnHeld = v === 'new';
@@ -1507,7 +1549,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     refreshPopLayers = openLayersPanel(layersBtn, layersCtx);
   });
   const fileInput = el('input');
-  fileInput.type = 'file'; fileInput.accept = 'image/*,video/*';
+  fileInput.type = 'file'; fileInput.accept = 'image/*,video/*,audio/*';
   fileInput.addEventListener('change', () => {
     const f = fileInput.files?.[0];
     fileInput.value = '';
@@ -1515,6 +1557,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
   });
   async function importFile(f: Blob): Promise<void> {
     if (isVideoFile(f as File)) { await importVideo(f); return; }
+    if (isAudioFile(f as File)) { await importSound(f as File); return; }
     try {
       if (p.layers.length >= MAX_LAYERS) { say('Layer limit reached'); return; }
       const layer = await openImageImport(f, p, deps.assets);
@@ -1534,8 +1577,72 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     if (!videoImportFits(full, MAX_LAYERS)) { say(`Layer limit reached (${MAX_LAYERS})`); return false; }
     const res = await openVideoImport(f, full, deps.assets, { defaultFps: hasFrames ? a.fps : 8, hasFrames, currentFps: a.fps, say });
     if (!res || closed) return false;
-    commitFull(addVideoLayer(full, res.layer, res.fps));
+    const next = addVideoLayer(full, res.layer, res.fps);
+    commitFull(res.sound === undefined ? next : { ...next, sound: res.sound ?? undefined });
     return true;
+  }
+  /** A file's sound becomes the drawing's sound (an audio file, or the sound of a video): one undo step. */
+  async function importSound(f: File): Promise<void> {
+    stopPlay();
+    say('Reading the sound…');
+    try {
+      const s = await takeSound(f);
+      if (closed) return;
+      const asset = newId();
+      deps.assets.putBlob?.(asset, s.blob);
+      commitFull({ ...full, sound: sanitizeSound({ asset, name: soundName(f), duration: s.duration, offset: 0, volume: full.sound?.volume || 100 }), updatedAt: Date.now() });
+      say(frameCount(full) < 2 ? 'Sound added. Add frames to play it' : animView ? 'Sound added' : 'Sound added. Tap ▴ to see it in the timeline');
+    } catch (e) {
+      console.error('sound import failed', e);
+      say(e instanceof SoundError ? e.message : 'That sound did not open');
+    }
+  }
+  const soundInput = el('input');
+  soundInput.type = 'file'; soundInput.accept = 'audio/*,video/*';
+  soundInput.addEventListener('change', () => { const f = soundInput.files?.[0]; soundInput.value = ''; if (f) void importSound(f); });
+
+  /** The sound's menu: how loud, where it starts, and the color of the frame it was opened on. */
+  function openSoundMenu(f: number, anchor: HTMLElement): void {
+    if (popover.isFor(anchor)) { popover.close(); return; }
+    if (performance.now() - popover.dismissedAt < 500 || !full.sound) return;
+    endSelection(true);
+    stopPlay();
+    const box = el('div', 'bp-panel bp-framemenu bp-soundmenu');
+    const put = (patch: Partial<Sound>) => { if (full.sound) commitFull({ ...full, sound: { ...full.sound, ...patch }, updatedAt: Date.now() }); };
+    const row = (label: string, lo: number, hi: number, step: number, value: number, show: (v: number) => string, set: (v: number) => void) => {
+      const r = el('label', 'bp-row'), i = el('input', 'bp-range'), out = el('span', 'bp-row-value', show(value));
+      i.type = 'range'; i.min = String(lo); i.max = String(hi); i.step = String(step); i.value = String(value);
+      i.addEventListener('input', () => { out.textContent = show(+i.value); });
+      i.addEventListener('change', () => set(+i.value)); // one undo step for each drag
+      r.append(el('span', 'bp-row-label', label), i, out);
+      box.appendChild(r);
+      return { i, out };
+    };
+    const s = full.sound, len = frameCount(full) / animOf(full).fps, one = 1 / animOf(full).fps;
+    box.appendChild(el('div', 'bp-panel-title', `♪ ${s.name}`));
+    row('Volume', 0, 100, 1, s.volume, (v) => (v ? `${v}%` : 'Off'), (v) => put({ volume: v }));
+    const at = (v: number) => (Math.abs(v) < 0.005 ? '0 s' : `${v > 0 ? '+' : '−'}${Math.abs(v).toFixed(2)} s`);
+    // Shown the way it is heard: + starts the sound later, − skips its beginning.
+    const shift = row('Move', -s.duration, len, 0.01, -s.offset, at, (v) => put({ offset: -v }));
+    const nudge = (d: number) => {
+      if (!full.sound) return;
+      const v = Math.max(-s.duration, Math.min(len, -full.sound.offset + d));
+      shift.i.value = String(v); shift.out.textContent = at(v);
+      put({ offset: -v });
+    };
+    const acts = el('div', 'bp-frame-actions');
+    const act = (label: string, fn: () => void, keep = false) => {
+      const b = el('button', 'bp-chip', label);
+      b.type = 'button';
+      b.addEventListener('click', () => { if (!keep) popover.close(); fn(); });
+      acts.appendChild(b);
+    };
+    act('◀ 1 frame', () => nudge(-one), true);
+    act('1 frame ▶', () => nudge(one), true);
+    act('Change…', () => soundInput.click());
+    act('Remove', () => commitFull({ ...full, sound: undefined, updatedAt: Date.now() }));
+    box.append(acts, el('div', 'bp-row-label bp-sub', `Color for frame ${f + 1}`), tagDots(f));
+    popover.open(anchor, box, 'above');
   }
   /** A new drawing made for a photo: the picture goes under the drawing layer, which stays the one you draw on. */
   async function importStartPicture(f: Blob): Promise<boolean> {
@@ -1602,8 +1709,8 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
       // A full stack can still swap its video (that adds no layer), so only video files are offered then.
       if (!videoImportFits(full, MAX_LAYERS)) { say(`Layer limit reached (${MAX_LAYERS})`); return; }
       say('Layer limit reached: you can still replace the video');
-      fileInput.accept = 'video/*';
-    } else fileInput.accept = 'image/*,video/*';
+      fileInput.accept = 'video/*,audio/*';
+    } else fileInput.accept = 'image/*,video/*,audio/*';
     fileInput.click();
   });
   exportBtn.addEventListener('click', () => {
@@ -1631,6 +1738,9 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     else if ((k === 'z' && e.shiftKey) || k === 'y') { e.preventDefault(); redo(); }
   };
   window.addEventListener('keydown', onKey);
+  // The pictures stand still while the app is out of sight: so does the sound.
+  const onHidden = () => { if (document.hidden && full.sound) stopPlay(); };
+  document.addEventListener('visibilitychange', onHidden);
 
   // ---------- drawing ----------
   /** The active layer when it is a picture (not a video): the eraser works on it too. */
@@ -2431,6 +2541,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     if (closed) return;
     raf = requestAnimationFrame(tick); // first, so a throw below can't stop the loop for good
     if (playing) {
+      if (full.sound !== heardSound || full.anim !== heardAnim) startSound();
       const v = playV0 + Math.floor(((now - playT0) * 24) / 1000);
       const m = playMoment(full, playV0 + ((now - playT0) * 24) / 1000), f = m.cel;
       playU = m.u;
@@ -2470,6 +2581,8 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
       cancelHold();
       clearTimeout(thumbTimer);
       timeline.dispose();
+      player.dispose();
+      document.removeEventListener('visibilitychange', onHidden);
       clearTimeout(fingerTimer);
       for (const u of unguard) u();
       tracker.dispose();
