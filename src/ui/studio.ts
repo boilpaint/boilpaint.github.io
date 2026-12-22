@@ -70,6 +70,8 @@ export interface Studio {
 
 export const STUDIO_KEY = 'boilpaint.studio.v1';
 const MIN_W = 200, MAX_W = 440;
+/** Below this window width two open sidebars would leave no room for the canvas. */
+const NARROW_W = 900;
 
 interface Saved { left: number; right: number; leftFolded: boolean; rightFolded: boolean; closed: string[]; drawing: BrushId; mixed: BrushId }
 const DEFAULTS: Saved = { left: 290, right: 260, leftFolded: false, rightFolded: false, closed: [], drawing: 'pen', mixed: 'halftone' };
@@ -102,6 +104,14 @@ export function buildStudio(host: StudioHost): Studio {
   const persist = () => { try { safeStorage()?.setItem(STUDIO_KEY, JSON.stringify(saved)); } catch { /* ignore */ } };
 
   // ---------- frame: sidebar, fold tab, resize grip, foldable sections ----------
+  // In a narrow window (portrait) the sidebars start folded and open over the canvas, one at a time.
+  const narrow = () => window.innerWidth < NARROW_W;
+  let narrowOpen: 'left' | 'right' | null = null;
+  const applyBoth = () => { L.apply(); R.apply(); };
+  let wasNarrow = narrow();
+  const onResize = () => { if (narrow() === wasNarrow) return; wasNarrow = narrow(); narrowOpen = null; applyBoth(); host.layoutChanged(); };
+  window.addEventListener('resize', onResize);
+
   function sidebar(side: 'left' | 'right', title: string): { root: HTMLElement; body: HTMLElement; apply(): void } {
     const root = el('aside', `bp-side bp-side-${side}`);
     const head = el('div', 'bp-side-head');
@@ -119,7 +129,8 @@ export function buildStudio(host: StudioHost): Studio {
     root.append(head, body, grip, tab);
     const foldedKey = side === 'left' ? 'leftFolded' : 'rightFolded';
     const apply = () => {
-      const folded = saved[foldedKey];
+      const folded = narrow() ? narrowOpen !== side : saved[foldedKey];
+      root.classList.toggle('over', narrow() && !folded);
       root.classList.toggle('folded', folded);
       root.style.width = folded ? '' : saved[side] + 'px';
       const onLeft = (side === 'left') !== !!root.parentElement?.classList.contains('bp-lefty'); // left-handed swaps the bars
@@ -128,7 +139,10 @@ export function buildStudio(host: StudioHost): Studio {
       fold.setAttribute('aria-label', fold.title);
       tab.textContent = title;
     };
-    const setFolded = (v: boolean) => { saved[foldedKey] = v; persist(); apply(); host.layoutChanged(); };
+    const setFolded = (v: boolean) => {
+      if (narrow()) { narrowOpen = v ? null : side; applyBoth(); host.layoutChanged(); return; }
+      saved[foldedKey] = v; persist(); apply(); host.layoutChanged();
+    };
     fold.addEventListener('click', () => setFolded(true));
     tab.addEventListener('click', () => setFolded(false));
 
@@ -425,6 +439,7 @@ export function buildStudio(host: StudioHost): Studio {
     refreshLayers: () => layers.refresh(),
     relayout: () => { L.apply(); R.apply(); },
     dispose: () => {
+      window.removeEventListener('resize', onResize);
       window.removeEventListener('pointerup', stopInteract);
       window.removeEventListener('pointercancel', stopInteract);
     },

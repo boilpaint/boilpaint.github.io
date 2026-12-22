@@ -2154,6 +2154,10 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
 
   /** Fit the artboard into the space between the rail, the palette and the top bar. */
   function fit(): View {
+    // The side panels end above the docked timeline, however tall it is and whatever the button size.
+    const dockH = animView && !focus ? timeline.root.getBoundingClientRect().height : 0;
+    if (dockH > 0) shell.style.setProperty('--bp-dock', `${dockH / (uiScale / 100) + 20}px`);
+    else shell.style.removeProperty('--bp-dock');
     const { s, l, r, t, bottom } = freeArea();
     // In the studio layout the frame strip sits under the canvas area, between the sidebars.
     const sided = layout !== 'simple' && !focus;
@@ -2182,7 +2186,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
       // The rail and the palette each sit on one side (which one depends on handedness).
       for (const panel of [rail.root, palette.root, ...(studio ? [studio.left, studio.right] : []), ...(compact ? [compact.root] : [])]) {
         const b = panel.getBoundingClientRect();
-        if (b.width === 0) continue;
+        if (b.width === 0 || panel.classList.contains('over')) continue; // a sidebar sliding over the canvas takes no room
         if ((b.left + b.right) / 2 - s.left < s.width / 2) l = Math.max(l, b.right - s.left);
         else r = Math.min(r, b.left - s.left);
       }

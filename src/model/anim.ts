@@ -1,6 +1,7 @@
 import { expandStickers, stickerLoops } from './sticker';
+import { runAt, setSpan, tidy } from './cels';
 import { loopVideoFrames, slowestBoil } from './timing';
-import { VIDEO_FPS, type Anim, type AnimFps, type DrawingLayer, type FrameTag, type Item, type Layer, type Project, type VideoLayer } from './types';
+import { VIDEO_FPS, type Anim, type AnimFps, type DrawingLayer, type FrameTag, type Item, type Layer, type OnionSkin, type Project, type VideoLayer } from './types';
 
 export const ANIM_FPS: AnimFps[] = [2, 3, 4, 6, 8, 12, 24];
 export const MAX_ANIM_FRAMES = 240;
@@ -98,7 +99,7 @@ export function atFrame(p: Project, f: number): Project {
   };
 }
 
-/** Writes a frame view (from atFrame, then edited) back: each animated layer's `items` becomes its frame f. */
+/** Writes a frame view (from atFrame, then edited) back: each animated layer's `items` becomes the drawing on frame f, on every frame it lasts. */
 export function storeFrame(view: Project, f: number): Project {
   if (!view.layers.some(perFrame)) return view;
   return {
@@ -106,22 +107,27 @@ export function storeFrame(view: Project, f: number): Project {
     layers: view.layers.map((l) => {
       if (isVideo(l)) return l.asset === l.frames[0] ? l : { ...l, asset: l.frames[0] };
       if (!isAnimated(l)) return l;
-      const frames = l.frames.slice();
-      frames[f] = l.items;
-      return { ...l, frames, items: [] };
+      if (l.items === l.frames[f]) return { ...l, items: [] };
+      const r = runAt(l, f);
+      return { ...setSpan(l, r.start, r.end, l.items), items: [] };
     }),
   };
 }
 
-/** Makes a drawing layer animated (its drawing is copied onto every frame) or still (it keeps frame `keep`). */
+/** The same drawing held on n frames. */
+export const holding = (items: Item[], n: number): { frames: Item[][]; held?: boolean[] } => ({
+  frames: Array.from({ length: n }, () => items), ...(n > 1 ? { held: Array.from({ length: n }, (_, i) => i > 0) } : {}),
+});
+
+/** Makes a drawing layer animated (its drawing holds on every frame) or still (it keeps frame `keep`). */
 export function setAnimated(p: Project, layerId: string, on: boolean, keep = 0): Project {
   const n = frameCount(p);
   return touch({
     ...p,
     layers: p.layers.map((l) => {
       if (l.id !== layerId || l.kind !== 'drawing') return l;
-      if (on && !isAnimated(l)) return { ...l, frames: Array.from({ length: n }, () => l.items), items: [] };
-      if (!on && isAnimated(l)) { const { frames, ...rest } = l; return { ...rest, items: frames[keep] ?? [] }; }
+      if (on && !isAnimated(l)) return { ...l, ...holding(l.items, n), items: [] };
+      if (!on && isAnimated(l)) { const { frames, held: _, ...rest } = l; return { ...rest, items: frames[keep] ?? [] }; }
       return l;
     }),
   });
@@ -137,8 +143,11 @@ export function insertFrame(p: Project, after: number, copy: boolean, activeLaye
   return insertFrameAt(p, a + 1, copy ? a : null, activeLayerId, onlyLayer);
 }
 
-/** Inserts a frame at position `at` (0..count): blank, or a copy of frame `copyOf` (of every layer, or only of layer `onlyLayer`). */
-export function insertFrameAt(p: Project, at: number, copyOf: number | null, activeLayerId: string, onlyLayer?: string): Project {
+/** Adds a frame after `after` on which every drawing holds on (footage too). */
+export const insertHold = (p: Project, after: number, activeLayerId: string): Project => insertFrameAt(p, Math.max(0, Math.min(frameCount(p) - 1, after)) + 1, 'hold', activeLayerId);
+
+/** Inserts a frame at position `at` (0..count): blank, holding the frame before it ('hold'), or a copy of frame `copyOf` (of every layer, or only of layer `onlyLayer`). */
+export function insertFrameAt(p: Project, at: number, copyOf: number | 'hold' | null, activeLayerId: string, onlyLayer?: string): Project {
   const n = frameCount(p);
   if (n >= MAX_ANIM_FRAMES) return p;
   let q = p;
@@ -154,12 +163,14 @@ export function insertFrameAt(p: Project, at: number, copyOf: number | null, act
       if (isVideo(l)) { const frames = l.frames.slice(); frames.splice(i, 0, frames[Math.max(0, i - 1)]); return { ...l, frames, asset: frames[0] }; } // footage holds
       if (!isAnimated(l)) return l;
       const frames = l.frames.slice();
-      frames.splice(i, 0, copyOf === null || (onlyLayer !== undefined && l.id !== onlyLayer) ? [] : l.frames[copyOf] ?? []);
-      return { ...l, frames };
+      const hold = copyOf === 'hold' && i > 0;
+      frames.splice(i, 0, hold ? l.frames[i - 1] : copyOf === null || copyOf === 'hold' || (onlyLayer !== undefined && l.id !== onlyLayer) ? [] : l.frames[copyOf] ?? []);
+      return tidy({ ...l, frames, held: spliced(l.held ?? l.frames.map(() => false), i, hold) });
     }),
   });
 }
 
+const moved = <T>(xs: T[], from: number, to: number): T[] => { const c = xs.slice(); const [x] = c.splice(from, 1); c.splice(to, 0, x); return c; };
 const spliced = <T>(xs: T[], at: number, v: T): T[] => { const c = xs.slice(); c.splice(at, 0, v); return c; };
 
 /** The color tag on frame f, or null. */
@@ -191,9 +202,7 @@ export function pasteFrame(p: Project, f: number, clip: FrameClip): Project {
     layers: p.layers.map((l) => {
       const items = clip.layers[l.id];
       if (!items || !isAnimated(l)) return l;
-      const frames = l.frames.slice();
-      frames[f] = items;
-      return { ...l, frames };
+      return setSpan(l, f, runAt(l, f).end, items); // over a hold: from here to its end
     }),
   });
 }
@@ -207,7 +216,7 @@ export function deleteFrame(p: Project, f: number): Project {
     anim: { ...animOf(p), count: n - 1, ...(animOf(p).tags ? { tags: animOf(p).tags!.filter((_, i) => i !== f) } : {}) },
     layers: p.layers.map((l) => {
       if (isVideo(l)) { const frames = l.frames.filter((_, i) => i !== f); return { ...l, frames, asset: frames[0] }; }
-      return isAnimated(l) ? { ...l, frames: l.frames.filter((_, i) => i !== f) } : l;
+      return isAnimated(l) ? tidy({ ...l, frames: l.frames.filter((_, i) => i !== f), ...(l.held ? { held: l.held.filter((_, i) => i !== f) } : {}) }) : l;
     }),
   });
 }
@@ -227,7 +236,7 @@ export function moveFrame(p: Project, from: number, to: number): Project {
       const frames: unknown[] = (l as { frames: unknown[] }).frames.slice();
       const [x] = frames.splice(from, 1);
       frames.splice(to, 0, x);
-      return isVideo(l) ? { ...l, frames: frames as string[], asset: frames[0] as string } : { ...l, frames: frames as Item[][] };
+      return isVideo(l) ? { ...l, frames: frames as string[], asset: frames[0] as string } : tidy({ ...l, frames: frames as Item[][], ...(l.held ? { held: moved(l.held, from, to) } : {}) } as typeof l);
     }),
   });
 }
@@ -240,6 +249,15 @@ export function setAnim(p: Project, patch: Partial<Anim>): Project {
 export function layerHasContent(l: Layer): boolean {
   if (l.kind !== 'drawing') return true;
   return l.items.length > 0 || (isAnimated(l) && l.frames.some((f) => f.length > 0));
+}
+
+const DEFAULT_SKIN: OnionSkin = { before: 1, after: 1, strength: 60 };
+export const skinOf = (p: Project): OnionSkin => animOf(p).skin ?? DEFAULT_SKIN;
+function sanitizeSkin(x: unknown): OnionSkin | undefined {
+  if (!x || typeof x !== 'object') return undefined;
+  const s = x as Partial<OnionSkin>;
+  const num = (v: unknown, lo: number, hi: number, d: number) => (typeof v === 'number' && Number.isFinite(v) ? Math.max(lo, Math.min(hi, Math.round(v))) : d);
+  return { before: num(s.before, 0, 3, 1), after: num(s.after, 0, 3, 1), strength: num(s.strength, 10, 100, 60) };
 }
 
 /** Untrusted anim settings → valid ones; animated layers get exactly `count` frames. */
@@ -256,15 +274,22 @@ export function sanitizeAnim(p: Project): Project {
     ? Array.from({ length: count }, (_, i) => (TAGS.includes(rawTags[i] as FrameTag) ? (rawTags[i] as FrameTag) : null))
     : undefined;
   const pingpong = raw?.pingpong === true;
+  const rr = raw?.range as unknown;
+  const range = Array.isArray(rr) && rr.length === 2 && rr.every(Number.isInteger) && rr[0] >= 0 && rr[0] <= rr[1] && rr[1] < count ? (rr as [number, number]) : undefined;
+  const skin = sanitizeSkin(raw?.skin);
   return {
     ...p,
-    anim: { count, fps, onion, ...(tags ? { tags } : {}), ...(pingpong ? { pingpong } : {}) },
+    anim: { count, fps, onion, ...(tags ? { tags } : {}), ...(pingpong ? { pingpong } : {}), ...(range ? { range } : {}), ...(skin ? { skin } : {}) },
     layers: p.layers.map((l) => {
       if (isVideo(l)) { const frames = fitVideoFrames(l.frames, count); return { ...l, frames, asset: frames[0] }; }
       if (!isAnimated(l)) return l;
       const frames = l.frames.slice(0, count).map((f) => (Array.isArray(f) ? f : []));
       while (frames.length < count) frames.push([]);
-      return { ...l, frames, items: [] };
+      // Held frames share the drawing they continue (files leave them empty; see saveBoilBytes).
+      const flags: unknown[] = Array.isArray(l.held) ? l.held : [];
+      const held = frames.map((_, i) => i > 0 && flags[i] === true);
+      held.forEach((h, i) => { if (h) frames[i] = frames[i - 1]; });
+      return tidy({ ...l, frames, held, items: [] });
     }),
   };
 }

@@ -38,7 +38,11 @@ export class Popover {
 
   private place(side: 'right' | 'left' | 'below' | 'above'): void {
     const box = this.box!, a = this.anchor!.getBoundingClientRect(), h = this.host.getBoundingClientRect();
-    const bw = box.offsetWidth, bh = box.offsetHeight, gap = 12, pad = 8;
+    const gap = 12, pad = 8;
+    // A menu above or below its button never covers it: a tall one scrolls in the room there is.
+    const room = side === 'above' ? a.top - h.top - gap - pad : side === 'below' ? h.bottom - a.bottom - gap - pad : h.height - 2 * pad;
+    box.style.maxHeight = `${Math.max(160, room)}px`;
+    const bw = box.offsetWidth, bh = box.offsetHeight;
     let x: number, y: number;
     if (side === 'below' || side === 'above') {
       x = a.left + a.width / 2 - bw / 2 - h.left;

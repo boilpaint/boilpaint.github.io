@@ -1,4 +1,5 @@
-import { animOf, atFrame, fitVideoFrames, frameCount, isAnimated, isVideo } from './anim';
+import { fitFrames } from './cels';
+import { animOf, atFrame, fitVideoFrames, frameCount, holding, isAnimated, isVideo } from './anim';
 import { fitImageSize, placeSize, type PlaceMode } from './presets';
 import { newId } from './project';
 import type { AnimFps, DrawingLayer, Project, VideoLayer } from './types';
@@ -28,6 +29,7 @@ export function addVideoLayer(p: Project, layer: Omit<VideoLayer, 'id' | 'kind'>
   const video: VideoLayer = { ...layer, id: newId(), kind: 'video', frames, asset: frames[0] };
   let layers = p.layers.filter((l) => !isVideo(l)).map((l) => {
     if (!isAnimated(l) || l.frames.length >= count) return l;
+    if (l.held) return fitFrames(l, count); // its last drawing holds on
     const f = l.frames.slice();
     while (f.length < count) f.push([]);
     return { ...l, frames: f };
@@ -39,10 +41,9 @@ export function addVideoLayer(p: Project, layer: Omit<VideoLayer, 'id' | 'kind'>
   }
   const active = layers.find((l): l is DrawingLayer => l.id === p.activeLayerId && l.kind === 'drawing') ?? target;
   // Tracing footage is frame-by-frame: the layer drawn on becomes animated. Like setAnimated, a drawing already on it
-  // starts on every frame, so nothing disappears.
+  // holds on every frame, so nothing disappears.
   if (count > 1 && !isAnimated(active)) {
-    const frames = Array.from({ length: count }, () => active.items);
-    layers = layers.map((l) => (l.id === active.id ? { ...active, items: [], frames } : l));
+    layers = layers.map((l) => (l.id === active.id ? { ...active, items: [], ...holding(active.items, count) } : l));
   }
   return {
     ...p,

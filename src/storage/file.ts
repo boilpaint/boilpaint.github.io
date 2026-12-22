@@ -13,10 +13,15 @@ export async function saveBoilFile(p: Project, assets: Map<string, Blob>): Promi
   return new Blob([await saveBoilBytes(p, assets) as BlobPart], { type: 'application/zip' });
 }
 
+/** Held frames repeat the drawing before them: the file keeps that drawing once (opening fills them in again). */
+const slim = (p: Project): Project => ({
+  ...p, layers: p.layers.map((l) => (l.kind === 'drawing' && l.frames && l.held ? { ...l, frames: l.frames.map((f, i) => (l.held![i] ? [] : f)) } : l)),
+});
+
 /** The .boil file's bytes (for packing many into one backup without another copy). */
 export async function saveBoilBytes(p: Project, assets: Map<string, Blob>): Promise<Uint8Array> {
   const files: Zippable = {
-    'project.json': [strToU8(JSON.stringify({ format: 'boilpaint', version: 1, project: p })), { level: 6 }],
+    'project.json': [strToU8(JSON.stringify({ format: 'boilpaint', version: 1, project: slim(p) })), { level: 6 }],
   };
   // Pictures are already compressed: store them (level 0). Only assets the drawing still uses are written.
   // Every asset is named .png, though video frames are JPEG bytes: createImageBitmap sniffs the real type.

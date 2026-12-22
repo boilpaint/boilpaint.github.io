@@ -24,6 +24,8 @@ export interface LayersCtx {
 }
 
 const THUMB = 44;
+const eyeSvg = (more: string) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>${more}</svg>`;
+const EYE = eyeSvg(''), EYE_OFF = eyeSvg('<path d="M4 20 20 4"/>');
 
 // Thumbnails are cached per content (items array / bitmap), so opacity or name edits never redraw them.
 const thumbCache = new WeakMap<object, OffscreenCanvas>();
@@ -111,7 +113,8 @@ export function buildLayersPanel(ctx: LayersCtx): { box: HTMLElement; refresh():
     const src = thumbnail(p, l, ctx.assets);
     if (src) thumb.getContext('2d')!.drawImage(src, (THUMB - src.width) / 2, (THUMB - src.height) / 2);
 
-    const eye = button(l.visible ? 'Hide layer' : 'Show layer', l.visible ? 'Hide' : 'Show', 'bp-lay-eye');
+    const eye = button(l.visible ? 'Hide layer' : 'Show layer', '', 'bp-lay-eye');
+    eye.innerHTML = l.visible ? EYE : EYE_OFF;
     eye.classList.toggle('off', !l.visible);
     eye.addEventListener('click', (e) => { e.stopPropagation(); edit((q) => updateLayer(q, l.id, { visible: !l.visible })); });
 

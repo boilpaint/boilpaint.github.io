@@ -50,7 +50,7 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bp-bg)
 /* ---- top bar ---- */
 .bp-topbar {
   position: absolute; left: 0; right: 0; top: 0; height: 58px; padding: 9px 16px; box-sizing: border-box;
-  display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; pointer-events: none;
+  display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); gap: 8px; align-items: center; pointer-events: none;
 }
 .bp-group { display: flex; gap: 8px; pointer-events: auto; }
 /* the top bar's buttons are smaller than the tools': they're used less */
@@ -82,19 +82,19 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bp-bg)
 
 /* ---- tool rail ---- */
 .bp-rail {
-  position: absolute; left: 16px; top: 50%; transform: translateY(-46%);
+  position: absolute; left: 16px; top: 68px; bottom: var(--bp-dock, 16px); margin: auto 0; height: fit-content;
   display: flex; flex-direction: column; align-items: flex-start; gap: 2px;
   padding: 12px 6px; width: 72px; box-sizing: border-box;
-  background: var(--bp-rail); border-radius: 36px; max-height: calc(100% - 100px); overflow: visible;
+  background: var(--bp-rail); border-radius: 36px; max-height: calc(100% - 68px - var(--bp-dock, 16px)); overflow: hidden;
 }
 .bp-rail-gap { height: 8px; }
-.bp-rail-tools { display: flex; flex-direction: column; align-items: inherit; gap: 2px; }
+.bp-rail-tools { display: flex; flex-direction: column; align-items: inherit; gap: 2px; flex: 0 1 auto; min-height: 60px; overflow-y: auto; scrollbar-width: none; }
 
 /* size slider + brush chip at the foot of the rail */
-.bp-sizebox { display: flex; flex-direction: column; align-items: center; gap: 8px; width: 60px; margin-top: 10px; }
+.bp-sizebox { display: flex; flex-direction: column; align-items: center; gap: 8px; width: 60px; margin-top: 10px; flex: 0 1 auto; min-height: 130px; }
 .bp-vrange {
   writing-mode: vertical-lr; direction: rtl; /* up = bigger */
-  width: 30px; height: 132px; margin: 0; accent-color: var(--bp-accent); touch-action: none; cursor: pointer;
+  width: 30px; height: 132px; flex: 0 1 auto; min-height: 50px; margin: 0; accent-color: var(--bp-accent); touch-action: none; cursor: pointer;
 }
 .bp-chipinfo {
   width: 58px; border: 0; border-radius: 14px; background: var(--bp-field); padding: 6px 2px 5px; cursor: pointer;
@@ -118,9 +118,6 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bp-bg)
 
 /* left-handed: tools on the right, colors on the left */
 .bp-lefty .bp-rail { left: auto; right: 16px; align-items: flex-end; }
-.bp-lefty .bp-tool { transform-origin: right center; }
-.bp-lefty .bp-tool:hover { transform: translateX(-3px); }
-.bp-lefty .bp-tool.active { transform: translateX(-6px) scale(1.1); }
 .bp-lefty .bp-palette { right: auto; left: 16px; }
 
 /* focus: only the canvas (and a way back) */
@@ -130,19 +127,17 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bp-bg)
 .bp-focus .bp-unfocus { display: grid; }
 .bp-focus .bp-topbar, .bp-focus .bp-rail, .bp-focus .bp-palette { display: none; }
 .bp-tool {
-  width: 60px; height: 52px; border: 0; background: none; padding: 0; cursor: pointer; touch-action: manipulation;
-  display: grid; place-items: center; transform-origin: left center;
-  transition: transform 0.16s cubic-bezier(0.3, 1.6, 0.5, 1);
+  width: 56px; height: 52px; flex: none; border: 0; background: none; padding: 0; cursor: pointer; touch-action: manipulation;
+  display: grid; place-items: center; border-radius: 14px; transition: background 0.12s ease;
 }
 .bp-tool { color: var(--bp-ink); }
 .bp-tool svg { width: 32px; height: 32px; }
 .bp-tool.active { color: var(--bp-accent); }
-.bp-tool:hover { transform: translateX(3px); }
-.bp-tool.active { transform: translateX(6px) scale(1.1); background: var(--bp-field); border-radius: 14px; box-shadow: 0 2px 8px color-mix(in srgb, var(--bp-ink) 14%, transparent); }
+.bp-tool:hover { background: var(--bp-field); }
 
 /* ---- palette ---- */
 .bp-palette {
-  position: absolute; right: 16px; top: 68px; bottom: 16px; width: 116px; box-sizing: border-box;
+  position: absolute; right: 16px; top: 68px; bottom: var(--bp-dock, 16px); width: 116px; box-sizing: border-box;
   display: flex; flex-direction: column; align-items: center; gap: 10px;
   padding: 12px 8px; background: var(--bp-panel); border-radius: var(--bp-radius);
 }
@@ -234,7 +229,7 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bp-bg)
   .bp-tool svg { width: 28px; height: 28px; }
   .bp-vrange { height: 96px; }
   .bp-sizebox { margin-top: 6px; gap: 6px; }
-  .bp-rail { padding: 8px 6px; transform: translateY(-44%); }
+  .bp-rail { top: 62px; padding: 8px 6px; }
   .bp-palette { top: 62px; }
 }
 
@@ -252,10 +247,10 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bp-bg)
 .bp-lay-handle { touch-action: none; cursor: grab; text-align: center; font-weight: 600; color: var(--bp-soft); letter-spacing: -2px; padding: 10px 0; user-select: none; }
 .bp-lay-thumb { width: 44px; height: 44px; border-radius: 8px; background: #fff; box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--bp-ink) 15%, transparent); }
 .bp-lay-mid { min-width: 0; display: flex; flex-direction: column; gap: 0; }
-.bp-lay-name { font-weight: 500; font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bp-lay-name { font-weight: 500; font-size: 15px; line-height: 1.2; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; }
 .bp-lay-input { width: 100%; box-sizing: border-box; font: inherit; font-size: 15px; padding: 2px 6px; border: 2px solid var(--bp-accent); border-radius: 8px; }
 .bp-lay-op { height: 22px; margin: 0; }
-.bp-lay-eye { border: 0; border-radius: 999px; padding: 6px 10px; background: var(--bp-field); font-size: 13px; font-weight: 500; cursor: pointer; color: var(--bp-ink); }
+.bp-lay-eye { border: 0; border-radius: 999px; width: 36px; height: 36px; display: grid; place-items: center; padding: 0; background: var(--bp-field); font-size: 13px; font-weight: 500; cursor: pointer; color: var(--bp-ink); }
 .bp-lay-eye.off { background: var(--bp-line); color: var(--bp-soft); }
 .bp-lay-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .bp-lay-btn { border: 0; border-radius: 999px; padding: 8px 12px; background: var(--bp-field); font-size: 14px; font-weight: 500; cursor: pointer; color: var(--bp-ink); touch-action: manipulation; }
@@ -379,7 +374,7 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bp-bg)
 /* ---- frame strip (animation) ---- */
 .bp-framebar {
   position: absolute; bottom: 14px; left: 50%; transform: translateX(-50%);
-  max-width: calc(100% - 340px); box-sizing: border-box;
+  max-width: calc(100% - 290px); box-sizing: border-box;
   display: flex; align-items: center; gap: 6px; padding: 6px 8px;
   background: var(--bp-panel); border-radius: 26px; box-shadow: 0 1px 0 color-mix(in srgb, var(--bp-ink) 8%, transparent);
 }
@@ -589,7 +584,7 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bp-bg)
 .bp-compactmode .bp-rail, .bp-compactmode .bp-palette { display: none; }
 .bp-focus .bp-compact { display: none !important; }
 .bp-compactmode .bp-compact {
-  position: absolute; left: 12px; top: 60px; bottom: 12px; width: 212px; box-sizing: border-box; display: flex; flex-direction: column; gap: 8px;
+  position: absolute; left: 12px; top: 60px; bottom: var(--bp-dock, 12px); width: 212px; box-sizing: border-box; display: flex; flex-direction: column; gap: 8px;
   padding: 8px; background: var(--bp-panel); border-radius: 18px; box-shadow: var(--bp-shadow); overflow-y: auto; overscroll-behavior: contain;
 }
 .bp-notop.bp-compactmode .bp-compact { top: 12px; }
@@ -634,7 +629,7 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bp-bg)
 .bp-c-act svg { width: 24px; height: 24px; }
 
 /* ---- studio, tightened: everything fits on a tablet screen without scrolling ---- */
-.bp-studio .bp-side { top: 56px; bottom: 8px; border-radius: 16px; }
+.bp-studio .bp-side { top: 56px; bottom: var(--bp-dock, 8px); border-radius: 16px; }
 .bp-notop.bp-studio .bp-side { top: 8px; }
 .bp-side-head { padding: 4px 4px 2px 12px; }
 .bp-side-fold { height: 24px; }
@@ -661,9 +656,8 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bp-bg)
 .bp-side .bp-row-label { font-size: 12px; }
 .bp-side .bp-row-label.bp-sub { margin: 2px 0 0; }
 .bp-side .bp-row-value { font-size: 12px; }
-.bp-side .bp-chips { display: grid; grid-template-columns: repeat(4, 1fr); gap: 3px; }
-.bp-side .bp-chip { padding: 4px 2px; font-size: 11.5px; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.bp-side .bp-curve-presets { grid-template-columns: repeat(3, 1fr); }
+.bp-side .bp-chips { display: flex; flex-wrap: wrap; gap: 4px; } /* each chip as wide as its word: no cut-off labels */
+.bp-side .bp-chip { flex: 1 1 auto; padding: 5px 7px; font-size: 12px; text-align: center; }
 .bp-side .bp-press { padding-top: 4px; }
 .bp-side .bp-press > summary { font-size: 13px; padding: 2px 0; }
 .bp-side .bp-press[open] { gap: 4px; }
@@ -797,7 +791,6 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bp-bg)
 
 /* ---- animation view: the timeline docked along the bottom ---- */
 .bp-timeline { display: none; }
-.bp-animview .bp-framebar { display: none; }
 .bp-animview .bp-timeline {
   position: absolute; left: 12px; right: 12px; bottom: 12px; display: flex; gap: 10px; align-items: stretch; box-sizing: border-box;
   padding: 8px 10px; background: var(--bp-panel); border-radius: 18px; box-shadow: inset 0 0 0 2px var(--bp-line2);
@@ -805,9 +798,6 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bp-bg)
   height: var(--bp-tl-h); zoom: var(--bp-ui, 1);
 }
 .bp-focus .bp-timeline { display: none !important; }
-.bp-animview.bp-studio .bp-side { bottom: 150px; }
-.bp-animview .bp-palette { bottom: 150px; }
-.bp-animview .bp-rail { top: calc(50% - 60px); max-height: calc(100% - 240px); }
 .bp-tl-side { flex: none; display: flex; flex-direction: column; justify-content: space-between; gap: 6px; }
 .bp-tl-btns { display: grid; grid-template-columns: repeat(3, 40px); gap: 6px; }
 .bp-tl-readout { font-size: 12px; font-weight: 500; color: var(--bp-soft); font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -841,7 +831,6 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bp-bg)
 .bp-frame-n.tagged { box-shadow: inset 0 -3px 0 currentColor; }
 .bp-frame-n.tagged.on { box-shadow: inset 0 0 0 2px var(--bp-accent), inset 0 -4px 0 currentColor; }
 .bp-crop-h::before { content: ''; position: absolute; inset: -10px; border-radius: 50%; } /* finger-sized hit area */
-.bp-animview.bp-compactmode .bp-compact { bottom: 150px; }
 
 /* Sticker library */
 .bp-stickers { display: flex; flex-direction: column; gap: 12px; }
@@ -892,3 +881,33 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bp-bg)
   display: block; margin: 18px auto 6px; padding: 6px 12px;
   background: none; border: none; color: var(--bp-soft); font: inherit; font-size: 13px; cursor: pointer;
 }
+
+/* ---- layout pass: nothing pokes out of its panel, nothing is cut off ---- */
+.bp-animview .bp-framebar { display: none; }
+.bp-lay-eye svg { width: 20px; height: 20px; }
+.bp-side .bp-lay-row { grid-template-columns: 16px 38px 1fr 32px; gap: 6px; }
+.bp-side .bp-lay-thumb { width: 38px; height: 38px; }
+.bp-side .bp-lay-eye { width: 32px; height: 32px; }
+.bp-side .bp-lay-name { font-size: 13px; }
+.bp-side .bp-panel .bp-num { width: 100%; }
+.bp-side .bp-recent > .bp-note { grid-column: 1 / -1; font-size: 12px; }
+.bp-side .bp-save-brush { flex: none; width: 100%; }
+.bp-editor *, .bp-popover * { scrollbar-width: thin; scrollbar-color: var(--bp-line2) transparent; }
+.bp-side-body, .bp-compact, .bp-frames, .bp-palette-scroll, .bp-rail-tools { scrollbar-width: none !important; }
+/* the simple layout's slim palette: the set's name gets the full width, its arrows sit under it */
+.bp-palette .bp-sets-head { flex-wrap: wrap; justify-content: center; }
+.bp-palette .bp-sets-name { order: -1; flex: 1 0 100%; }
+.bp-palette .bp-sets-arrow { flex: 1 1 40%; }
+/* a list that goes on fades out at the end instead of slicing a swatch in half */
+.bp-palette-scroll { -webkit-mask-image: linear-gradient(#000 calc(100% - 26px), transparent); mask-image: linear-gradient(#000 calc(100% - 26px), transparent); padding-bottom: 26px; }
+.bp-popover { max-width: calc(100% - 16px); box-sizing: border-box; overflow-y: auto; overscroll-behavior: contain; }
+/* narrow windows: Studio's sidebars slide over the canvas, one at a time */
+.bp-side.over { z-index: 6; max-width: calc(100% - 24px); }
+.bp-side .bp-sec-fill { flex: 1 0 auto; } /* layers keep their full height; the sidebar scrolls */
+.bp-side .bp-sec-fill .bp-lay-list { min-height: 56px; max-height: 260px; }
+/* big buttons in a narrow window shrink to fit instead of leaving the screen */
+.bp-group { min-width: 0; }
+.bp-topbar .bp-btn { flex: 0 1 40px; min-width: 0; }
+.bp-framebar { box-sizing: border-box; }
+.bp-frames { flex: 0 1 auto; min-width: 0; }
+.bp-framebar .bp-fbtn { flex: 0 1 auto; min-width: 28px; }
