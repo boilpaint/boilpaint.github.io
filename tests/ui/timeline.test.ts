@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { cellWidth, frameAtX } from '../../src/ui/timeline';
+import { cellWidth, frameAtX, grabAt } from '../../src/ui/timeline';
 
 describe('cellWidth', () => {
   test('zoom 0 fits every frame in the width', () => {
@@ -13,6 +13,13 @@ describe('cellWidth', () => {
   });
   test('240 frames still get a usable sliver', () => {
     expect(cellWidth(0, 240, 300)).toBe(3);
+  });
+});
+
+describe('grabAt', () => {
+  test('the end stretches, the rest moves; a small block still has both', () => {
+    expect([grabAt(10, 100), grabAt(81, 100), grabAt(90, 100)]).toEqual(['slide', 'slide', 'edge']);
+    expect([grabAt(4, 20), grabAt(12, 20)]).toEqual(['slide', 'edge']);
   });
 });
 

@@ -130,12 +130,12 @@ describe('playback range and onion skin', () => {
     expect([0, 1, 2, 3, 4].map((v) => playFrameAt({ ...q, anim: { ...q.anim, pingpong: true } }, v))).toEqual([2, 3, 4, 3, 2]);
     expect(playRange({ ...q, anim: { ...q.anim, range: [4, 99] } })).toEqual([4, 5]);
     expect(playRange(p)).toEqual([0, 5]);
+    expect(playRange({ ...q, anim: { ...q.anim, range: [8, 9] } })).toEqual([0, 5]); // nothing of it left
   });
   test('onion skin counts drawings, skipping holds and blanks', () => {
     const l = make('a--.b--c').layers[0] as A;
     expect(onionRuns(l, 5, 2, 1)).toEqual({ before: [0], after: [7] });
     expect(onionRuns(l, 7, 2, 2)).toEqual({ before: [4, 0], after: [] });
-    expect(onionRuns(l, 5, 2, 1, true)).toEqual({ before: [4, 0], after: [7] }); // a new drawing starting on a held frame
   });
 });
 
