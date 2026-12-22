@@ -44,6 +44,7 @@ The app lives at https://johnnyhjhj.github.io/boilpaint/
 - [ ] **⋯ menu:** try Duplicate, Move, Delete, onion skin off/on, and a different speed.
 - [ ] **Holds:** tap **+** a few times: the drawing stays. Go to the 4th frame and draw: the old drawing holds until there, and yours starts. One undo takes it back.
 - [ ] **Timeline rows:** tap ▴ for the timeline. Each ◆ is a keyframe: its drawing holds until the next one. Drag the one you are on to move it. Tap ◇ between two of them: an empty keyframe, so nothing shows until the next ◆ or until you draw there. Pull the end of the last one to make the animation longer.
+- [ ] Drag the timeline's top edge up and down: the timeline and canvas resize together. Double-tap that edge for the usual height. Tap the padlock: the height stays put when you drag, zoom or add layers, and after reopening.
 - [ ] Import a 30 fps video of about 30 seconds, pick 4 under "Frames you draw on, per second" and leave the video at full speed. Play: the video is smooth while your drawings hold. Export the MP4: it says 30 fps and looks the same.
 - [ ] **Timing:** tap **On 2**: that layer gets a keyframe every 2 frames. Tap ⟲ and drag the two marks on the ruler: play loops only that part.
 - [ ] **Portrait Studio:** turn the tablet upright. Tools and Color open over the canvas, one at a time.

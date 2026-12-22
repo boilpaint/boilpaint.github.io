@@ -799,6 +799,13 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bp-bg)
 .bp-focus .bp-timeline { display: none !important; }
 .bp-timeline.narrow { flex-direction: column; gap: 6px; }
 .bp-tl-anchor { position: absolute; top: 0; width: 0; height: 0; }
+/* the top edge, to drag: a wide strip to grab, with a small handle to see */
+.bp-tl-grip { position: absolute; left: 14px; right: 14px; top: -12px; height: 22px; cursor: ns-resize; touch-action: none; }
+.bp-tl-grip::after { content: ''; position: absolute; left: 50%; top: 10px; width: 52px; height: 6px; margin-left: -26px; border-radius: 3px; background: var(--bp-accent); }
+.bp-tl-grip.locked { cursor: default; }
+.bp-tl-grip.locked::after { display: none; }
+.bp-tl-lock { display: grid; place-items: center; flex: none; }
+.bp-tl-lock.on { background: var(--bp-accent); color: var(--bp-on-accent); }
 .bp-tl-side { flex: none; display: flex; flex-direction: column; justify-content: space-between; gap: 6px; }
 .bp-tl-btns { display: grid; grid-template-columns: repeat(5, 38px); gap: 5px; }
 .bp-tl-btns .bp-fbtn, .bp-tl-foot .bp-fbtn { width: 38px; height: 34px; min-width: 0; padding: 0; }
@@ -811,7 +818,7 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bp-bg)
 .narrow .bp-tl-side { flex-direction: row; align-items: center; }
 .narrow .bp-tl-btns { grid-template-columns: repeat(10, minmax(26px, 38px)); }
 .narrow .bp-tl-btns .bp-fbtn { width: 100%; }
-.narrow .bp-tl-foot { flex: 0 1 200px; min-width: 90px; }
+.narrow .bp-tl-foot { flex: 0 1 220px; min-width: 122px; }
 .bp-tl-scroll {
   position: relative; flex: 1 1 auto; min-width: 0; overflow: auto; scrollbar-width: none !important; border-radius: 10px; user-select: none; -webkit-user-select: none;
   max-height: calc(26px + var(--bp-tl-cellh) + min(var(--bp-tl-rows), 3.5) * var(--bp-tl-lh)); /* the half row says there is more */

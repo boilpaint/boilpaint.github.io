@@ -30,6 +30,9 @@ export function sampleTimes(start: number, end: number, fps: AnimFps, max = MAX_
   return out;
 }
 
+/** The same times, each moved to the middle of its frame (see atFrame), but not past the end. */
+export const midTimes = (times: number[], end: number, fps: AnimFps): number[] => times.map((t) => Math.max(t, Math.min(t + 0.5 / fps, end - 1e-3)));
+
 /** The latest end the trim may have: the clip's end, or `max` frames' worth after start. */
 export function maxEnd(start: number, fps: AnimFps, duration: number, max = MAX_ANIM_FRAMES): number {
   return Math.min(duration, start + max / fps);

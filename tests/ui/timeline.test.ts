@@ -1,5 +1,25 @@
 import { describe, expect, test } from 'vitest';
-import { cellWidth, frameAtX, grabAt } from '../../src/ui/timeline';
+import { cellWidth, frameAtX, grabAt, readHeight, rowSizes } from '../../src/ui/timeline';
+
+describe('timeline height', () => {
+  test('sizing itself, nothing changes from before', () => {
+    expect(rowSizes(null, 200, 3)).toEqual({ pic: 46, row: 32 });
+    expect(rowSizes(null, 5, 3)).toEqual({ pic: 22, row: 32 });
+  });
+  test('a chosen height is shared out and never overfilled while the rows fit', () => {
+    for (let h = 114; h < 700; h += 7) for (const picture of [10, 40, 150]) for (const layers of [1, 2, 6]) {
+      const { pic, row } = rowSizes(h, picture, layers);
+      expect(26 + pic + 32).toBeLessThanOrEqual(h); // one layer always shows
+      expect(row).toBeGreaterThanOrEqual(32);
+      if (row > 32) expect(26 + pic + row * layers).toBeLessThanOrEqual(h + 0.01);
+    }
+  });
+  test('taller means bigger pictures', () => { expect(rowSizes(300, 150, 2).pic).toBeGreaterThan(rowSizes(150, 150, 2).pic); });
+  test('what is saved: junk means the usual height, unlocked', () => {
+    expect(readHeight('{"h":200,"locked":true}')).toEqual({ h: 200, locked: true });
+    for (const raw of [null, '', 'x', '7', '{"h":"9"}', '{"h":-4,"locked":true}', '{"locked":true}']) expect(readHeight(raw)).toEqual({ h: null, locked: false });
+  });
+});
 
 describe('cellWidth', () => {
   test('zoom 0 fits every frame in the width', () => {
