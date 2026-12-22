@@ -288,6 +288,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
   let lastInkAt = 0;
   const timeline = buildTimeline({
     busy: () => !!live && live.kind !== 'pick',
+    say: (msg) => say(msg),
     project: () => full,
     current: () => cur,
     fps: () => animOf(full).fps,

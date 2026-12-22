@@ -25,6 +25,34 @@ export function frameAtX(x: number, cell: number, frames: number): number {
   return Math.max(0, Math.min(frames - 1, Math.floor(x / cell)));
 }
 
+/** The ruler and the padding around the frame pictures; the smallest layer row. */
+const HEAD = 26, ROW = 32;
+/**
+ * How tall the frame pictures and each layer's row are: their usual size when the timeline sizes itself (`height` null),
+ * or sharing out a height the person chose. A bigger timeline gets bigger pictures, then taller rows. Pure.
+ */
+export function rowSizes(height: number | null, picture: number, layers: number): { pic: number; row: number } {
+  const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
+  if (height === null) return { pic: clamp(picture, 22, 46), row: ROW };
+  const pic = clamp(picture, 22, Math.max(22, Math.min(Math.max(46, height * 0.5), height - HEAD - ROW)));
+  return { pic, row: clamp((height - HEAD - pic) / Math.max(1, layers), ROW, 72) };
+}
+
+const HEIGHT_KEY = 'boilpaint.timeline.height.v1';
+/** The least room for the frames: beside the buttons (as tall as those are) and under them. The most: a share of the screen that still leaves a canvas to draw on (screen px, with the top bar and frame stepper). */
+const MIN_H = 114, MIN_H_NARROW = 84, MAX_SHARE = 0.6, KEEP_FREE = 360;
+/** What was saved about the height: null = the timeline sizes itself. Pure. */
+export function readHeight(raw: string | null): { h: number | null; locked: boolean } {
+  try {
+    const x = JSON.parse(raw ?? 'null') as { h?: unknown; locked?: unknown } | null;
+    const h = typeof x?.h === 'number' && Number.isFinite(x.h) && x.h > 0 ? x.h : null;
+    return { h, locked: h !== null && x?.locked === true };
+  } catch { return { h: null, locked: false }; }
+}
+
+const padlock = (shackle: string) => `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="11" width="14" height="9" rx="2.5"/><path d="${shackle}"/></svg>`;
+const LOCK = padlock('M8 11V8a4 4 0 0 1 8 0v3'), UNLOCK = padlock('M8 11V7a4 4 0 0 1 7.6-1.7');
+
 const PICTURE_MIN_BLOCK = 20;
 /** The layer names' column, and the room after the last frame where its edge can be dragged to add time. */
 const GUTTER = 84, TAIL = 40;
@@ -42,6 +70,7 @@ export function grabAt(x: number, width: number, last: boolean): 'edge' | 'slide
 export interface TimelineHost {
   /** The pen is drawing: presses here wait. */
   busy(): boolean;
+  say(msg: string): void;
   project(): Project;
   current(): number;
   playing(): boolean;
@@ -128,8 +157,12 @@ export function buildTimeline(host: TimelineHost): Timeline {
   zoomIn.setAttribute('aria-label', 'Timeline zoom');
   zoomBox.append(el('span', 'bp-tl-zoom-ic', '−'), zoomIn, el('span', 'bp-tl-zoom-ic', '+'));
   const foot = el('div', 'bp-tl-foot');
-  foot.append(zoomBox);
+  const lock = button('bp-fbtn bp-tl-lock', '', 'Lock the timeline height', () => setLocked(!tall.locked));
+  foot.append(zoomBox, lock);
   side.append(btns, foot);
+  const grip = el('div', 'bp-tl-grip'); // the top edge: drag it to make the timeline taller or shorter
+  grip.setAttribute('role', 'separator');
+  grip.setAttribute('aria-orientation', 'horizontal');
 
   const scroller = el('div', 'bp-tl-scroll');
   const inner = el('div', 'bp-tl-inner');
@@ -150,7 +183,68 @@ export function buildTimeline(host: TimelineHost): Timeline {
   const playhead = el('div', 'bp-tl-playhead');
   inner.append(head, layerRows, playhead);
   scroller.appendChild(inner);
-  root.append(anchor, side, scroller);
+  root.append(anchor, grip, side, scroller);
+
+  let tall = readHeight(safeStorage()?.getItem(HEIGHT_KEY) ?? null);
+  const saveHeight = () => { try { safeStorage()?.setItem(HEIGHT_KEY, JSON.stringify(tall)); } catch { /* not remembered */ } };
+  /** The height wanted, as far as this screen has room for it. */
+  function heightNow(): number | null {
+    if (tall.h === null) return null;
+    const narrow = root.classList.contains('narrow'), r = root.getBoundingClientRect();
+    const k = r.width > 0 ? root.offsetWidth / r.width : 1;
+    const screen = root.parentElement?.clientHeight ?? 0;
+    const most = Math.min(screen * MAX_SHARE, screen - KEEP_FREE) * k - (narrow ? side.offsetHeight : 0);
+    const least = narrow ? MIN_H_NARROW : MIN_H;
+    return Math.round(Math.max(least, Math.min(screen > 0 ? most : tall.h, tall.h)));
+  }
+  function applyHeight(): void {
+    const h = heightNow();
+    scroller.style.height = h === null ? '' : `${h}px`;
+    scroller.style.maxHeight = h === null ? '' : 'none';
+    layout();
+  }
+  function showLock(): void {
+    lock.innerHTML = tall.locked ? LOCK : UNLOCK;
+    lock.classList.toggle('on', tall.locked);
+    lock.setAttribute('aria-pressed', String(tall.locked));
+    grip.classList.toggle('locked', tall.locked);
+    grip.title = tall.locked ? 'The timeline height is locked' : 'Drag to change the height; double-tap for the usual one';
+  }
+  /** Locked: the height stays exactly as it is now, whatever is zoomed, added or dragged. */
+  function setLocked(on: boolean): void {
+    if (host.busy()) return;
+    tall = { h: on || tall.h !== null ? tall.h ?? scroller.offsetHeight : null, locked: on };
+    saveHeight(); showLock(); applyHeight();
+    host.say(on ? 'Timeline height locked' : 'Timeline height unlocked: drag its top edge');
+  }
+  let pull: { id: number; y: number; h: number; moved: boolean } | null = null, gripTap = 0;
+  grip.addEventListener('pointerdown', (e) => {
+    if (e.button > 0 || pull || host.busy()) return;
+    e.preventDefault();
+    pull = { id: e.pointerId, y: e.clientY, h: scroller.offsetHeight, moved: false };
+    try { grip.setPointerCapture(e.pointerId); } catch { /* still works while over it */ }
+  });
+  grip.addEventListener('pointermove', (e) => {
+    if (!pull || pull.id !== e.pointerId) return;
+    const d = pull.y - e.clientY;
+    if (!pull.moved && Math.abs(d) < 5) return;
+    if (tall.locked) { if (!pull.moved) host.say('Timeline height is locked'); pull.moved = true; return; }
+    pull.moved = true;
+    const r = root.getBoundingClientRect();
+    tall = { h: Math.max(1, pull.h + d * (r.width > 0 ? root.offsetWidth / r.width : 1)), locked: false };
+    applyHeight();
+  });
+  const drop = (e: PointerEvent) => {
+    if (!pull || pull.id !== e.pointerId) return;
+    const { moved } = pull;
+    pull = null;
+    if (tall.locked) return;
+    if (moved) { tall.h = heightNow(); saveHeight(); gripTap = 0; return; } // what is kept is what is seen, not how far past the end it was dragged
+    if (e.type === 'pointerup' && e.timeStamp - gripTap < 350) { gripTap = 0; tall = { h: null, locked: false }; saveHeight(); applyHeight(); return; }
+    gripTap = e.timeStamp;
+  };
+  grip.addEventListener('pointerup', drop);
+  grip.addEventListener('pointercancel', drop);
 
   let zoom = Math.max(0, Math.min(1, Number(safeStorage()?.getItem(ZOOM_KEY) ?? 0.55) || 0));
   zoomIn.value = String(zoom);
@@ -186,7 +280,8 @@ export function buildTimeline(host: TimelineHost): Timeline {
     const n = count(), p = host.project();
     // While a drawing is dragged past the end the cells keep their size, or it would run away from the finger.
     if (!preview) cell = cellWidth(zoom, n, Math.max(100, scroller.clientWidth - GUTTER - TAIL));
-    const h = Math.max(22, Math.min(46, cell / Math.max(0.5, p.width / p.height)));
+    const { pic: h, row } = rowSizes(heightNow(), cell / Math.max(0.5, p.width / p.height), p.layers.length);
+    root.style.setProperty('--bp-tl-lh', `${row}px`);
     root.style.setProperty('--bp-tl-cell', `${cell}px`);
     root.style.setProperty('--bp-tl-cellh', `${h}px`);
     top.style.width = `${n * cell}px`;
@@ -283,7 +378,7 @@ export function buildTimeline(host: TimelineHost): Timeline {
     }
     for (const id of gone) { rows.get(id)!.root.remove(); rows.delete(id); }
     if (order.length !== layerRows.childElementCount || order.some((x, i) => layerRows.children[i] !== x)) layerRows.replaceChildren(...order);
-    if (rowCount !== order.length) { rowCount = order.length; root.style.setProperty('--bp-tl-rows', String(rowCount)); }
+    if (rowCount !== order.length) { rowCount = order.length; root.style.setProperty('--bp-tl-rows', String(rowCount)); if (tall.h !== null) layout(); }
     mark();
   }
 
@@ -513,12 +608,19 @@ export function buildTimeline(host: TimelineHost): Timeline {
   scroller.addEventListener('pointercancel', lift);
   scroller.style.touchAction = 'none';
 
-  const ro = new ResizeObserver(() => {
+  let wide = -1;
+  const fitNow = () => {
     if (!root.isConnected || !root.offsetWidth) return;
     root.classList.toggle('narrow', root.offsetWidth < NARROW);
-    layout(); renderRows(); scrollTo(host.current());
-  });
+    applyHeight();
+    if (scroller.clientWidth === wide) return; // only taller or shorter: the frames stay where they are
+    wide = scroller.clientWidth;
+    renderRows(); scrollTo(host.current());
+  };
+  const ro = new ResizeObserver(fitNow);
   ro.observe(scroller);
+  window.addEventListener('resize', fitNow);
+  showLock();
 
-  return { root, refresh, refreshThumbs: drawThumbs, dispose: () => { ro.disconnect(); window.clearTimeout(saveTimer); } };
+  return { root, refresh, refreshThumbs: drawThumbs, dispose: () => { ro.disconnect(); window.removeEventListener('resize', fitNow); window.clearTimeout(saveTimer); } };
 }
