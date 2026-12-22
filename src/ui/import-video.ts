@@ -1,8 +1,8 @@
 import { ANIM_FPS, MAX_ANIM_FRAMES } from '../model/anim';
 import { newId } from '../model/project';
 import type { AnimFps, Project, VideoLayer } from '../model/types';
-import { clampStart, estimateBytes, maxEnd, sampleSize, sampleTimes } from '../model/video-sampling';
-import { videoLayerFor } from '../model/video';
+import { clampStart, clipRate, estimateBytes, maxEnd, sampleSize, sampleTimes, smoothTimes } from '../model/video-sampling';
+import { smoothFrames, videoLayerFor } from '../model/video';
 import { PLACE_LABELS, type PlaceMode } from '../model/presets';
 import { PLACE_MODES } from './import-image';
 import { decodeFrames, probeVideo } from '../media/video-decode';
@@ -33,7 +33,10 @@ export async function openVideoImport(file: Blob, p: Project, assets: EditorAsse
   return new Promise((resolve) => {
     let fps: AnimFps = opts.defaultFps;
     let start = 0;
-    let end = maxEnd(0, fps, duration);
+    let end = maxEnd(0, fps, duration), endSet = false; // until End is moved, it stays as late as the frame rate allows
+    const rate = clipRate(info.fps);
+    let full = true; // the video keeps its own speed under the drawings
+    const smoothOn = () => full && rate > fps;
     let importing: AbortController | null = null;
     let done = false;
     const finish = (r: VideoImportResult | null) => { if (done) return; done = true; close(); resolve(r); };
@@ -55,9 +58,18 @@ export async function openVideoImport(file: Blob, p: Project, assets: EditorAsse
       return { r, out };
     };
     const s = range('Start'), e = range('End');
-    box.appendChild(el('div', 'bp-row-label bp-sub', 'Frame rate'));
+    box.appendChild(el('div', 'bp-row-label bp-sub', 'Frames you draw on, per second'));
     const fpsLabels = Object.fromEntries(ANIM_FPS.map((f) => [String(f), String(f)])) as Record<string, string>;
-    box.appendChild(chips(ANIM_FPS.map(String), fpsLabels, String(fps), (v) => { fps = +v as AnimFps; update(); }));
+    box.appendChild(chips(ANIM_FPS.map(String), fpsLabels, String(fps), (v) => {
+      if (importing) return;
+      fps = +v as AnimFps;
+      if (!endSet) end = maxEnd(start, fps, duration);
+      update();
+    }));
+    const under = el('div');
+    under.append(el('div', 'bp-row-label bp-sub', 'The video plays at'), chips<'full' | 'same'>(['full', 'same'],
+      { full: `Full speed (${rate} fps)`, same: 'The same as your drawings' }, 'full', (v) => { if (importing) return; full = v === 'full'; update(); }));
+    box.appendChild(under);
     box.appendChild(el('div', 'bp-row-label bp-sub', 'Size on the canvas'));
     const placeChips = chips<PlaceMode>(PLACE_MODES, PLACE_LABELS, mode, (m) => {
       if (importing) return; // frames already decoding at the old size
@@ -89,7 +101,8 @@ export async function openVideoImport(file: Blob, p: Project, assets: EditorAsse
       s.r.value = String(start); e.r.value = String(end);
       s.out.textContent = fmt(start); e.out.textContent = fmt(end);
       const n = sampleTimes(start, end, fps).length;
-      summary.textContent = n ? `→ ${n} frames · about ${mb(estimateBytes(n, w, h))}` : 'Too short for one frame at this frame rate';
+      under.hidden = rate <= fps;
+      summary.textContent = n ? `→ ${n} frames to draw on · about ${mb(estimateBytes(smoothOn() ? smoothTimes(start, end, rate).length : n, w, h))}` : 'Too short for one frame at this frame rate';
       go.disabled = n === 0 || !!importing;
       const limited = limit < duration - 1e-6 && (clamped || end >= limit - 1e-6);
       note.textContent = limited ? `Up to ${MAX_ANIM_FRAMES} frames at this frame rate` : '';
@@ -104,13 +117,15 @@ export async function openVideoImport(file: Blob, p: Project, assets: EditorAsse
       update();
     });
     e.r.addEventListener('input', () => {
+      endSet = true;
       end = Math.max(+e.r.value, start + 1 / fps);
       preview.currentTime = Math.max(0, Math.min(end, duration) - 0.05);
       update();
     });
 
     async function run(): Promise<void> {
-      const times = sampleTimes(start, end, fps);
+      const smooth = smoothOn(), at = fps;
+      const times = smooth ? smoothTimes(start, end, rate) : sampleTimes(start, end, fps);
       if (!times.length) return;
       importing = new AbortController();
       go.disabled = true;
@@ -125,9 +140,10 @@ export async function openVideoImport(file: Blob, p: Project, assets: EditorAsse
           assets.putBlob?.(id, jpeg);
           fill.style.width = `${Math.round(((i + 1) / times.length) * 100)}%`;
         }, importing.signal);
-        const frames = ids.filter(Boolean);
-        if (!frames.length) throw new Error('no frames decoded');
-        finish({ layer: videoLayerFor(p, w, h, frames, mode), fps });
+        const got = ids.filter(Boolean);
+        if (!got.length) throw new Error('no frames decoded');
+        const { frames, smooth: clip } = smooth ? smoothFrames(got, rate, at) : { frames: got, smooth: undefined };
+        finish({ layer: { ...videoLayerFor(p, w, h, frames, mode), ...(clip ? { smooth: clip } : {}) }, fps: at });
       } catch (err) {
         if ((err as Error).name === 'AbortError') { finish(null); return; }
         console.error('video import failed', err);

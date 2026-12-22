@@ -2,6 +2,7 @@ import { strFromU8, strToU8, unzipSync, zipSync, type Zippable } from 'fflate';
 import { newId } from '../model/project';
 import { referencedAssets } from '../model/assets';
 import { ANIM_FPS, MAX_ANIM_FRAMES, sanitizeAnim } from '../model/anim';
+import { MAX_SMOOTH_FRAMES } from '../model/video-sampling';
 import { DEFAULT_TIMING } from '../model/timing';
 import type { AnimFps, Layer, PaperType, Project, StickerLayer } from '../model/types';
 import { PAPER_TYPES } from '../render/paper';
@@ -13,10 +14,15 @@ export async function saveBoilFile(p: Project, assets: Map<string, Blob>): Promi
   return new Blob([await saveBoilBytes(p, assets) as BlobPart], { type: 'application/zip' });
 }
 
+/** Held frames repeat the drawing before them: the file keeps that drawing once (opening fills them in again). */
+const slim = (p: Project): Project => ({
+  ...p, layers: p.layers.map((l) => (l.kind === 'drawing' && l.frames && l.held ? { ...l, frames: l.frames.map((f, i) => (l.held![i] ? [] : f)) } : l)),
+});
+
 /** The .boil file's bytes (for packing many into one backup without another copy). */
 export async function saveBoilBytes(p: Project, assets: Map<string, Blob>): Promise<Uint8Array> {
   const files: Zippable = {
-    'project.json': [strToU8(JSON.stringify({ format: 'boilpaint', version: 1, project: p })), { level: 6 }],
+    'project.json': [strToU8(JSON.stringify({ format: 'boilpaint', version: 1, project: slim(p) })), { level: 6 }],
   };
   // Pictures are already compressed: store them (level 0). Only assets the drawing still uses are written.
   // Every asset is named .png, though video frames are JPEG bytes: createImageBitmap sniffs the real type.
@@ -25,7 +31,7 @@ export async function saveBoilBytes(p: Project, assets: Map<string, Blob>): Prom
   return zipSync(files);
 }
 
-const MAX_ENTRIES = 2000;
+const MAX_ENTRIES = 5000; // a minute of full-speed video is 1800 pictures
 const MAX_JSON = 50 * 1024 * 1024;
 const MAX_ASSET = 64 * 1024 * 1024;
 const MAX_TOTAL = 512 * 1024 * 1024;
@@ -57,6 +63,12 @@ function sanitizeLayerExtras(l: Layer): Layer {
   if (l.kind === 'drawing') {
     const { boilSpeed, ...rest } = l;
     return ['half', 'quarter', 'still'].includes(boilSpeed as string) ? l : rest;
+  }
+  if (l.kind === 'video') {
+    const { smooth: s, ...rest } = l as Omit<typeof l, 'smooth'> & { smooth?: unknown };
+    const ok = isObj(s) && Array.isArray(s.frames) && s.frames.length >= 1 && s.frames.length <= MAX_SMOOTH_FRAMES
+      && s.frames.every((f) => typeof f === 'string') && isNum(s.per) && s.per >= 1 && s.per <= 60;
+    return ok ? l : rest;
   }
   if (l.kind !== 'sticker') return l;
   const { start, path, ...rest } = l as StickerLayer & { start?: unknown; path?: unknown };

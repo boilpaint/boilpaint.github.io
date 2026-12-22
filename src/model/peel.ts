@@ -1,3 +1,5 @@
+import { isAnimated } from './anim';
+import { runAt, setSpan, tidy } from './cels';
 import { drawingLayer, newId } from './project';
 import type { DrawingLayer, EraseItem, Item, Project, ShapeItem, StrokeItem } from './types';
 
@@ -35,15 +37,17 @@ export function peelTape(p: Project, layerId: string, cel: number): Project {
   // Erasers used after the tape still erase what was under it, so they stay below with it.
   const keptErase = after.filter((it) => it.kind === 'erase');
   const peeled = [...after.filter((it) => !isTape(it)), ...cuts];
-  const put = (layer: DrawingLayer, list: Item[]): DrawingLayer => layer.frames
-    ? { ...layer, frames: layer.frames.map((f, i) => (i === cel ? list : f)) }
+  // a drawing held over several frames is peeled on all of them
+  const run = isAnimated(l) ? runAt(l, cel) : null;
+  const put = (layer: DrawingLayer, list: Item[]): DrawingLayer => isAnimated(layer) && run
+    ? setSpan(layer, run.start, run.end, list)
     : { ...layer, items: list };
   if (under.length === 0) {
     return { ...p, updatedAt: Date.now(), layers: p.layers.map((x, i) => (i === idx ? put(l, peeled) : x)) };
   }
   const base = drawingLayer(`${l.name} (peeled)`);
-  const top: DrawingLayer = l.frames
-    ? { ...base, items: [], frames: l.frames.map((_, i) => (i === cel ? peeled : [])), ...(l.boilSpeed ? { boilSpeed: l.boilSpeed } : {}) }
+  const top: DrawingLayer = l.frames && run
+    ? { ...tidy({ ...base, items: [], frames: l.frames.map((_, i) => (i >= run.start && i < run.end ? peeled : [])), held: l.frames.map((_, i) => i > run.start && i < run.end) }), ...(l.boilSpeed ? { boilSpeed: l.boilSpeed } : {}) }
     : { ...base, items: peeled, ...(l.boilSpeed ? { boilSpeed: l.boilSpeed } : {}) };
   const shown = { ...top, opacity: l.opacity, visible: l.visible };
   const layers = [...p.layers.slice(0, idx), put(l, [...under, ...keptErase]), shown, ...p.layers.slice(idx + 1)];

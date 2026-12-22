@@ -1,7 +1,7 @@
 import { bakeShift, expandStickers } from '../model/sticker';
 import { paperScale, paperTile } from '../render/paper';
 import { atFrame } from '../model/anim';
-import { isPicture, type Item, type Mat2D, type Project } from '../model/types';
+import { isPicture, type DrawingLayer, type Item, type Mat2D, type Project } from '../model/types';
 import { mergeLayout } from '../model/merge';
 import { drawOp } from '../render/torn';
 import type { AssetCache } from '../render/brushes';
@@ -126,6 +126,16 @@ export function paintLayers(g: OffscreenCanvasRenderingContext2D, view: Project,
     g.drawImage(layerCanvas, 0, 0);
     g.restore();
   }
+}
+
+/** A small see-through picture of one drawing, for its block in the timeline. */
+export function celThumb(p: Project, items: Item[], assets: AssetCache, longSide = 64): OffscreenCanvas {
+  const k = Math.min(1, longSide / Math.max(p.width, p.height));
+  const w = Math.max(1, Math.round(p.width * k)), h = Math.max(1, Math.round(p.height * k));
+  const out = new OffscreenCanvas(w, h);
+  const layer: DrawingLayer = { id: 'cel', name: '', kind: 'drawing', visible: true, opacity: 1, items };
+  paintLayers(out.getContext('2d')!, { ...p, layers: [layer] }, k, w, h, assets);
+  return out;
 }
 
 /** A small picture of animation frame f (long side `longSide` px) for the timeline. No paper, no boil. */

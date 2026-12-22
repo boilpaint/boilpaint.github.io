@@ -38,15 +38,21 @@ export type DrawItem = Exclude<Item, EraseItem>;
  */
 /** How fast a layer boils next to the rest: half (each shape held twice as long), quarter, or still (it never moves). */
 export type BoilSpeed = 'half' | 'quarter' | 'still';
+/** `held`: frames that go on showing the drawing of the frame before them (see model/cels.ts). */
 /** `shift`: render-only (never saved): a sticker piece on a path, drawn moved by this many canvas px. */
-export interface DrawingLayer { kind: 'drawing'; id: string; name: string; visible: boolean; opacity: number; items: Item[]; frames?: Item[][]; boilSpeed?: BoilSpeed; shift?: [number, number] }
+export interface DrawingLayer { kind: 'drawing'; id: string; name: string; visible: boolean; opacity: number; items: Item[]; frames?: Item[][]; held?: boolean[]; boilSpeed?: BoilSpeed; shift?: [number, number] }
 export interface ImageLayer { kind: 'image'; id: string; name: string; visible: boolean; opacity: number; asset: string; w: number; h: number; transform: Mat2D; boil: BoilSetting; posterize: number /* 0 = off, else 2..32 */ }
 /**
  * An imported video: one picture asset per animation frame (`frames` always has the animation's frame count; short
  * clips repeat their last frame). `asset` is frames[0] in storage and the current frame's id in an atFrame view, so
  * the renderer can treat it like an image layer.
  */
-export interface VideoLayer { kind: 'video'; id: string; name: string; visible: boolean; opacity: number; asset: string; frames: string[]; w: number; h: number; transform: Mat2D; boil: BoilSetting; posterize: number }
+export interface VideoLayer { kind: 'video'; id: string; name: string; visible: boolean; opacity: number; asset: string; frames: string[]; w: number; h: number; transform: Mat2D; boil: BoilSetting; posterize: number; smooth?: SmoothVideo }
+/**
+ * The clip at its own speed, for playing and exporting under slower drawings: every picture in order, and how many of
+ * them go by while one animation frame shows (30 fps under 4 fps: 7.5). The layer's `frames` are pictures out of these.
+ */
+export interface SmoothVideo { frames: string[]; per: number }
 /** Layers that show a picture asset (images, and video in a frame view). */
 export type PictureLayer = ImageLayer | VideoLayer;
 /** What a sticker is made of: its source's visible drawing and picture layers (in order), frames kept. */
@@ -66,8 +72,11 @@ export type AnimFps = 2 | 3 | 4 | 6 | 8 | 12 | 24;
 /** A color mark on a frame, just for sorting your own animation. */
 export type FrameTag = 'red' | 'orange' | 'yellow' | 'green' | 'blue' | 'purple';
 /** tags: one per frame (null = none); absent on drawings that never tagged a frame. */
+/** range: the only frames playback loops (first and last), while working on that part. */
 /** pingpong: play to the last drawing, then back to the first, instead of starting over. */
-export interface Anim { count: number; fps: AnimFps; onion: boolean; tags?: (FrameTag | null)[]; pingpong?: boolean }
+export interface Anim { count: number; fps: AnimFps; onion: boolean; tags?: (FrameTag | null)[]; pingpong?: boolean; range?: [number, number]; skin?: OnionSkin }
+/** Onion skin: how many drawings before and after (0..3), and how strongly (10..100). */
+export interface OnionSkin { before: number; after: number; strength: number }
 export type PaperType = 'sketch' | 'watercolor' | 'canvas' | 'kraft' | 'newsprint' | 'rice';
 /** A paper texture over the whole drawing. strength 0..100; `moves`: it shifts each boil frame, like re-shot paper. */
 export interface Paper { type: PaperType; strength: number; moves: boolean }

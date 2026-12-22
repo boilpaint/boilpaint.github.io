@@ -1,6 +1,7 @@
 import { exportGif, gifSize } from '../export/gif';
 import { ContextLostError, canExportMp4, exportMp4, exportPng, planExport, type ExportTarget } from '../export/mp4';
-import { exportLoopFrames, exportsByPass } from '../model/anim';
+import { exportsByPass } from '../model/anim';
+import { smoothRate } from '../model/video';
 import type { Project } from '../model/types';
 import type { AssetCache } from '../render/brushes';
 import { button, modal } from './projects';
@@ -85,9 +86,9 @@ export function openExportDialog(p: Project, assets: AssetCache, onClose?: () =>
   };
   const update = () => {
     const plan = planExport(p, seconds(), lastTarget);
-    const loops = plan.frames / exportLoopFrames(p);
+    const loops = plan.loops;
     const unit = exportsByPass(p) ? (loops === 1 ? 'pass' : 'passes') : (loops === 1 ? 'loop' : 'loops');
-    willText.textContent = `Will export ${plan.seconds.toFixed(3)} s (${loops} ${unit}), ${plan.width} × ${plan.height}`;
+    willText.textContent = `Will export ${plan.seconds.toFixed(3)} s (${loops} ${unit}), ${plan.width} × ${plan.height}${plan.fps > 24 ? `, ${plan.fps} fps` : ''}`;
     warn.hidden = plan.seconds <= LONG_EXPORT_S;
     warn.textContent = 'Long videos are saved at lower quality to fit in memory.';
   };
@@ -107,7 +108,7 @@ export function openExportDialog(p: Project, assets: AssetCache, onClose?: () =>
   mp4Btn.disabled = true; // until the encoder check answers
   actions.append(closeBtn, cancelBtn, pngBtn, gifBtn, mp4Btn);
   const [gw, gh] = gifSize(p.width, p.height);
-  box.insertBefore(el('p', 'bp-note', `GIF: one loop that repeats forever, ${gw} × ${gh}. The length above is for MP4.`), prog);
+  box.insertBefore(el('p', 'bp-note', `GIF: one loop that repeats forever, ${gw} × ${gh}. The length above is for MP4.${smoothRate(p) ? ' In a GIF the video changes only with your drawings.' : ''}`), prog);
   box.appendChild(actions);
 
   const setBusy = (on: boolean) => {

@@ -2,6 +2,22 @@ import { MAX_ANIM_FRAMES } from './anim';
 import { fitImageSize, placeSize, type PlaceMode } from './presets';
 import type { AnimFps } from './types';
 
+/** The fastest a clip is kept at under slower drawings, and the most pictures of it (a minute's worth). */
+export const SMOOTH_FPS = 30;
+export const MAX_SMOOTH_FRAMES = 1800;
+
+/** Whole pictures per second to keep a clip at, from its own frame rate (unknown: 30). */
+export const clipRate = (fps: number | undefined): number => (fps && Number.isFinite(fps) ? Math.max(1, Math.min(SMOOTH_FPS, Math.round(fps))) : SMOOTH_FPS);
+
+/**
+ * The clip times for a full-speed import. Each is taken a little after the picture is due, so rounding in the file's
+ * own times can't show one twice and skip the next.
+ */
+export function smoothTimes(start: number, end: number, rate: number): number[] {
+  const n = Math.min(MAX_SMOOTH_FRAMES, Math.max(0, Math.ceil((end - start) * rate - 1e-6)));
+  return Array.from({ length: n }, (_, i) => start + (i + 0.3) / rate);
+}
+
 /** The clip times (seconds) sampled for a trim of start..end at `fps`, at most `max`. Empty when nothing fits. */
 export function sampleTimes(start: number, end: number, fps: AnimFps, max = MAX_ANIM_FRAMES): number[] {
   if (!Number.isFinite(start) || !Number.isFinite(end) || end - start < 1 / fps) return [];

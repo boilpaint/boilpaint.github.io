@@ -6,7 +6,7 @@ export function referencedAssets(p: Project): Set<string> {
   const items = (list: readonly Item[]) => { for (const it of list) if (it.kind === 'fill') out.add(it.mask); };
   const layer = (l: Project['layers'][number]): void => {
     if (l.kind === 'image') out.add(l.asset);
-    else if (l.kind === 'video') { out.add(l.asset); for (const f of l.frames) out.add(f); }
+    else if (l.kind === 'video') { out.add(l.asset); for (const f of l.frames) out.add(f); for (const f of l.smooth?.frames ?? []) out.add(f); }
     else if (l.kind === 'sticker') l.layers.forEach(layer);
     else { items(l.items); for (const f of l.frames ?? []) items(f); }
   };
@@ -20,7 +20,7 @@ export function referencedAssets(p: Project): Set<string> {
  */
 export function assetsToDecode(p: Project, stored: Iterable<string>): Set<string> {
   const used = referencedAssets(p);
-  const video = new Set(p.layers.flatMap((l) => (l.kind === 'video' ? l.frames : [])));
+  const video = new Set(p.layers.flatMap((l) => (l.kind === 'video' ? [...l.frames, ...(l.smooth?.frames ?? [])] : [])));
   const out = new Set<string>();
   for (const id of stored) if (used.has(id) && !video.has(id)) out.add(id);
   return out;

@@ -2,8 +2,9 @@ import { ALL_FORMATS, BlobSource, CanvasSink, Input } from 'mediabunny';
 
 /** Frames are stored as JPEG: video has no transparency, so PNG would only cost space. */
 const JPEG_QUALITY = 0.85;
+const ENCODE_LANES = 3;
 
-export interface VideoInfo { duration: number; width: number; height: number; rotation: 0 | 90 | 180 | 270 }
+export interface VideoInfo { duration: number; width: number; height: number; rotation: 0 | 90 | 180 | 270; /** Pictures per second, when the file says. */ fps?: number }
 
 const abortError = () => new DOMException('Import cancelled', 'AbortError');
 
@@ -19,7 +20,8 @@ export async function probeVideo(file: Blob): Promise<VideoInfo> {
       const track = await input.getPrimaryVideoTrack();
       if (!track) throw new Error('no video track');
       const duration = await track.computeDuration();
-      return { duration, width: await track.getDisplayWidth(), height: await track.getDisplayHeight(), rotation: 0 };
+      const fps = await track.computePacketStats(120).then((s) => s.averagePacketRate, () => undefined);
+      return { duration, width: await track.getDisplayWidth(), height: await track.getDisplayHeight(), rotation: 0, fps };
     } finally {
       input.dispose();
     }
@@ -36,15 +38,23 @@ export async function probeVideo(file: Blob): Promise<VideoInfo> {
  */
 export async function decodeFrames(file: Blob, times: number[], w: number, h: number,
   onFrame: (i: number, jpeg: Blob) => void, signal: AbortSignal): Promise<void> {
-  const out = new OffscreenCanvas(w, h);
-  const g = out.getContext('2d', { alpha: false })!;
-  g.imageSmoothingQuality = 'high';
+  // Compressing takes longer than decoding: a few pictures at a time, each on its own canvas.
+  const lanes = Array.from({ length: ENCODE_LANES }, () => {
+    const out = new OffscreenCanvas(w, h);
+    const g = out.getContext('2d', { alpha: false })!;
+    g.imageSmoothingQuality = 'high';
+    return { out, g, busy: Promise.resolve() };
+  });
   const emit = async (i: number, src: CanvasImageSource | null) => {
-    g.fillStyle = '#000';
-    g.fillRect(0, 0, w, h);
-    if (src) g.drawImage(src, 0, 0, w, h);
-    onFrame(i, await out.convertToBlob({ type: 'image/jpeg', quality: JPEG_QUALITY }));
+    const lane = lanes[i % lanes.length];
+    await lane.busy;
+    lane.g.fillStyle = '#000';
+    lane.g.fillRect(0, 0, w, h);
+    if (src) lane.g.drawImage(src, 0, 0, w, h);
+    lane.busy = lane.out.convertToBlob({ type: 'image/jpeg', quality: JPEG_QUALITY }).then((jpeg) => { if (!signal.aborted) onFrame(i, jpeg); });
+    lane.busy.catch(() => {}); // reported when the lane is next waited for
   };
+  const settle = () => Promise.all(lanes.map((l) => l.busy));
 
   let input: Input | null = null;
   try {
@@ -58,6 +68,7 @@ export async function decodeFrames(file: Blob, times: number[], w: number, h: nu
         if (frame) last = frame.canvas; // a time before the first frame repeats the nearest one we have
         await emit(i++, frame ? frame.canvas : last);
       }
+      await settle();
       return;
     }
   } catch (e) {
@@ -73,6 +84,7 @@ export async function decodeFrames(file: Blob, times: number[], w: number, h: nu
       await seek(v, times[i]);
       await emit(i, v);
     }
+    await settle();
   });
 }
 
