@@ -4,6 +4,7 @@ const fileOf = (blob: Blob, filename: string) => new File([blob], filename, { ty
 
 /** Whether this browser can hand this file to the share sheet (Galaxy Tab Chrome: yes for videos and pictures). */
 export function canShareFile(blob: Blob, filename: string): boolean {
+  if (nativeBridge()) return false; // the app has one way out: its Save screen
   try {
     return !!navigator.canShare?.({ files: [fileOf(blob, filename)] });
   } catch {
@@ -11,7 +12,7 @@ export function canShareFile(blob: Blob, filename: string): boolean {
   }
 }
 
-/** Save the file to the device through a download. Throws only if the browser can't start one. */
+/** A browser download. Does nothing in the Android app: use saveToDevice. Throws only if the browser can't start one. */
 export function downloadBlob(blob: Blob, filename: string): void {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -21,6 +22,14 @@ export function downloadBlob(blob: Blob, filename: string): void {
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
+
+/** Save the file to the device: Android's Save screen in the app, a download in a browser. False when the save didn't happen (cancelled). */
+export async function saveToDevice(blob: Blob, filename: string): Promise<boolean> {
+  const app = nativeBridge();
+  if (app) return nativeSave(blob, filename, 'pick', app);
+  downloadBlob(blob, filename);
+  return true;
 }
 
 /**

@@ -95,3 +95,19 @@ test('savesInFlight counts a save until the app answers', async () => {
   await p;
   expect(savesInFlight()).toBe(0);
 });
+
+test('Save to device goes through the Android app, where browser downloads do nothing', async () => {
+  const { saveToDevice } = await import('../../src/ui/share');
+  const { bridge, calls } = fakeBridge();
+  fakeWindow(bridge);
+  await expect(saveToDevice(new Blob(['x'], { type: 'video/mp4' }), 'a.mp4')).resolves.toBe(true);
+  expect(calls.begin[0]).toEqual(['a.mp4', 'video/mp4', 'pick']);
+  expect(calls.finish).toBe(1);
+});
+
+test('Save to device resolves false when the app save is cancelled', async () => {
+  const { saveToDevice } = await import('../../src/ui/share');
+  const { bridge } = fakeBridge((id) => ({ type: 'saved', id, ok: false }));
+  fakeWindow(bridge);
+  await expect(saveToDevice(new Blob(['x']), 'a.mp4')).resolves.toBe(false);
+});
