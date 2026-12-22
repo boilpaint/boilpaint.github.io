@@ -11,10 +11,13 @@ import { addImageLayer, appendItem, getLayer, moveLayer, newId, removeItems, upd
 import { lassoSelect, transformItems } from '../model/select';
 import { boilFrameAt, slowestBoil } from '../model/timing';
 import {
-  ANIM_FPS, MAX_ANIM_FRAMES, animFrameAt, animHold, animOf, atFrame, copyFrame, deleteFrame, frameCount, frameSig, frameTag, insertFrame, insertFrameAt,
+  ANIM_FPS, MAX_ANIM_FRAMES, animHold, animOf, atFrame, copyFrame, deleteFrame, frameCount, frameSig, frameTag, insertFrame, insertFrameAt, insertHold,
   isAnimated, moveFrame, pasteFrame, setFrameTag, type FrameClip,
-  isVideo, layerHasContent, setAnim, setAnimated, storeFrame, undoFps,
+  isVideo, layerHasContent, setAnim, setAnimated, skinOf, storeFrame, undoFps,
 } from '../model/anim';
+import {
+  beginDrawing, deleteRun, endHere, holdBlanks, isHeld, onionRuns, pasteRun, playFrameAt, playRange, repeatToEnd, runAt, runsOf, setExposure,
+} from '../model/cels';
 import { addVideoLayer, videoAssetsAt, videoImportFits } from '../model/video';
 import { effectDepth, isLassoPaper, LASSO_LOOKS, LASSO_NOTES, LASSO_PAPER, lassoPaperItem, roughenLoop, type LassoLook } from '../model/mixed-media';
 import { openVideoImport } from './import-video';
@@ -44,7 +47,7 @@ import { openExportDialog } from './export-dialog';
 import { Popover } from './popover';
 import { SelectionOverlay } from './selection';
 import { FRAME_TAGS, TAG_COLORS, buildTimeline } from './timeline';
-import { frameThumb, paintLayers } from '../storage/thumb';
+import { celThumb, frameThumb, paintLayers } from '../storage/thumb';
 import { imageEraseMatrix } from '../model/image-erase';
 import { SCHEMES, SCHEME_IDS, SCHEME_LABELS, applyScheme, loadScheme, saveScheme, type SchemeId } from './theme';
 import { alphaFactor, loadCurve, saveCurve, sizeFactor, type PressureCurve } from '../model/pressure';
@@ -136,6 +139,8 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
   let hiddenIds: string[] | null = null; // items drawn by the selection overlay instead of GL
   let imagePreview: { layerId: string; m: Mat2D } | null = null;
   let live: Live | null = null;
+  /** A new drawing being started on a held frame: how things were, and how they are while the pen is down (not an undo step yet). */
+  let fresh: { before: Project; now: Project } | null = null;
   let pathFor: string | null = null; // a sticker waiting for its path: the next line drawn is the path
   let peelBtn: HTMLButtonElement | null = null; // shows while the layer you're on has masking tape on this frame
   /** Shows "Peel tape" when there is masking tape on the layer and frame you're on (not while playing). */
@@ -143,6 +148,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     if (peelBtn) peelBtn.hidden = playing || !hasTape(full, p.activeLayerId, cur);
   }
   let view: View = { scale: 1, tx: 0, ty: 0, rotation: 0 };
+  let lastFit: View | null = null; // the view fit() last gave: still that one means nobody zoomed or moved
   let dpr = window.devicePixelRatio || 1;
   let dirty = true, overlayDirty = true, lastBf = -1, raf = 0, closed = false, filling = false, dismissPress = false;
   let exporting = false; // the export dialog is open: the project must not change under it
@@ -236,7 +242,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
   playBtn.type = 'button';
   const frameList = el('div', 'bp-frames');
   const addFrameBtn = el('button', 'bp-fbtn', '+');
-  addFrameBtn.type = 'button'; addFrameBtn.title = 'New blank frame after this one';
+  addFrameBtn.type = 'button'; addFrameBtn.title = 'New frame after this one';
   const dupFrameBtn = el('button', 'bp-fbtn bp-dupframe', '⧉');
   dupFrameBtn.type = 'button'; dupFrameBtn.title = 'New frame, copying this one'; dupFrameBtn.setAttribute('aria-label', dupFrameBtn.title);
   const moreFrameBtn = el('button', 'bp-fbtn', '⋯');
@@ -259,6 +265,10 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
   const COPY_LAYER_KEY = 'boilpaint.copylayer.v1';
   let copyOnlyLayer = safeStorage()?.getItem(COPY_LAYER_KEY) === '1';
 
+  const HELD_KEY = 'boilpaint.heldframe.v1';
+  /** Drawing on a held frame: start a new drawing there (true), or add to the one being held. */
+  let newOnHeld = safeStorage()?.getItem(HELD_KEY) !== 'edit';
+
   // Animation view: a zoomable timeline with frame pictures docked along the bottom (replaces the small bar).
   const ANIMVIEW_KEY = 'boilpaint.animview.v1';
   let animView = safeStorage()?.getItem(ANIMVIEW_KEY) === '1';
@@ -270,19 +280,31 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
   const sigIds = new WeakMap<object, number>(); // (declared up here: refreshFrames runs during setup)
   let sigNext = 0;
   let frameClip: FrameClip | null = null;
+  let celClip: Item[] | null = null; // one copied drawing
+  const celPics = new WeakMap<Item[], OffscreenCanvas>(); // the timeline's picture of each drawing
   let thumbTimer = 0;
   let lastStickerKey = ''; // frame pictures waiting to be drawn (declared up here: refreshFrames runs during setup)
   let lastInkAt = 0;
   const timeline = buildTimeline({
-    count: () => frameCount(full),
+    project: () => full,
     current: () => cur,
     fps: () => animOf(full).fps,
     playing: () => playing,
     canPlay: () => canPlay(),
     tag: (f) => frameTag(full, f),
     thumb: (f) => thumbPool.get(frameKeys[f]) ?? null,
-    aspect: () => full.width / full.height,
+    cel: (items) => celPics.get(items) ?? null,
+    range: () => (animOf(full).range ? playRange(full) : null),
+    setRange: (r) => { stopPlay(); setAnimSetting({ range: r ?? undefined }); timeline.refresh(); },
     go: (f) => goFrame(f),
+    pick: (id, f) => { stopPlay(); layersCtx.activate(id); goFrame(f); },
+    settle: () => endSelection(true),
+    edit: (next, f) => { commitFull(next); goFrame(f); },
+    exposure: (k) => {
+      const a = getLayer(full, full.activeLayerId);
+      exposure(k, a && isAnimated(a) ? [a.id] : null);
+    },
+    drawingMenu: (id, f, anchor) => openDrawingMenu(id, f, anchor),
     togglePlay: () => (playing ? stopPlay() : startPlay()),
     add: () => addFrame(false),
     copy: () => addFrame(true, copyOnlyLayer),
@@ -437,7 +459,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     let next: Project = same ? r : { ...r, timing: { ...full.timing } };
     next = { ...next, paper: full.paper, scan: full.scan }; // paper and Print & scan are settings too
     const a = animOf(full);
-    if (next.anim || full.anim) next = setAnim(next, { fps: undoFps(r, full), onion: a.onion, pingpong: a.pingpong }); // an import's fps change undoes with it
+    if (next.anim || full.anim) next = setAnim(next, { fps: undoFps(r, full), onion: a.onion, pingpong: a.pingpong, range: a.range, skin: a.skin }); // an import's fps change undoes with it
     full = next;
     cur = Math.min(cur, frameCount(full) - 1);
     p = atFrame(full, cur);
@@ -449,7 +471,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     const n = frameCount(full);
     const next = ((f % n) + n) % n;
     if (!fromPlayback) stopPlay();
-    if (next === cur) return;
+    if (next === cur || (live && live.kind !== 'pick')) return; // the pen is down: the frame under it stays
     if (!fromPlayback) endSelection(true);
     cur = next;
     p = atFrame(full, cur);
@@ -461,7 +483,10 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
   }
   /** Seconds into the animation: where animated stickers are in their own loops. */
   function stickerClock(): number {
-    return playing ? playV0 / 24 + (performance.now() - playT0) / 1000 : (cur * animHold(animOf(full))) / 24;
+    const h = animHold(animOf(full));
+    if (!playing) return (cur * h) / 24;
+    const t = playV0 / 24 + (performance.now() - playT0) / 1000;
+    return animOf(full).range ? (cur * h) / 24 + (t % (h / 24)) : t; // looping a part: stickers stay with the frame shown
   }
   /** Which frame each animated sticker shows at t ('' with none), so playback re-sends only when one changes. */
   function stickerKey(t: number): string {
@@ -475,7 +500,8 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     playing = true;
     preparedFor = -1; prepareMs = 0;
     playT0 = performance.now();
-    playV0 = cur * animHold(animOf(full));
+    const [from, to] = playRange(full);
+    playV0 = (cur >= from && cur <= to ? cur - from : 0) * animHold(animOf(full));
     overlayDirty = true;
     refreshFrames();
     syncPeel();
@@ -498,9 +524,11 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     const active = getLayer(full, full.activeLayerId);
     if (active?.kind !== 'drawing' && !full.layers.some(isAnimated)) { say('Pick a drawing layer to animate'); return; }
     const one = copy && onlyLayer && active?.kind === 'drawing' ? full.activeLayerId : undefined; // a picture layer on top: copy all
-    commitFull(insertFrame(full, cur, copy, full.activeLayerId, one));
+    endSelection(true);
+    // The new frame goes on showing the drawing before it, until you draw on it (or stays blank, in the old way).
+    commitFull(copy ? insertFrame(full, cur, true, full.activeLayerId, one) : newOnHeld ? insertHold(full, cur, full.activeLayerId) : insertFrame(full, cur, false, full.activeLayerId));
     goFrame(cur + 1);
-    if (frameCount(full) === 2 && !copy) say('Frame 2 — the layer you draw on is now animated');
+    if (frameCount(full) === 2 && !copy) say(newOnHeld ? 'Frame 2 — draw to start its own drawing' : 'Frame 2 — the layer you draw on is now animated');
   }
   let lastFramesKey = '';
   function refreshFrames(): void {
@@ -525,15 +553,18 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
         frameList.appendChild(b);
       }
     }
-    frameList.querySelectorAll<HTMLElement>('.bp-frame-n').forEach((b, i) => {
+    const act = getLayer(full, full.activeLayerId);
+    // (the small bar rests while the timeline is open; closing the timeline refreshes it)
+    if (!animView) frameList.querySelectorAll<HTMLElement>('.bp-frame-n').forEach((b, i) => {
       b.classList.toggle('on', i === cur);
       const tag = frameTag(full, i);
       b.classList.toggle('tagged', !!tag);
+      b.classList.toggle('held', !!act && isAnimated(act) && isHeld(act, i));
     });
     timeline.refresh();
     if (animView && !playing) remapThumbs();
     scheduleThumbs();
-    (frameList.children[cur] as HTMLElement | undefined)?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+    if (!animView) (frameList.children[cur] as HTMLElement | undefined)?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
   }
   playBtn.addEventListener('click', () => (playing ? stopPlay() : startPlay()));
   addFrameBtn.addEventListener('click', () => addFrame(false));
@@ -591,6 +622,16 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     const order = Array.from({ length: n }, (_, i) => (cur + i) % n); // the current frame first, then onwards
     const t0 = performance.now();
     let made = 0, left = false;
+    // Each drawing's own picture first (small and quick), then the whole frames'.
+    for (const l of full.layers) {
+      const lists = l.kind !== 'drawing' ? [] : isAnimated(l) ? runsOf(l).map((r) => l.frames[r.start]) : [l.items];
+      for (const items of lists) {
+        if (!items.length || celPics.has(items)) continue;
+        if (made && performance.now() - t0 > 8) { left = true; break; }
+        celPics.set(items, celThumb(full, items, deps.assets));
+        made++;
+      }
+    }
     for (const f of order) {
       const key = frameKeys[f];
       if (!key || thumbPool.has(key)) continue;
@@ -616,10 +657,12 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
   /** The menu of the frame you are on: tapped again in the bar or the timeline. */
   function openFrameMenu(f: number, anchor: HTMLElement): void {
     if (popover.isFor(anchor)) { popover.close(); return; }
+    if (performance.now() - popover.dismissedAt < 500) return; // this tap put a menu away
+    endSelection(true);
     stopPlay();
     const n = frameCount(full);
     const box = el('div', 'bp-panel bp-framemenu');
-    box.appendChild(el('div', 'bp-panel-title', `Frame ${f + 1} of ${n}`));
+    box.appendChild(el('div', 'bp-panel-title', `Frame ${f + 1} of ${n}, every layer`));
     const row = el('div', 'bp-frame-actions');
     const act = (label: string, fn: () => void, disabled = false) => {
       const b = el('button', 'bp-chip', label);
@@ -662,24 +705,104 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     popover.open(anchor, box, 'above');
   }
 
+  /** The menu of one drawing: tapped again in its layer's row. */
+  function openDrawingMenu(id: string, f: number, anchor: HTMLElement): void {
+    if (performance.now() - popover.dismissedAt < 500) return; // this tap put a menu away
+    stopPlay();
+    endSelection(true);
+    const l = getLayer(full, id);
+    if (l?.kind !== 'drawing') return;
+    const box = el('div', 'bp-panel bp-framemenu');
+    const row = el('div', 'bp-frame-actions');
+    const act = (label: string, fn: () => void, disabled = false) => {
+      const b = el('button', 'bp-chip', label);
+      b.type = 'button';
+      b.disabled = disabled;
+      b.addEventListener('click', () => { popover.close(); fn(); });
+      row.appendChild(b);
+    };
+    if (!isAnimated(l)) {
+      box.append(el('div', 'bp-panel-title', l.name), el('p', 'bp-note', 'This layer is the same on every frame.'));
+      act('Animate this layer', () => commitFull(setAnimated(full, id, true)), frameCount(full) < 2);
+    } else {
+      const r = runAt(l, f), items = l.frames[f], long = r.end - r.start;
+      box.appendChild(el('div', 'bp-panel-title', `${l.name}: ${r.blank ? 'blank' : 'drawing'} on ${long === 1 ? `frame ${f + 1}` : `frames ${r.start + 1}–${r.end}`}`));
+      act('Copy', () => { celClip = items; say('Drawing copied'); }, r.blank);
+      act('Paste here', () => { if (celClip) commitFull(pasteRun(full, id, f, celClip)); }, !celClip || celClip === items);
+      act('Repeat to the end', () => {
+        const next = repeatToEnd(full, id, f);
+        if (next === full) say('No frames left after it to repeat on');
+        else commitFull(next);
+      });
+      if (!r.blank && f > r.start) act('Own copy from here', () => commitFull(pasteRun(full, id, f, items.slice())));
+      act('Blank from here', () => commitFull(endHere(full, id, f)), r.blank);
+      act('Delete', () => commitFull(deleteRun(full, id, f)), r.blank && r.start === 0);
+      const filled = holdBlanks(full, id);
+      if (filled !== full) act('Hold drawings through blanks', () => commitFull(filled));
+    }
+    box.appendChild(row);
+    popover.open(anchor, box, 'above');
+  }
+
+  /** On 1s, 2s…: every drawing (of these layers, or of all) lasts k frames. */
+  function exposure(k: number, ids: string[] | null): void {
+    stopPlay();
+    endSelection(true);
+    const next = setExposure(full, ids, k);
+    if (!next) { say(`That needs more than ${MAX_ANIM_FRAMES} frames`); return; }
+    if (next === full) return;
+    commitFull(next);
+    const name = ids ? getLayer(full, ids[0])?.name : 'Every layer';
+    say(`${name}: each drawing lasts ${k} frame${k > 1 ? 's' : ''}`);
+  }
+
   function framePanel(): HTMLElement {
     const box = el('div', 'bp-panel');
     const n = frameCount(full), a = animOf(full);
     box.appendChild(el('div', 'bp-panel-title', `${n} frame${n === 1 ? '' : 's'}`));
-    box.appendChild(el('p', 'bp-note', 'Tap the frame you are on for Duplicate, Delete, Move, Copy and color tags.'));
+    box.appendChild(el('div', 'bp-row-label bp-sub', 'Onion skin'));
+    box.appendChild(chips(['off', 'on'], { off: 'Off', on: 'On' }, a.onion ? 'on' : 'off', (v) => { setAnimSetting({ onion: v === 'on' }); skinBox.hidden = v !== 'on'; }));
+    const skinBox = el('div', 'bp-row-chips');
+    skinBox.hidden = !a.onion;
+    const setSkin = (patch: Partial<ReturnType<typeof skinOf>>) => setAnimSetting({ skin: { ...skinOf(full), ...patch } });
+    const amounts = { 0: '0', 1: '1', 2: '2', 3: '3' } as Record<string, string>, skin = skinOf(full);
+    const strength = el('input', 'bp-range');
+    strength.type = 'range'; strength.min = '10'; strength.max = '100'; strength.value = String(skin.strength);
+    strength.setAttribute('aria-label', 'Onion skin strength');
+    strength.addEventListener('input', () => setSkin({ strength: +strength.value }));
+    skinBox.append(
+      el('span', 'bp-row-label', 'Drawings before'), chips(['0', '1', '2', '3'], amounts, String(skin.before), (v) => setSkin({ before: +v })),
+      el('span', 'bp-row-label', 'Drawings after'), chips(['0', '1', '2', '3'], amounts, String(skin.after), (v) => setSkin({ after: +v })),
+      el('span', 'bp-row-label', 'Strength'), strength,
+    );
+    box.appendChild(skinBox);
+    box.appendChild(el('div', 'bp-row-label bp-sub', 'Speed (drawings per second)'));
+    const labels = Object.fromEntries(ANIM_FPS.map((f) => [String(f), String(f)])) as Record<string, string>;
+    box.appendChild(chips(ANIM_FPS.map(String), labels, String(a.fps), (v) => setAnimSetting({ fps: +v as typeof a.fps })));
+    box.appendChild(el('div', 'bp-row-label bp-sub', 'At the last frame'));
+    box.appendChild(chips(['loop', 'pingpong'], { loop: 'Start over', pingpong: 'Play backwards (ping pong)' }, a.pingpong ? 'pingpong' : 'loop',
+      (v) => setAnimSetting({ pingpong: v === 'pingpong' })));
+    box.appendChild(el('div', 'bp-row-label bp-sub', 'Drawing on a held frame'));
+    box.appendChild(chips(['new', 'edit'], { new: 'Starts a new drawing', edit: 'Adds to the held one' }, newOnHeld ? 'new' : 'edit', (v) => {
+      newOnHeld = v === 'new';
+      try { safeStorage()?.setItem(HELD_KEY, v); } catch { /* not remembered */ }
+    }));
+    if (full.layers.some(isAnimated)) {
+      box.appendChild(el('div', 'bp-row-label bp-sub', 'Every drawing on every layer lasts (frames)'));
+      const times = el('div', 'bp-chips');
+      for (const k of [1, 2, 3, 4]) {
+        const b = el('button', 'bp-chip', String(k));
+        b.type = 'button';
+        b.addEventListener('click', () => { popover.close(); exposure(k, null); });
+        times.appendChild(b);
+      }
+      box.appendChild(times);
+    }
     box.appendChild(el('div', 'bp-row-label bp-sub', '⧉ New frame copies'));
     box.appendChild(chips(['all', 'layer'], { all: 'Every layer', layer: 'Layer you’re on' }, copyOnlyLayer ? 'layer' : 'all', (v) => {
       copyOnlyLayer = v === 'layer';
       try { safeStorage()?.setItem(COPY_LAYER_KEY, copyOnlyLayer ? '1' : '0'); } catch { /* ignore */ }
     }));
-    box.appendChild(el('div', 'bp-row-label bp-sub', 'Onion skin'));
-    box.appendChild(chips(['off', 'on'], { off: 'Off', on: 'On' }, a.onion ? 'on' : 'off', (v) => setAnimSetting({ onion: v === 'on' })));
-    box.appendChild(el('div', 'bp-row-label bp-sub', 'At the last frame'));
-    box.appendChild(chips(['loop', 'pingpong'], { loop: 'Start over', pingpong: 'Play backwards (ping pong)' }, a.pingpong ? 'pingpong' : 'loop',
-      (v) => setAnimSetting({ pingpong: v === 'pingpong' })));
-    box.appendChild(el('div', 'bp-row-label bp-sub', 'Speed (drawings per second)'));
-    const labels = Object.fromEntries(ANIM_FPS.map((f) => [String(f), String(f)])) as Record<string, string>;
-    box.appendChild(chips(ANIM_FPS.map(String), labels, String(a.fps), (v) => setAnimSetting({ fps: +v as typeof a.fps })));
     box.appendChild(el('p', 'bp-note', 'New frames animate the layer you draw on. Pick "Same on every frame" in Layers for backgrounds.'));
     return box;
   }
@@ -691,20 +814,24 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     overlayDirty = true;
   }
 
-  /** Faint copies of the frames before (red) and after (blue), drawn over the canvas while not playing. */
+  /** Faint copies of the drawings before (red) and after (blue), fainter further away, drawn over the canvas while not playing. */
   function onionImage(): OffscreenCanvas | null {
     const n = frameCount(full);
     if (n < 2 || !animOf(full).onion || playing) return null;
     const key = `${cur}`;
+    const skin = skinOf(full);
     if (onion && onion.key === key) return onion.canvas;
     const animated = full.layers.filter((l) => l.visible && isAnimated(l));
     let canvas: OffscreenCanvas | null = null;
     const tmp = new OffscreenCanvas(full.width, full.height);
     const tg = tmp.getContext('2d')!;
-    for (const [f, color, alpha] of [[cur - 1, '#ff3d6e', 0.32], [cur + 1, '#2f7bff', 0.22]] as const) {
-      if (f < 0 || f >= n) continue;
-      const items = animated.flatMap((l) => (isAnimated(l) ? l.frames[f] ?? [] : []));
+    // Each layer counts its own drawings, so a held one is one step however long it lasts.
+    const around = animated.map((l) => (isAnimated(l) ? { l, ...onionRuns(l, cur, skin.before, skin.after) } : null));
+    const steps = [3, 2, 1].flatMap((d) => [['before', d, '#ff3d6e', 0.32], ['after', d, '#2f7bff', 0.22]] as const); // the nearest on top
+    for (const [when, d, color, full_] of steps) {
+      const items = around.flatMap((x) => (x && x[when][d - 1] !== undefined ? x.l.frames[x[when][d - 1]] : []));
       if (!items.length) continue;
+      const alpha = Math.min(1, ((full_ * skin.strength) / 60) * [1, 0.6, 0.38][d - 1]);
       tg.globalCompositeOperation = 'source-over';
       tg.clearRect(0, 0, tmp.width, tmp.height);
       for (const op of mergeLayout(items)) drawOp(tg, op, deps.assets);
@@ -1557,6 +1684,35 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     };
   }
 
+  /** The brushes, shapes and the lasso start a new drawing on a held frame; the eraser and the bucket work on what is there. */
+  function startFresh(): void {
+    const l = getLayer(full, full.activeLayerId);
+    if (!newOnHeld || !l || !isAnimated(l) || !isHeld(l, cur)) return;
+    const now = beginDrawing(full, l.id, cur);
+    fresh = { before: full, now };
+    showFresh(now);
+  }
+  function showFresh(q: Project): void {
+    full = q;
+    p = atFrame(full, cur);
+    onion = null;
+    overlayDirty = true;
+    pushGL();
+  }
+  /** Nothing was drawn after all: the held drawing comes back. */
+  function dropFresh(was: typeof fresh): void {
+    if (!was) return;
+    if (fresh === was) fresh = null;
+    if (full === was.now && !closed) showFresh(was.before);
+  }
+  /** Puts new ink on frame f of a layer (its own drawing there, when the frame was held): one undo step. */
+  function addInk(layerId: string, item: Item, f = cur): void {
+    if (f >= frameCount(full)) return;
+    const q = newOnHeld ? beginDrawing(full, layerId, f) : full;
+    if (!getLayer(q, layerId)) return;
+    commitFull(storeFrame(appendItem(atFrame(q, f), layerId, item), f));
+  }
+
   function onStrokeStart({ x, y, route, pressure }: { x: number; y: number; route: 'draw' | 'erase'; pressure: number }): void {
     live = null;
     lastInkAt = performance.now(); // pen, finger or mouse: frame pictures wait until drawing pauses
@@ -1610,6 +1766,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
       live = { kind: 'pick' };
       pickAt(x, y);
     }
+    if (live?.kind === 'stroke' || live?.kind === 'shape' || live?.kind === 'lassofill') startFresh();
     if (route === 'draw' && live && live.kind !== 'pick') armHold(x, y);
     overlayDirty = true;
   }
@@ -1624,6 +1781,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
         hold = null;
         if (closed || !owner || live !== owner) return;
         live = { kind: 'pick' };
+        dropFresh(fresh);
         pickAt(x, y);
         overlayDirty = true;
         try { navigator.vibrate?.(12); } catch { /* no vibration */ }
@@ -1687,6 +1845,12 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
 
   /** Lift and system cancel both commit what was drawn (a cancelled stroke still keeps its ink). */
   function onStrokeEnd(): void {
+    const was = fresh;
+    const later = finishStroke(); // the lasso's fill lands a moment later
+    if (later) void later.finally(() => dropFresh(was));
+    else dropFresh(was);
+  }
+  function finishStroke(): Promise<void> | void {
     lastInkAt = performance.now();
     const l = live;
     live = null;
@@ -1695,7 +1859,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     if (!l || closed) return;
     if (l.kind === 'filltap') { void fillAt(l.x, l.y); return; }
     if (l.kind === 'lassofill') {
-      if (l.points.length >= 6 && !isTapPoints(l.points)) void lassoFill(l.points);
+      if (l.points.length >= 6 && !isTapPoints(l.points)) return lassoFill(l.points);
       return;
     }
     if (l.kind === 'path') {
@@ -1729,7 +1893,8 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
       item = l.item;
     }
     if (!item || (dismissPress && isTap(item))) return;
-    commitProject(appendItem(p, layer.id, item));
+    if (item.kind === 'erase') commitProject(appendItem(p, layer.id, item));
+    else addInk(layer.id, item);
     if (item.kind !== 'erase') {
       if ((item.kind === 'stroke' || item.kind === 'shape') && item.brush === 'torn2' && item.color2) palette.noteUsed(item.color2);
       palette.noteUsed(item.color);
@@ -1796,13 +1961,14 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
       // the torn paper brushes, as one closed piece along the loop
       const brush = LASSO_PAPER[lassoLook];
       const item = lassoPaperItem({ id: newId(), look: lassoLook, loop: pts.map(r2), color: palette.color(), color2: palette.color2(), seed: randomSeed(), settings: settings[brush] });
-      commitProject(appendItem(p, layer.id, item));
+      addInk(layer.id, item);
       if (item.color2) palette.noteUsed(item.color2);
       palette.noteUsed(item.color);
       panelsColor();
       return;
     }
     filling = true;
+    const at = cur; // the frame it was drawn on
     const color = palette.color();
     const { boil } = settings.fill;
     const effect = lassoLook === 'fill' ? undefined : lassoLook;
@@ -1819,7 +1985,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
       g.closePath();
       g.fillStyle = '#000';
       g.fill('nonzero');
-      await addFillMask(layer.id, mc, box, color, 1, boil, effect ? { effect: effect as FillEffect, depth } : undefined);
+      await addFillMask(layer.id, mc, box, color, 1, boil, effect ? { effect: effect as FillEffect, depth } : undefined, at);
     } catch (err) {
       console.error('lasso fill failed', err);
       say('That fill did not work');
@@ -1828,9 +1994,9 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     }
   }
 
-  /** Stores an alpha mask as a fill item on the layer (one undo step). */
+  /** Stores an alpha mask as a fill item on the layer (one undo step). `newOn`: as new ink on that frame. */
   async function addFillMask(layerId: string, mc: OffscreenCanvas, box: { x: number; y: number; w: number; h: number },
-    color: string, opacity: number, boil: FillItem['boil'], fx?: { effect: FillEffect; depth: number }): Promise<void> {
+    color: string, opacity: number, boil: FillItem['boil'], fx?: { effect: FillEffect; depth: number }, newOn?: number): Promise<void> {
     const blob = await mc.convertToBlob({ type: 'image/png' });
     const bmp = await decodeBitmap(blob);
     if (closed) return;
@@ -1842,7 +2008,8 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
       boil: { ...boil }, transform: IDENTITY, ...fx,
     };
     if (!getLayer(p, layerId)) return; // layer vanished while decoding
-    commitProject(appendItem(p, layerId, item));
+    if (newOn !== undefined) addInk(layerId, item, newOn);
+    else commitProject(appendItem(p, layerId, item));
     if (fx?.effect === 'raise' || fx?.effect === 'press') return; // they don't use the color
     palette.noteUsed(color);
     panelsColor();
@@ -2167,7 +2334,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     const room = stepper.hidden ? 0 : 36; // the frame stepper's row (fitView adds its own margin)
     const w = Math.max(100, r - l), h = Math.max(100, s.height - t - bottom - room);
     const v = fitView(p.width, p.height, w * dpr, h * dpr, 24 * dpr);
-    return { ...v, tx: v.tx + l * dpr, ty: v.ty + t * dpr };
+    return (lastFit = { ...v, tx: v.tx + l * dpr, ty: v.ty + t * dpr });
   }
 
   /** The frame stepper sits centered over the free canvas area, just above the frame strip. */
@@ -2213,13 +2380,16 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
   resize(); // fit now so input before the first observer callback already maps through a real view
   const ro = new ResizeObserver(resize);
   ro.observe(stage);
+  // More layers make the timeline taller: the panels, the frame stepper and an unmoved canvas make room.
+  const dockRo = new ResizeObserver(() => { if (closed) return; const still = view === lastFit, v = fit(); if (still) setView(v); else placeStepper(); });
+  dockRo.observe(timeline.root);
 
   const tick = (now: number) => {
     if (closed) return;
     raf = requestAnimationFrame(tick); // first, so a throw below can't stop the loop for good
     if (playing) {
       const v = playV0 + Math.floor(((now - playT0) * 24) / 1000);
-      const f = animFrameAt(v, animOf(full));
+      const f = playFrameAt(full, v);
       if (f !== cur) goFrame(f, true);
       else if (stickerKey(stickerClock()) !== lastStickerKey) pushGL(); // a sticker's own frame moved on
       else if (preparedFor !== cur && !glLost && !exporting && prepareMs < (animHold(animOf(full)) * 1000) / 24) {
@@ -2228,7 +2398,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
         preparedFor = cur;
         const t0 = performance.now();
         const a = animOf(full);
-        compositor.prepare(atFrame(full, animFrameAt((Math.floor(v / animHold(a)) + 1) * animHold(a), a)), deps.assets);
+        compositor.prepare(atFrame(full, playFrameAt(full, (Math.floor(v / animHold(a)) + 1) * animHold(a))), deps.assets);
         prepareMs = performance.now() - t0;
       }
     }
@@ -2247,6 +2417,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
   return {
     close() {
       if (closed) return;
+      dropFresh(fresh);
       endSelection(true); // a pending move/rotate is saved before teardown
       closed = true;
       cancelAnimationFrame(raf);
@@ -2259,6 +2430,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
       tracker.dispose();
       studio?.dispose();
       ro.disconnect();
+      dockRo.disconnect();
       stage.removeEventListener('wheel', onWheel);
       window.removeEventListener('keydown', onKey);
       popover.dispose();

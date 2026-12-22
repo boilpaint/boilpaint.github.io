@@ -190,7 +190,7 @@ export function setExposure(p: Project, ids: string[] | null, k: number): Projec
 /** The frames playback goes through (first and last, both included): all of them, or the part being looped. */
 export function playRange(p: Project): [number, number] {
   const last = frameCount(p) - 1, r = animOf(p).range;
-  if (!r) return [0, last];
+  if (!r || r[0] > last) return [0, last];
   const a = Math.max(0, Math.min(last, r[0]));
   return [a, Math.max(a, Math.min(last, r[1]))];
 }
@@ -206,10 +206,10 @@ export const playFrameAt = (p: Project, v: number): number => playRange(p)[0] + 
 
 /**
  * The drawings onion skin shows around frame f: their first frames, nearest first. Holds count once and blanks are
- * skipped. `fresh`: a new drawing is being started on held frame f, so the one held there is now behind it.
+ * skipped.
  */
-export function onionRuns(l: Animated, f: number, before: number, after: number, fresh = false): { before: number[]; after: number[] } {
+export function onionRuns(l: Animated, f: number, before: number, after: number): { before: number[]; after: number[] } {
   const runs = runsOf(l), at = runs.findIndex((r) => f >= r.start && f < r.end);
   const starts = (rs: Run[], n: number) => rs.filter((r) => !r.blank).slice(0, n).map((r) => r.start);
-  return { before: starts(runs.slice(0, fresh ? at + 1 : at).reverse(), before), after: starts(runs.slice(at + 1), after) };
+  return { before: starts(runs.slice(0, at).reverse(), before), after: starts(runs.slice(at + 1), after) };
 }
