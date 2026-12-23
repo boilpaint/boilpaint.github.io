@@ -1,4 +1,4 @@
-import { frameCount, isAnimated } from '../model/anim';
+import { frameCount, isAnimated, nextTagged } from '../model/anim';
 import { isHeld, moveEdge, runAt, runsOf, slideRun } from '../model/cels';
 import { peakBetween } from '../model/sound';
 import type { FrameTag, Item, Layer, Project } from '../model/types';
@@ -54,6 +54,8 @@ export function readHeight(raw: string | null): { h: number | null; locked: bool
 const padlock = (shackle: string) => `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="11" width="14" height="9" rx="2.5"/><path d="${shackle}"/></svg>`;
 const LOCK = padlock('M8 11V8a4 4 0 0 1 8 0v3'), UNLOCK = padlock('M8 11V7a4 4 0 0 1 7.6-1.7');
 
+const FLAG = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 21V4"/><path d="M6 4.5h12l-3.2 4L18 12.5H6z" fill="currentColor"/></svg>';
+
 const PICTURE_MIN_BLOCK = 20;
 const WAVE_PX = 4096;
 /** The layer names' column, and the room after the last frame where its edge can be dragged to add time. */
@@ -80,6 +82,8 @@ export interface TimelineHost {
   canPlay(): boolean;
   fps(): number;
   tag(f: number): FrameTag | null;
+  /** Marks the frame shown with a color, also while playing; the color it already has comes off. */
+  mark(t: FrameTag): void;
   /** The loudest points of the drawing's sound (see soundPeaks), once they are ready. */
   peaks(): Float32Array | null;
   /** The sound's menu, for frame f. */
@@ -157,6 +161,28 @@ export function buildTimeline(host: TimelineHost): Timeline {
   const leave = button('bp-fbtn bp-tl-leave', '▾', 'Small frame bar', () => host.leave());
   const btns = el('div', 'bp-tl-btns');
   btns.append(play, add, keyBtn, dup, more, ...ones, loop, leave);
+  // Marking frames: the colors take the buttons' place, so they can be tapped along while it plays.
+  const markPlay = button('bp-fbtn bp-play', '▶', 'Play', () => host.togglePlay());
+  const jump = (dir: 1 | -1) => { const f = nextTagged(host.project(), host.current(), dir); if (f === null) host.say('No other marked frame'); else host.go(f); };
+  const markPrev = button('bp-fbtn', '⇤', 'Marked frame before', () => jump(-1));
+  const markNext = button('bp-fbtn', '⇥', 'Next marked frame', () => jump(1));
+  const markDone = button('bp-fbtn', '✓', 'Done marking', () => setMarking(false));
+  const markDots = FRAME_TAGS.map((t) => {
+    const b = button('bp-fbtn bp-tl-dot', '', `Mark this frame ${t}`, () => { if (!host.busy()) host.mark(t); });
+    b.style.setProperty('--bp-tag', TAG_COLORS[t]);
+    return b;
+  });
+  const markBtns = el('div', 'bp-tl-btns');
+  markBtns.append(markPlay, ...markDots.slice(0, 3), markPrev, markDone, ...markDots.slice(3), markNext);
+  markBtns.hidden = true;
+  const flag = button('bp-fbtn bp-tl-lock', '', 'Mark frames with colors', () => setMarking(!!markBtns.hidden));
+  flag.innerHTML = FLAG;
+  function setMarking(on: boolean): void {
+    btns.hidden = on; markBtns.hidden = !on;
+    flag.classList.toggle('on', on);
+    flag.setAttribute('aria-pressed', String(on));
+    if (on) host.say('Tap a color to mark this frame, also while it plays');
+  }
   const zoomBox = el('label', 'bp-tl-zoom');
   const zoomIn = el('input', 'bp-range');
   zoomIn.type = 'range'; zoomIn.min = '0'; zoomIn.max = '1'; zoomIn.step = '0.01';
@@ -164,8 +190,8 @@ export function buildTimeline(host: TimelineHost): Timeline {
   zoomBox.append(el('span', 'bp-tl-zoom-ic', '−'), zoomIn, el('span', 'bp-tl-zoom-ic', '+'));
   const foot = el('div', 'bp-tl-foot');
   const lock = button('bp-fbtn bp-tl-lock', '', 'Lock the timeline height', () => setLocked(!tall.locked));
-  foot.append(zoomBox, lock);
-  side.append(btns, foot);
+  foot.append(zoomBox, flag, lock);
+  side.append(btns, markBtns, foot);
   const grip = el('div', 'bp-tl-grip'); // the top edge: drag it to make the timeline taller or shorter
   grip.setAttribute('role', 'separator');
   grip.setAttribute('aria-orientation', 'horizontal');
@@ -228,7 +254,22 @@ export function buildTimeline(host: TimelineHost): Timeline {
       wave.appendChild(cv);
     }
   }
-  inner.append(head, layerRows, soundRow, playhead);
+  const lines = el('div', 'bp-tl-lines'); // the marks, carried down over the layers to line keyframes up with
+  let linesKey: unknown[] = [];
+  function showLines(): void {
+    const n = count(), key = [n, cell, host.project().anim?.tags];
+    if (key.every((x, i) => x === linesKey[i])) return;
+    linesKey = key;
+    lines.replaceChildren();
+    for (let f = 0; f < n; f++) {
+      const t = host.tag(f);
+      if (!t) continue;
+      const m = el('div', 'bp-tl-line');
+      m.style.left = `${GUTTER + f * cell}px`; m.style.width = `${cell}px`; m.style.background = TAG_COLORS[t];
+      lines.appendChild(m);
+    }
+  }
+  inner.append(head, layerRows, soundRow, lines, playhead);
   scroller.appendChild(inner);
   root.append(anchor, grip, side, scroller);
 
@@ -348,6 +389,7 @@ export function buildTimeline(host: TimelineHost): Timeline {
     }
     placeMarks();
     showSound();
+    showLines();
     if (pics) drawThumbs();
   }
 
@@ -478,7 +520,12 @@ export function buildTimeline(host: TimelineHost): Timeline {
     if (key !== builtKey) { builtKey = key; tagged = false; build(); layout(); scrollTo(cur); }
     play.textContent = host.playing() ? '❚❚' : '▶';
     play.title = host.playing() ? 'Pause' : 'Play';
-    play.disabled = !host.canPlay();
+    play.disabled = markPlay.disabled = !host.canPlay();
+    markPlay.textContent = play.textContent; markPlay.title = play.title;
+    flag.disabled = n < 2;
+    if (n < 2 && !markBtns.hidden) setMarking(false);
+    const here = host.tag(cur);
+    markDots.forEach((b, i) => { const on = FRAME_TAGS[i] === here; b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); });
     loop.disabled = n < 2;
     const act = p.layers.find((l) => l.id === p.activeLayerId);
     keyBtn.disabled = n < 2 || act?.kind !== 'drawing' || (isAnimated(act) ? !isHeld(act, cur) : cur === 0);
@@ -497,6 +544,7 @@ export function buildTimeline(host: TimelineHost): Timeline {
     placeMarks();
     renderRows();
     showSound();
+    showLines();
     if (p.activeLayerId !== seenActive) { seenActive = p.activeLayerId; showRow(seenActive); }
   }
   /** Scrolls a layer's row into view, clear of the frames that stay on top. */

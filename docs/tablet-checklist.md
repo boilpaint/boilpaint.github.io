@@ -77,6 +77,7 @@ The app lives at https://johnnyhjhj.github.io/boilpaint/
 - [ ] **Trim and frame rate:** move Start and End, and tap different frame rates. The frame count and size update. At 24 fps on a long clip it says "Up to 240 frames at this frame rate".
 - [ ] **Import:** the progress bar fills, then the frames show under a drawing layer. Flip through frames and press play: the footage changes with each frame, without stutters.
 - [ ] **Sound:** import a video with **The video's own** sound, then another with **From another video or audio file…**. Play: the sound starts with the pictures, loops with them and stops when you stop or leave the app. The sound row shows its waveform and your frame colors; tap it twice for volume, moving it and colors. Export the MP4: it has the sound, also after sending it to Instagram.
+- [ ] **Frame markers:** in the timeline tap the flag. Play, and tap colors to the beat: each tap marks the frame showing and the sound plays on. Tap a color again to take it off. ⇤ and ⇥ jump between marked frames; ✓ brings the buttons back.
 - [ ] **Cancel** during an import adds nothing. **Undo** right after an import removes the video.
 - [ ] **Into an existing animation:** use the picture button in the top bar to import a clip at a different frame rate. The window warns that the timing will change.
 - [ ] **Print & scan:** in the Paper menu, turn **Print & scan** on. While drawing, lines land exactly under the pen. Press play: each frame shifts and tilts a little, footage and lines together. Try Strength and Sheet edge.

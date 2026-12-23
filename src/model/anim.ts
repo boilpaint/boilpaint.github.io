@@ -195,6 +195,13 @@ const spliced = <T>(xs: T[], at: number, v: T): T[] => { const c = xs.slice(); c
 /** The color tag on frame f, or null. */
 export const frameTag = (p: Project, f: number): FrameTag | null => animOf(p).tags?.[f] ?? null;
 
+/** The nearest marked frame after f (`dir` 1) or before it (-1), going round the ends; null when no other frame is marked. */
+export function nextTagged(p: Project, f: number, dir: 1 | -1): number | null {
+  const n = frameCount(p);
+  for (let k = 1; k < n; k++) { const i = (((f + dir * k) % n) + n) % n; if (frameTag(p, i)) return i; }
+  return null;
+}
+
 /** Tags (or untags, with null) frame f. */
 export function setFrameTag(p: Project, f: number, tag: FrameTag | null): Project {
   const n = frameCount(p);

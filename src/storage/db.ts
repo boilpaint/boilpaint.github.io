@@ -184,6 +184,21 @@ export async function requestPersistence(): Promise<boolean> {
 
 const RETRY_MS = 5000;
 
+/** The pen: is it (or a finger) down, and how long since it last did anything. */
+export interface PenState { down: boolean; idleMs: number }
+/** Unsaved work never waits longer than this for a pause, except for the end of the stroke being drawn. */
+export const MAX_UNSAVED_MS = 15_000;
+/**
+ * How much longer a save should wait (ms, 0 = save now): never during a stroke, and for a pause that is longer the
+ * longer saving takes (`cost` ms last time), so the next stroke doesn't run into it. Pure.
+ */
+export function pauseWait(pen: PenState, cost: number, unsavedMs: number, delayMs: number): number {
+  if (pen.down) return 200;
+  if (unsavedMs >= MAX_UNSAVED_MS) return 0;
+  const pause = cost < 30 ? 0 : Math.min(3000, Math.max(delayMs, cost * 8));
+  return Math.max(0, Math.ceil(pause - pen.idleMs));
+}
+
 /** Debounced saver. flush() starts the pending write synchronously (no await first). A failed write keeps the project and retries. */
 export class Autosaver {
   private pending: Project | null = null;
@@ -196,7 +211,11 @@ export class Autosaver {
     private delayMs = 800,
     private onError?: (e: unknown) => void,
     private onOk?: () => void,
+    /** Copying a long animation for storage holds the app up, so a save waits for a pause: see `pauseWait`. */
+    private pen?: () => PenState,
   ) {}
+  private since = 0; // when the oldest unsaved change was made
+  private cost = 0; // how long the last save held the app up, ms
 
   /** Stops for good: clears the timer, drops the pending project, and makes schedule/flush no-ops. */
   dispose(): void {
@@ -207,13 +226,17 @@ export class Autosaver {
 
   schedule(p: Project): void {
     if (this.disposed) return;
+    if (!this.pending) this.since = Date.now();
     this.pending = p;
     this.arm(this.delayMs);
   }
 
   private arm(ms: number): void {
     if (this.timer) clearTimeout(this.timer);
-    this.timer = setTimeout(() => { void this.flush(); }, ms);
+    this.timer = setTimeout(() => {
+      const wait = this.pen ? pauseWait(this.pen(), this.cost, Date.now() - this.since, this.delayMs) : 0;
+      if (wait > 0) this.arm(wait); else void this.flush();
+    }, ms);
   }
 
   flush(): Promise<void> {
@@ -221,7 +244,10 @@ export class Autosaver {
     const p = this.disposed ? null : this.pending;
     if (p) {
       this.pending = null;
-      const run = this.save(p).then(() => this.onOk?.(), (e) => {
+      const t0 = performance.now();
+      const saving = this.save(p);
+      this.cost = performance.now() - t0;
+      const run = saving.then(() => this.onOk?.(), (e) => {
         console.error('autosave failed', e);
         if (this.disposed) return;
         this.pending ??= p; // keep the newest project for the retry
