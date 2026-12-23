@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { cutStroke, traceStroke } from '../../src/model/trace';
+import { cutStroke, TRACE_MOTIONS, traceStroke, type TraceMotion } from '../../src/model/trace';
 import { frameCount, insertHold } from '../../src/model/anim';
 import { beginDrawing } from '../../src/model/cels';
 import { appendItem, createProject } from '../../src/model/project';
@@ -75,6 +75,27 @@ describe('lines that animate along the stroke', () => {
     expect(l.frames.map((f) => f.length)).toEqual([2, 2, 2, 2, 2, 2, 2, 2, 0, 0, 0, 0]);
     expect(l.frames[7]).toBe(l.frames[3]);
     expect(l.held).toEqual([false, false, false, false, true, true, true, true, false, true, true, true]);
+  });
+  test('motions: even ignores how the pen moved, easing starts or ends slowly', () => {
+    const p = blank(), t = even(500).map((_, i) => (i <= 5 ? i * 75 : 375 + (i - 5) * 25));
+    const at = (m: TraceMotion) => spans(traceStroke(p, id(p), line(), t, 0, 'draw', 'mine', m)!.project);
+    expect(at('even')).toEqual(['0-25', '0-50', '0-75', '0-100']);
+    expect(at('in')).toEqual(['0-6', '0-25', '0-56', '0-100']);
+    expect(at('out')).toEqual(['0-44', '0-75', '0-94', '0-100']);
+    expect(at('inout')).toEqual(['0-13', '0-50', '0-88', '0-100']);
+  });
+  test('even goes by distance, not by how many points the pen left', () => {
+    const p = blank(), it = { ...line(), w: undefined, points: [0, 0, 1, 0, 2, 0, 3, 0, 4, 0, 100, 0] };
+    expect(spans(traceStroke(p, id(p), it, even(500, 6), 0, 'draw', 'mine', 'even')!.project)).toEqual(['0-25', '0-50', '0-75', '0-100']);
+  });
+  test('every motion travels forward, always showing some line, and leaves', () => {
+    for (const m of TRACE_MOTIONS) {
+      const p = blank(), s = spans(traceStroke(p, id(p), line(), even(1000), 0, 'travel', 'mine', m)!.project);
+      const ends = s.slice(0, -1).map((x) => +x.split('-')[1]);
+      expect(ends).toEqual([...ends].sort((a, b) => a - b));
+      expect(s.slice(0, -1)).not.toContain('.');
+      expect(s.at(-1)).toBe('.');
+    }
   });
   test('a dot appears at once, and nothing runs past the frame limit', () => {
     const p = blank(), dot = { ...line(1), w: undefined };

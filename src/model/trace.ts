@@ -11,6 +11,17 @@ export type TraceMode = 'draw' | 'travel';
 /** 'mine': as fast as the pen moved; 'slow' / 'fast': half and twice that; 'whole': over the whole animation. */
 export type TraceSpeed = 'mine' | 'slow' | 'fast' | 'whole';
 
+/** How the line moves on its way: at the pen's own changing speed, evenly, or easing at the start, the end or both. */
+export type TraceMotion = 'hand' | 'even' | 'in' | 'out' | 'inout';
+export const TRACE_MOTIONS: TraceMotion[] = ['hand', 'even', 'in', 'out', 'inout'];
+/** How far along (0..1) an eased line is after `u` (0..1) of its time. Pure. */
+export function ease(m: Exclude<TraceMotion, 'hand'>, u: number): number {
+  if (m === 'in') return u * u;
+  if (m === 'out') return 1 - (1 - u) * (1 - u);
+  if (m === 'inout') return u < 0.5 ? 2 * u * u : 1 - 2 * (1 - u) * (1 - u);
+  return u;
+}
+
 /** How much of the stroke's length the travelling piece covers. */
 const PIECE = 0.3;
 /** A quick flick still takes this many frames, or it would just appear. */
@@ -51,16 +62,19 @@ export function cutStroke(it: StrokeItem, from: number, to: number): StrokeItem 
 }
 
 /** What shows on each of `n` frames. `times`: when each point was drawn (ms, rising). */
-function pieces(it: StrokeItem, times: number[], n: number, mode: TraceMode): StrokeItem[] {
+function pieces(it: StrokeItem, times: number[], n: number, mode: TraceMode, motion: TraceMotion): StrokeItem[] {
   const count = it.points.length / 2, t0 = times[0], T = times[count - 1] - t0;
   const byTime = (u: number) => (T > 0 ? indexAt(times, t0 + u * T) : u * (count - 1));
-  if (mode === 'draw') return Array.from({ length: n }, (_, i) => (i === n - 1 ? it : cutStroke(it, 0, byTime((i + 1) / n))));
   const len = [0];
   for (let i = 1; i < count; i++) len.push(len[i - 1] + Math.hypot(it.points[i * 2] - it.points[i * 2 - 2], it.points[i * 2 + 1] - it.points[i * 2 - 1]));
   const L = len[count - 1], piece = PIECE * L;
+  if (mode === 'draw') return Array.from({ length: n }, (_, i) => {
+    const u = (i + 1) / n;
+    return i === n - 1 ? it : cutStroke(it, 0, motion === 'hand' ? byTime(u) : indexAt(len, ease(motion, u) * L));
+  });
   return Array.from({ length: n }, (_, i) => {
-    const u = ((i + 0.5) / n) * (1 + PIECE); // past 1 the front has arrived and the back catches up
-    const head = u <= 1 ? valueAt(len, byTime(u)) : L + ((u - 1) / PIECE) * piece;
+    const v = (i + 0.5) / n, u = v * (1 + PIECE); // past 1 the front has arrived and the back catches up
+    const head = motion !== 'hand' ? ease(motion, v) * (L + piece) : u <= 1 ? valueAt(len, byTime(u)) : L + ((u - 1) / PIECE) * piece;
     return cutStroke(it, indexAt(len, Math.max(0, head - piece)), indexAt(len, Math.min(L, head)));
   });
 }
@@ -70,7 +84,7 @@ function pieces(it: StrokeItem, times: number[], n: number, mode: TraceMode): St
  * longer when it needs to. `end` is the frame the line is finished on, so the next stroke can go on from there. A drawn
  * line stays on until the layer's next empty keyframe. Null when there is no such drawing layer. Pure.
  */
-export function traceStroke(p: Project, id: string, it: StrokeItem, times: number[], at: number, mode: TraceMode, speed: TraceSpeed): { project: Project; end: number; cut: boolean } | null {
+export function traceStroke(p: Project, id: string, it: StrokeItem, times: number[], at: number, mode: TraceMode, speed: TraceSpeed, motion: TraceMotion = 'hand'): { project: Project; end: number; cut: boolean } | null {
   const l0 = p.layers.find((l) => l.id === id);
   if (!l0 || l0.kind !== 'drawing' || !it.points.length) return null;
   const dot = !it.points.some((v, i) => i > 1 && Math.abs(v - it.points[i % 2]) > 1);
@@ -88,7 +102,7 @@ export function traceStroke(p: Project, id: string, it: StrokeItem, times: numbe
   if (!isAnimated(l)) return null;
   const old = l.frames, frames: Item[][] = old.slice();
   const held = old.map((_, f) => l.held?.[f] === true);
-  pieces(it, times, n, mode).forEach((piece, i) => { frames[start + i] = [...old[start + i], piece]; held[start + i] = false; });
+  pieces(it, times, n, mode, motion).forEach((piece, i) => { frames[start + i] = [...old[start + i], piece]; held[start + i] = false; });
   if (mode === 'travel') { if (end + 1 < held.length) held[end + 1] = false; }
   else for (let f = end + 1; f < old.length; f++) {
     if (held[f]) { frames[f] = frames[f - 1]; continue; }

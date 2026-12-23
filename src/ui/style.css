@@ -50,12 +50,12 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bp-bg)
 /* ---- top bar ---- */
 .bp-topbar {
   position: absolute; left: 0; right: 0; top: 0; height: 58px; padding: 9px 16px; box-sizing: border-box;
-  display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); gap: 8px; align-items: center; pointer-events: none;
+  display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 3fr) minmax(0, 5fr); gap: 8px; align-items: center; pointer-events: none;
 }
 .bp-group { display: flex; gap: 8px; pointer-events: auto; }
 /* the top bar's buttons are smaller than the tools': they're used less */
 .bp-topbar .bp-btn { width: 40px; height: 40px; border-radius: 11px; }
-.bp-topbar .bp-btn svg { width: 24px; height: 24px; }
+.bp-topbar .bp-btn svg { width: 24px; height: 24px; max-width: calc(100% - 6px); }
 .bp-group:last-child { justify-content: flex-end; }
 .bp-center { justify-content: center; }
 
