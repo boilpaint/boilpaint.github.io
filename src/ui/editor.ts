@@ -46,13 +46,14 @@ import { colorWheel } from './color-wheel';
 import { curveEditor } from './pressure-ui';
 import { buildPalette, rgbToHex } from './palette-panel';
 import { LiveStroke } from './live-stroke';
+import { ease, TRACE_MOTIONS, traceStroke, type TraceMode, type TraceMotion, type TraceSpeed } from '../model/trace';
 import { openExportDialog } from './export-dialog';
 import { Popover } from './popover';
 import { SelectionOverlay } from './selection';
 import { FRAME_TAGS, TAG_COLORS, buildTimeline } from './timeline';
 import { celThumb, frameThumb, paintLayers } from '../storage/thumb';
 import { imageEraseMatrix } from '../model/image-erase';
-import { SCHEMES, SCHEME_IDS, SCHEME_LABELS, applyScheme, loadScheme, saveScheme, type SchemeId } from './theme';
+import { cssVar, SCHEMES, SCHEME_IDS, SCHEME_LABELS, applyScheme, loadScheme, saveScheme, type SchemeId } from './theme';
 import { alphaFactor, loadCurve, saveCurve, sizeFactor, type PressureCurve } from '../model/pressure';
 import { PAPER_LABELS, PAPER_TYPES, paperTile } from '../render/paper';
 import {
@@ -101,7 +102,7 @@ const SIZE_SLIDE_PX = 400; // CSS px of three-finger slide that covers the whole
 const SLIDER_STEPS = 1000; // matches tools.ts sliderToSize
 
 type Live =
-  | { kind: 'stroke'; item: StrokeItem; predicted: number[]; preview: LiveStroke }
+  | { kind: 'stroke'; item: StrokeItem; predicted: number[]; preview: LiveStroke; times: number[] /* when each point came, ms */ }
   | { kind: 'erase'; item: EraseItem; predicted: number[]; preview: LiveStroke }
   | { kind: 'shape'; item: ShapeItem }
   | { kind: 'pick' }
@@ -148,6 +149,12 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
   /** A new drawing being started on a held frame: how things were, and how they are while the pen is down (not an undo step yet). */
   let fresh: { before: Project; now: Project } | null = null;
   let pathFor: string | null = null; // a sticker waiting for its path: the next line drawn is the path
+  /** Brush strokes become animations along themselves (see model/trace.ts). Off each time a drawing opens. */
+  let trace: TraceMode | null = null, traceSpeed: TraceSpeed = 'mine';
+  const MOTION_KEY = 'boilpaint.linemotion.v1';
+  let traceMotion: TraceMotion = TRACE_MOTIONS.find((m) => m === safeStorage()?.getItem(MOTION_KEY)) ?? 'hand';
+  /** The last moving line, while nothing else has changed since: new settings remake it. */
+  let traced: { before: Project; after: Project; layerId: string; item: StrokeItem; times: number[]; at: number } | null = null;
   let peelBtn: HTMLButtonElement | null = null; // shows while the layer you're on has masking tape on this frame
   /** Shows "Peel tape" when there is masking tape on the layer and frame you're on (not while playing). */
   function syncPeel(): void {
@@ -196,9 +203,10 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
   const stickerBtn = iconButton('sticker', 'Stickers');
   const exportBtn = iconButton('export', 'Export');
   const paperBtn = iconButton('paper', 'Paper');
+  const traceBtn = iconButton('trace', 'Moving lines');
   const focusBtn = iconButton('focus', 'Hide everything but the canvas');
   const layoutBtn = iconButton('studio', 'Layout, size of buttons, top bar');
-  left.append(backBtn, timingBtn, paperBtn, layoutBtn);
+  left.append(backBtn, timingBtn, paperBtn, traceBtn, layoutBtn);
   center.append(selectBtn, undoBtn, redoBtn);
   right.append(focusBtn, layersBtn, imageBtn, stickerBtn, exportBtn);
   top.append(left, center, right);
@@ -365,7 +373,13 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     say('Tape peeled');
   });
   syncPeel();
-  shell.append(stage, stepper, peelBtn, top, rail.root, palette.root, frameBar, timeline.root, bar, toast, unfocusBtn, showTopBtn);
+  // While lines move, a pill over the canvas says so and turns it off.
+  const tracePill = el('button', 'bp-peel bp-tracepill');
+  tracePill.type = 'button';
+  tracePill.title = 'Back to normal lines';
+  tracePill.hidden = true;
+  tracePill.addEventListener('click', () => { popover.close(); setTrace(null); });
+  shell.append(stage, stepper, peelBtn, tracePill, top, rail.root, palette.root, frameBar, timeline.root, bar, toast, unfocusBtn, showTopBtn);
   shell.classList.toggle('bp-animview', animView);
   shell.style.setProperty('--bp-ui', String(uiScale / 100));
   shell.classList.toggle('bp-notop', topHidden);
@@ -1150,6 +1164,98 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     else popover.open(paperBtn, paperPanel(), 'below');
   });
 
+  // ---------- moving lines ----------
+  function setTrace(m: TraceMode | null): void {
+    trace = m;
+    traceBtn.classList.toggle('active', !!m);
+    tracePill.hidden = !m;
+    tracePill.textContent = `${m === 'travel' ? 'Lines travel' : 'Lines draw themselves'}  ✕`;
+    if (m && !isBrush(tool)) setTool(lastBrush);
+  }
+  function tracePanel(): HTMLElement {
+    const box = el('div', 'bp-panel');
+    box.appendChild(el('div', 'bp-panel-title', 'Moving lines'));
+    box.appendChild(chips(['off', 'draw', 'travel'], { off: 'Off', draw: 'Draws itself', travel: 'Travels' }, trace ?? 'off', (v) => {
+      setTrace(v === 'off' ? null : v as TraceMode);
+      note();
+      retrace();
+    }));
+    const text = el('p', 'bp-note');
+    const note = () => {
+      text.textContent = trace === 'draw' ? 'Draw a line, then press play: it draws itself along your stroke. Your next line starts where this one ends.'
+        : trace === 'travel' ? 'Draw a line, then press play: a piece of it runs along your stroke and leaves.'
+          : 'Draw a line and it becomes an animation that follows your stroke.';
+    };
+    note();
+    box.append(text, el('div', 'bp-row-label bp-sub', 'Motion'), motionPreview());
+    box.appendChild(chips<TraceMotion>(TRACE_MOTIONS, { hand: 'My hand', even: 'Constant', in: 'Ease in', out: 'Ease out', inout: 'Ease in and out' }, traceMotion, (v) => {
+      traceMotion = v;
+      try { safeStorage()?.setItem(MOTION_KEY, v); } catch { /* not remembered */ }
+      retrace();
+    }));
+    box.appendChild(el('div', 'bp-row-label bp-sub', 'Speed'));
+    box.appendChild(chips<TraceSpeed>(['mine', 'slow', 'fast', 'whole'], { mine: 'As I drew it', slow: 'Half', fast: 'Double', whole: 'Whole animation' }, traceSpeed, (v) => { traceSpeed = v; retrace(); }));
+    return box;
+  }
+  /** A line drawing itself (or travelling) over and over with the motion picked; 'My hand' moves like the last line drawn. */
+  function motionPreview(): HTMLCanvasElement {
+    const W = 232, H = 44, k = window.devicePixelRatio || 1, c = el('canvas', 'bp-preview');
+    c.width = W * k; c.height = H * k;
+    const g = c.getContext('2d')!, ink = cssVar('--bp-accent', '#8266b8');
+    const hand = (u: number) => { // without a line to go by: quick, slow round the bend, quick
+      const t = traced?.times, T = t ? t[t.length - 1] - t[0] : 0;
+      if (!t || T <= 0) return u + Math.sin(u * Math.PI * 4) * 0.07;
+      const i = t.findIndex((x) => x - t[0] >= u * T);
+      return (i < 0 ? t.length - 1 : i) / (t.length - 1);
+    };
+    const y = (x: number) => H / 2 + Math.sin(x * Math.PI * 3) * 13;
+    const tick = (now: number) => {
+      if (!c.isConnected) return;
+      const u = Math.min(1, (now % 2000) / 1500), travel = trace === 'travel';
+      const e = traceMotion === 'hand' ? hand(u) : ease(traceMotion, u);
+      const to = travel ? e * 1.3 : e, from = travel ? Math.max(0, to - 0.3) : 0;
+      g.setTransform(k, 0, 0, k, 0, 0);
+      g.clearRect(0, 0, W, H);
+      g.lineCap = g.lineJoin = 'round'; g.lineWidth = 5; g.strokeStyle = ink;
+      const path = (a: number, b: number) => {
+        g.beginPath();
+        for (let i = 0; i <= 60; i++) { const x = a + ((b - a) * i) / 60; g.lineTo(12 + x * (W - 24), y(x)); }
+        g.stroke();
+      };
+      g.globalAlpha = 0.15; path(0, 1);
+      g.globalAlpha = 1; if (from < 1) path(from, Math.min(1, to));
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame((t) => { tick(t); });
+    return c;
+  }
+  /** Remakes the line just drawn with the settings as they are now; still one undo step. */
+  function retrace(): void {
+    const t = traced;
+    if (!trace || !t || full !== t.after || exporting) return;
+    const r = traceStroke(t.before, t.layerId, t.item, t.times, t.at, trace, traceSpeed, traceMotion);
+    if (!r) return;
+    history.undo();
+    commitFull(r.project);
+    traced = { ...t, after: full };
+    goFrame(r.end);
+  }
+  traceBtn.addEventListener('click', () => {
+    if (popover.isFor(traceBtn)) popover.close();
+    else popover.open(traceBtn, tracePanel(), 'below');
+  });
+  /** A finished stroke becomes its animation, from this frame on; you end up on the frame where it is complete. */
+  function addTrace(layerId: string, item: StrokeItem, times: number[], mode: TraceMode): void {
+    endSelection(true);
+    const before = full, at = cur;
+    const r = traceStroke(before, layerId, item, times, at, mode, traceSpeed, traceMotion);
+    if (!r) return;
+    commitFull(r.project);
+    traced = { before, after: full, layerId, item, times, at };
+    goFrame(r.end);
+    if (r.cut) say(`Sped up to fit: an animation has up to ${MAX_ANIM_FRAMES} frames`);
+  }
+
   function setTiming(t: Timing): void {
     full = { ...full, timing: t, updatedAt: Date.now() };
     p = atFrame(full, cur);
@@ -1929,7 +2035,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
       if (pr.a) item.a = pr.a;
       if (s.merge) item.merge = true;
       if (tool === 'torn2') { item.color2 = palette.color2(); item.inside = { ...(s.inside ?? DEFAULT_INSIDE) }; }
-      live = { kind: 'stroke', predicted: [], item, preview: new LiveStroke(item, deps.assets) };
+      live = { kind: 'stroke', predicted: [], item, preview: new LiveStroke(item, deps.assets), times: [performance.now()] };
     } else if (tool === 'shape') {
       const s = settings[lastBrush];
       live = {
@@ -1948,7 +2054,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
       live = { kind: 'pick' };
       pickAt(x, y);
     }
-    if (live?.kind === 'stroke' || live?.kind === 'shape' || live?.kind === 'lassofill') startFresh();
+    if ((live?.kind === 'stroke' && !trace) || live?.kind === 'shape' || live?.kind === 'lassofill') startFresh(); // a moving line is added to what is held
     if (route === 'draw' && live && live.kind !== 'pick') armHold(x, y);
     overlayDirty = true;
   }
@@ -2003,6 +2109,10 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     if (live.kind === 'stroke' || live.kind === 'erase') {
       for (let i = 0; i < n; i++) live.item.points.push(r2(points[i]));
       live.predicted = predicted;
+      if (live.kind === 'stroke') { // points that came together are spread over the time since the last ones
+        const t0 = live.times[live.times.length - 1], t1 = performance.now();
+        for (let i = 1; i <= n / 2; i++) live.times.push(t0 + ((t1 - t0) * i) / (n / 2));
+      }
       if (live.kind === 'stroke' && (live.item.w || live.item.a)) {
         const s = settings[live.item.brush];
         for (let i = 0; i < n / 2; i++) {
@@ -2076,6 +2186,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     }
     if (!item || (dismissPress && isTap(item))) return;
     if (item.kind === 'erase') commitProject(appendItem(p, layer.id, item));
+    else if (trace && l.kind === 'stroke') addTrace(layer.id, l.item, l.times, trace);
     else addInk(layer.id, item);
     if (item.kind !== 'erase') {
       if ((item.kind === 'stroke' || item.kind === 'shape') && item.brush === 'torn2' && item.color2) palette.noteUsed(item.color2);

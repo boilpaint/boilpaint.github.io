@@ -58,7 +58,7 @@ export function fitFrames(l: Animated, n: number): Animated {
 }
 
 /** The whole project with n frames: every layer's last drawing (and any footage's last picture) holds on. */
-function withCount(p: Project, n: number): Project {
+export function withCount(p: Project, n: number): Project {
   const a = animOf(p);
   return {
     ...p,
