@@ -151,6 +151,7 @@ async function startEditor(initial: Project, blobs: Map<string, Blob>, bitmaps: 
 
   let latest = initial;
   let thumbAt = 0, thumbDirty = true, thumbBusy = false, changes = 0, lastActivity = 0, ending = false;
+  const pressed = new Set<number>(); // pens and fingers down
   rescue = { project: () => latest, blobs };
   if (!storageOk) saveFailed();
   // Enough for the frame shown, one behind and playback's read-ahead.
@@ -174,6 +175,8 @@ async function startEditor(initial: Project, blobs: Map<string, Blob>, bitmaps: 
     800,
     saveFailed,
     saveWorked,
+    // (a press that has not moved for 5 s may be a lift that never arrived: it doesn't hold saving up)
+    () => { const idleMs = Date.now() - lastActivity; return { down: pressed.size > 0 && idleMs < 5000, idleMs }; },
   );
   const flush = () => { void saver.flush(); };
 
@@ -198,8 +201,12 @@ async function startEditor(initial: Project, blobs: Map<string, Blob>, bitmaps: 
   document.addEventListener('visibilitychange', onVis);
   window.addEventListener('pagehide', flush);
   // Thumbnails wait for a pause in drawing (never mid-stroke): no pen or touch for THUMB_IDLE_MS, at most every THUMB_MIN_GAP_MS.
-  const noteActivity = () => { lastActivity = Date.now(); };
-  const activityEvents = ['pointerdown', 'pointermove', 'pointerup'] as const;
+  const noteActivity = (e: PointerEvent) => {
+    lastActivity = Date.now();
+    if (e.type === 'pointerdown') pressed.add(e.pointerId);
+    else if (e.type !== 'pointermove' || e.buttons === 0) pressed.delete(e.pointerId); // a hover: any lost lift is caught up
+  };
+  const activityEvents = ['pointerdown', 'pointermove', 'pointerup', 'pointercancel'] as const;
   for (const t of activityEvents) document.addEventListener(t, noteActivity, { capture: true, passive: true });
   const thumbTimer = window.setInterval(() => {
     if (!ending && idleThumbDue({ dirty: thumbDirty, now: Date.now(), lastActivity, thumbAt })) thumbNow();

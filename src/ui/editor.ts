@@ -128,7 +128,9 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
   let preparedFor = -1, prepareMs = 0; // the frame whose next one was built ahead during playback; how long that took
   let playU = 0, shownVideo = ''; // how far through the frame shown a full-speed video is, and its picture on screen
   let playing = false, playT0 = 0, playV0 = 0; // playback clock: started at playT0 from video frame playV0
-  let onion: { key: string; canvas: OffscreenCanvas | null } | null = null; // cached onion-skin image
+  let onions: { key: string; canvas: OffscreenCanvas | null }[] = []; // onion-skin images, newest first (see onionImage)
+  let onionTimer = 0;
+  let onionPlan: { of: Project; cur: number; key: string; steps: { items: Item[]; color: string; alpha: number }[] } | null = null; // (asked for on every pen move)
   const settings = loadSettings();
   let curve: PressureCurve = loadCurve(safeStorage()); // pen pressure curve, shared by all brushes
   const savedTool = loadToolState();
@@ -462,7 +464,6 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     syncPeel();
     preparedFor = -1; // an edit while playing: build the next drawing again
     deps.onChange(full);
-    onion = null;
     refreshFrames();
     if (sel.isImage && !sel.dragging) sel.clear(); // the layer or its transform may have changed
     pushGL();
@@ -514,7 +515,6 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     if (!fromPlayback) endSelection(true);
     cur = next;
     p = atFrame(full, cur);
-    onion = null;
     overlayDirty = true;
     pushGL();
     refreshFrames();
@@ -609,6 +609,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     timeline.refresh();
     if (animView && !playing) remapThumbs();
     scheduleThumbs();
+    scheduleOnion();
     if (!animView) (frameList.children[cur] as HTMLElement | undefined)?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
   }
   playBtn.addEventListener('click', () => (playing ? stopPlay() : startPlay()));
@@ -880,28 +881,46 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     full = setAnim(full, patch);
     p = atFrame(full, cur);
     deps.onChange(full);
-    onion = null;
     overlayDirty = true;
   }
 
   /** Faint copies of the drawings before (red) and after (blue), fainter further away, drawn over the canvas while not playing. */
-  function onionImage(): OffscreenCanvas | null {
-    const n = frameCount(full);
-    if (n < 2 || !animOf(full).onion || playing) return null;
-    const key = `${cur}`;
+  function onionImage(full_: Project = full): OffscreenCanvas | null {
+    if (frameCount(full_) < 2 || !animOf(full_).onion || playing) return null;
+    if (onionPlan?.of !== full_ || onionPlan.cur !== cur || onionPlan.key.includes('loading')) onionPlan = { of: full_, cur, ...onionSteps(full_) };
+    const { key, steps } = onionPlan;
+    const i = onions.findIndex((o) => o.key === key);
+    if (i >= 0) { if (i) onions.unshift(...onions.splice(i, 1)); return onions[0].canvas; }
+    const canvas = drawOnion(steps);
+    onions = [{ key, canvas }, ...onions].slice(0, 2);
+    return canvas;
+  }
+  /** The drawings to show and how, and a key for them: drawing on this frame changes neither, so the image is kept. */
+  function onionSteps(full: Project): { key: string; steps: { items: Item[]; color: string; alpha: number }[] } {
     const skin = skinOf(full);
-    if (onion && onion.key === key) return onion.canvas;
     const animated = full.layers.filter((l) => l.visible && isAnimated(l));
-    let canvas: OffscreenCanvas | null = null;
-    const tmp = new OffscreenCanvas(full.width, full.height);
-    const tg = tmp.getContext('2d')!;
     // Each layer counts its own drawings, so a held one is one step however long it lasts.
     const around = animated.map((l) => (isAnimated(l) ? { l, ...onionRuns(l, cur, skin.before, skin.after) } : null));
     const steps = [3, 2, 1].flatMap((d) => [['before', d, '#ff3d6e', 0.32], ['after', d, '#2f7bff', 0.22]] as const); // the nearest on top
-    for (const [when, d, color, full_] of steps) {
-      const items = around.flatMap((x) => (x && x[when][d - 1] !== undefined ? x.l.frames[x[when][d - 1]] : []));
+    const out: { items: Item[]; color: string; alpha: number }[] = [];
+    let key = '';
+    for (const [when, d, color, most] of steps) {
+      const lists = around.flatMap((x) => (x && x[when][d - 1] !== undefined ? [x.l.frames[x[when][d - 1]]] : []));
+      const items = lists.flat();
       if (!items.length) continue;
-      const alpha = Math.min(1, ((full_ * skin.strength) / 60) * [1, 0.6, 0.38][d - 1]);
+      const alpha = Math.min(1, ((most * skin.strength) / 60) * [1, 0.6, 0.38][d - 1]);
+      out.push({ items, color, alpha });
+      const loading = items.some((it) => it.kind === 'fill' && !deps.assets.get(it.mask)); // drawn again once it is here
+      key += `${color},${alpha}${loading ? ',loading' : ''}:${sigKey(lists)};`;
+    }
+    return { key, steps: out };
+  }
+  function drawOnion(steps: { items: Item[]; color: string; alpha: number }[]): OffscreenCanvas | null {
+    if (!steps.length) return null;
+    let canvas: OffscreenCanvas | null = null;
+    const tmp = new OffscreenCanvas(full.width, full.height);
+    const tg = tmp.getContext('2d')!;
+    for (const { items, color, alpha } of steps) {
       tg.globalCompositeOperation = 'source-over';
       tg.clearRect(0, 0, tmp.width, tmp.height);
       for (const op of mergeLayout(items)) drawOp(tg, op, deps.assets);
@@ -913,8 +932,22 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
       cg.globalAlpha = alpha;
       cg.drawImage(tmp, 0, 0);
     }
-    onion = { key, canvas };
     return canvas;
+  }
+  /**
+   * On a held frame the first stroke starts a new drawing, and the held one turns into onion skin: its image is made
+   * while you pause there, so that the stroke doesn't wait for it.
+   */
+  function scheduleOnion(): void {
+    clearTimeout(onionTimer);
+    if (!newOnHeld || playing || closed) return;
+    onionTimer = window.setTimeout(() => {
+      const l = getLayer(full, full.activeLayerId);
+      if (closed || live || playing || exporting || !l || !isAnimated(l) || !isHeld(l, cur)) return;
+      const shown = onionImage();
+      onionImage(beginDrawing(full, l.id, cur));
+      if (shown) onionImage(); // the one on show stays the newest
+    }, 200);
   }
   const undo = () => {
     if (exporting) return;
@@ -1833,7 +1866,6 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
   function showFresh(q: Project): void {
     full = q;
     p = atFrame(full, cur);
-    onion = null;
     overlayDirty = true;
     pushGL();
   }
@@ -2558,7 +2590,9 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
         prepareMs = performance.now() - t0;
       }
     }
-    const bf = boilFrameAt(Math.floor((now * 24) / 1000), p.timing, slowestBoil(p.layers));
+    // On a drawing too large to keep every boil step ready, the boil rests while the pen is down, so the stroke keeps up.
+    const inking = live?.kind === 'stroke' || live?.kind === 'erase' || live?.kind === 'shape' || live?.kind === 'lassofill';
+    const bf = inking && lastBf >= 0 && !glLost && compositor.heavy ? lastBf : boilFrameAt(Math.floor((now * 24) / 1000), p.timing, slowestBoil(p.layers));
     if (glLost || exporting) {
       // nothing to draw with (lost), or nothing to draw (suspended for the export): the canvas keeps its last frame
     } else if (dirty || bf !== lastBf) {
@@ -2580,6 +2614,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
       clearTimeout(toastTimer);
       cancelHold();
       clearTimeout(thumbTimer);
+      clearTimeout(onionTimer);
       timeline.dispose();
       player.dispose();
       document.removeEventListener('visibilitychange', onHidden);
