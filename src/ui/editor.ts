@@ -324,6 +324,11 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     playing: () => playing,
     canPlay: () => canPlay(),
     tag: (f) => frameTag(full, f),
+    mark: (t) => {
+      const heard = heardAnim === full.anim;
+      commitFull(setFrameTag(full, cur, frameTag(full, cur) === t ? null : t));
+      if (heard) heardAnim = full.anim; // marking to the beat: the sound plays on
+    },
     peaks: () => soundWave(),
     soundMenu: (f, anchor) => openSoundMenu(f, anchor),
     thumb: (f) => thumbPool.get(frameKeys[f]) ?? null,
@@ -747,7 +752,6 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
       if (t) b.style.background = TAG_COLORS[t];
       b.addEventListener('click', () => {
         commitFull(setFrameTag(full, f, t)); // an undo step, so undoing something else keeps it
-        tags.querySelectorAll('.bp-tagdot').forEach((x) => x.classList.toggle('on', x === b));
         tags.querySelectorAll('.bp-tagdot').forEach((x) => x.classList.toggle('on', x === b));
       });
       tags.appendChild(b);

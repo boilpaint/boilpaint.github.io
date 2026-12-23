@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import {
-  copyFrame, deleteFrame, frameTag, insertFrame, insertFrameAt, moveFrame, pasteFrame, sanitizeAnim, setFrameTag,
+  copyFrame, deleteFrame, frameTag, insertFrame, insertFrameAt, moveFrame, nextTagged, pasteFrame, sanitizeAnim, setFrameTag,
 } from '../../src/model/anim';
 import { appendItem, createProject } from '../../src/model/project';
 import { IDENTITY, type DrawingLayer, type Project, type StrokeItem } from '../../src/model/types';
@@ -27,6 +27,13 @@ describe('frame tags', () => {
     expect([0, 1, 2].map((f) => frameTag(p, f))).toEqual([null, 'green', null]);
     p = setFrameTag(p, 1, null);
     expect(frameTag(p, 1)).toBeNull();
+  });
+  test('jumps between marked frames, round the ends', () => {
+    expect(nextTagged(three(), 0, 1)).toBeNull();
+    const p = setFrameTag(setFrameTag(three(), 0, 'red'), 2, 'blue');
+    expect([nextTagged(p, 0, 1), nextTagged(p, 1, 1), nextTagged(p, 2, 1)]).toEqual([2, 2, 0]);
+    expect([nextTagged(p, 0, -1), nextTagged(p, 1, -1), nextTagged(p, 2, -1)]).toEqual([2, 0, 0]);
+    expect(nextTagged(setFrameTag(three(), 1, 'red'), 1, 1)).toBeNull();
   });
   test('tags travel with their frame on insert, delete and move', () => {
     let p = setFrameTag(setFrameTag(three(), 0, 'red'), 2, 'blue');

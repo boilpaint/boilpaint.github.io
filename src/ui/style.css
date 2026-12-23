@@ -807,6 +807,12 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bp-bg)
 .bp-tl-grip.locked { cursor: default; }
 .bp-tl-grip.locked::after { display: none; }
 .bp-tl-lock { display: grid; place-items: center; flex: none; }
+.bp-tl-btns[hidden] { display: none; }
+.bp-tl-dot { display: grid; place-items: center; }
+.bp-tl-dot::before { content: ''; width: 20px; height: 20px; border-radius: 50%; background: var(--bp-tag); }
+.bp-tl-dot.on { box-shadow: inset 0 0 0 2.5px var(--bp-ink); }
+.bp-tl-lines { position: absolute; top: 0; bottom: 0; left: 0; z-index: 1; pointer-events: none; }
+.bp-tl-line { position: absolute; top: 0; bottom: 0; opacity: 0.2; }
 .bp-tl-lock.on { background: var(--bp-accent); color: var(--bp-on-accent); }
 .bp-tl-side { flex: none; display: flex; flex-direction: column; justify-content: space-between; gap: 6px; }
 .bp-tl-btns { display: grid; grid-template-columns: repeat(5, 38px); gap: 5px; }
