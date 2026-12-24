@@ -5,6 +5,7 @@ import { hasFx, isLookItem, plainItem, type Beat } from '../model/looks';
 import { IDENTITY, isPicture, type DrawingLayer, type Item, type Mat2D, type PictureLayer, type Project } from '../model/types';
 import { mergeLayout } from '../model/merge';
 import { awaitLooks, hasLookItems, looksReady, paintItems, paintLayerLooks, type SmallLooks } from '../render/small';
+import { GrowingPics, joins } from '../render/growing';
 import { drawOp } from '../render/torn';
 import { cutsTo } from '../render/under';
 import type { AssetCache } from '../render/brushes';
@@ -76,6 +77,8 @@ export async function makeThumb(p: Project, assets: AssetCache): Promise<Blob | 
 /** Small pictures of single layers for the timeline's frame pictures: by item list (or moved sticker piece), then by
  * picture size. They live as long as the items they show. */
 const layerPics = new WeakMap<object, Map<string, OffscreenCanvas>>();
+/** The same for lists that only gained strokes since: those are added to a copy of the picture they had. */
+const grownLayers = new GrowingPics<OffscreenCanvas>(), grownCels = new GrowingPics<OffscreenCanvas>();
 /** Two-tone pieces whose middle blends with what is under it (they must be painted straight onto the picture). */
 const blends = (items: Item[]): boolean => items.some((it) => (it.kind === 'stroke' || it.kind === 'shape') && !!it.inside && it.inside.blend !== 'normal');
 
@@ -165,7 +168,10 @@ export function paintLayers(g: OffscreenCanvasRenderingContext2D, view: Project,
     if (keepKey) {
       const c = new OffscreenCanvas(w, h);
       const cg = c.getContext('2d')!;
-      for (const op of ops) drawOp(cg, op, assets);
+      const had = keepKey === l.items ? grownLayers.before(l.items, size) : null, go = had && !joins(l.items, had.from) ? had : null;
+      if (go) cg.drawImage(go.pic, 0, 0);
+      for (const op of go ? small(l.items.slice(go.from), k) : ops) drawOp(cg, op, assets);
+      if (keepKey === l.items) grownLayers.keep(l.items, size, c);
       let m = layerPics.get(keepKey);
       if (!m) { m = new Map(); layerPics.set(keepKey, m); }
       if (m.size >= 2) m.delete(m.keys().next().value!); // the strip's and the gallery's sizes
@@ -193,9 +199,16 @@ export function paintLayers(g: OffscreenCanvasRenderingContext2D, view: Project,
 export function celThumb(p: Project, items: Item[], assets: AssetCache, longSide = 64): OffscreenCanvas {
   const k = Math.min(1, longSide / Math.max(p.width, p.height));
   const w = Math.max(1, Math.round(p.width * k)), h = Math.max(1, Math.round(p.height * k));
-  const out = new OffscreenCanvas(w, h);
-  const layer: DrawingLayer = { id: 'cel', name: '', kind: 'drawing', visible: true, opacity: 1, items: items.map((it) => (isLookItem(it) ? plainItem(it) : it)) };
-  paintLayers(out.getContext('2d')!, { ...p, layers: [layer] }, k, w, h, assets);
+  const out = new OffscreenCanvas(w, h), g = out.getContext('2d')!, size = `${w}x${h}`, plain = (list: Item[]) => list.map((it) => (isLookItem(it) ? plainItem(it) : it));
+  const had = grownCels.before(items, size);
+  if (had && !joins(items, had.from)) {
+    g.drawImage(had.pic, 0, 0);
+    for (const it of small(plain(items.slice(had.from)), k)) drawOp(g, it, assets);
+  } else {
+    const layer: DrawingLayer = { id: 'cel', name: '', kind: 'drawing', visible: true, opacity: 1, items: plain(items) };
+    paintLayers(g, { ...p, layers: [layer] }, k, w, h, assets);
+  }
+  if (!blends(items) && items.every((it) => it.kind !== 'fill' || !!assets.get(it.mask))) grownCels.keep(items, size, out);
   return out;
 }
 

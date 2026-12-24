@@ -3,9 +3,10 @@ import { paintLayers } from '../storage/thumb';
 import { frameCount, isAnimated, layerHasContent } from '../model/anim';
 import { fxWords, isLookItem, plainItem } from '../model/looks';
 import { addDrawingLayer, duplicateLayer, getLayer, mergeDown, mergeDownBlocker, moveLayer, removeLayer, updateLayer } from '../model/project';
-import { isPicture, MAX_VIDEOS, type Layer, type LayerFx, type Project } from '../model/types';
+import { isPicture, MAX_VIDEOS, type Item, type Layer, type LayerFx, type Project } from '../model/types';
 import { videosIn } from '../model/video';
 import { drawItem, type AssetCache } from '../render/brushes';
+import { GrowingPics } from '../render/growing';
 import { looksReady, paintLayerLooks, withoutLooks } from '../render/small';
 import { chips, dropMenu, el, fold, heading, iconButton, labelled, menuItem, segment, slider, wordButton } from './dom';
 import { effectsList, type EffectsCtx } from './effects';
@@ -32,6 +33,7 @@ const FADE = 28; // the list fades out over this much where more follows
 
 // Thumbnails are cached per content (items array / bitmap), so opacity or name edits never redraw them.
 const thumbCache = new WeakMap<object, OffscreenCanvas>();
+const grown = new GrowingPics<OffscreenCanvas>(); // a layer that gained a stroke gets just that one added
 const changedCache = new WeakMap<LayerFx, { from: OffscreenCanvas; to: OffscreenCanvas }>();
 
 /** A layer's thumbnail with its effects, as on the first frame; null while they can't be painted yet. */
@@ -46,14 +48,20 @@ function changedThumb(p: Project, l: Layer, plain: OffscreenCanvas): OffscreenCa
   return c;
 }
 
+/** Whether every fill's picture is here: without one, the thumbnail is not one to go on from. */
+const whole = (items: readonly Item[], assets: AssetCache): boolean => items.every((it) => it.kind !== 'fill' || !!assets.get(it.mask));
+
 function thumbnail(p: Project, l: Layer, assets: AssetCache): OffscreenCanvas | null {
   // Drawing layers key on their items; image layers on the layer itself (transform and size matter, bitmaps are shared by duplicates).
   const key: object = l.kind === 'drawing' ? l.items : l;
   if (isPicture(l) && !assets.get(l.asset)) return null;
   const s = THUMB / Math.max(p.width, p.height);
   const w = Math.max(1, Math.round(p.width * s)), h = Math.max(1, Math.round(p.height * s));
-  const hit = thumbCache.get(key);
-  if (hit && hit.width === w && hit.height === h) return hit;
+  const hit = thumbCache.get(key), size = `${w}x${h}`;
+  if (hit && hit.width === w && hit.height === h) {
+    if (l.kind === 'drawing' && whole(l.items, assets)) grown.keep(l.items, size, hit);
+    return hit;
+  }
   const c = new OffscreenCanvas(w, h);
   const g = c.getContext('2d')!;
   if (l.kind === 'sticker') {
@@ -61,10 +69,13 @@ function thumbnail(p: Project, l: Layer, assets: AssetCache): OffscreenCanvas | 
     paintLayers(g, ready ? own : withoutLooks(own), s, w, h, assets);
     if (!ready) return c; // drawn again when the list is
   } else if (l.kind === 'drawing') {
-    for (const it0 of l.items) {
+    const had = grown.before(l.items, size);
+    if (had) g.drawImage(had.pic, 0, 0);
+    for (const it0 of l.items.slice(had?.from ?? 0)) {
       const it = isLookItem(it0) ? plainItem(it0, it0.color, 90) : it0; // a modifier as an outline
       drawItem(g, { ...it, transform: it.transform.map((v) => v * s) as typeof it.transform }, assets);
     }
+    if (whole(l.items, assets)) grown.keep(l.items, size, c);
   } else {
     const [a, b, cc, d, e, f] = l.transform;
     g.setTransform(a * s, b * s, cc * s, d * s, e * s, f * s);
