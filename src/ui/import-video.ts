@@ -9,7 +9,7 @@ import { PLACE_MODES } from './import-image';
 import { decodeFrames, probeVideo } from '../media/video-decode';
 import type { EditorAssets } from './editor';
 import { button, modal } from './projects';
-import { chips, el } from './tools';
+import { choice, chips, el, group, slider } from './dom';
 
 export interface VideoImportResult { layer: Omit<VideoLayer, 'id' | 'kind'>; fps: AnimFps; place: VideoPlace; /** The drawing's new sound; null: none; undefined: leave it as it is. */ sound?: Sound | null }
 /** What to call a sound: its file's name without the ending. */
@@ -82,19 +82,9 @@ export async function openVideoImport(file: Blob, p: Project, assets: EditorAsse
     preview.muted = true; preview.playsInline = true; preview.preload = 'auto'; preview.src = url;
     box.appendChild(preview);
 
-    const range = (label: string) => {
-      const row = el('label', 'bp-row');
-      const r = el('input', 'bp-range');
-      r.type = 'range'; r.min = '0'; r.max = String(duration); r.step = 'any';
-      const out = el('span', 'bp-row-value');
-      row.append(el('span', 'bp-row-label', label), r, out);
-      box.appendChild(row);
-      return { r, out };
-    };
     if (there.length) {
       // Where it goes, shown with the pictures themselves: this clip has the colored rim.
       const swapOnly = opts.places.every((x) => 'replace' in x);
-      box.insertBefore(el('div', 'bp-row-label bp-sub', swapOnly ? 'It takes the place of' : 'Where it goes'), preview.nextSibling);
       const tiles = el('div', 'bp-vplaces');
       const old = (id: string) => assets.get(there.find((v) => v.id === id)?.asset ?? '') ?? null;
       const mid = there[there.length - 1];
@@ -132,34 +122,44 @@ export async function openVideoImport(file: Blob, p: Project, assets: EditorAsse
       void assets.ensure?.call(assets, there.map((v) => v.asset))?.then(paint);
       paint();
       mark();
-      box.insertBefore(tiles, preview.nextSibling!.nextSibling);
+      box.appendChild(group(el('div', 'bp-sub', swapOnly ? 'It takes the place of' : 'Where it goes'), tiles));
     }
-    const s = range('Start'), e = range('End');
+    const s = slider('Start', 0, duration, 0, (at) => {
+      start = clampStart(at, duration, fps);
+      if (end <= start) end = start + 1 / fps;
+      preview.currentTime = start;
+      update();
+    }, fmt);
+    const e = slider('End', 0, duration, duration, (at) => {
+      endSet = true;
+      end = Math.max(at, start + 1 / fps);
+      preview.currentTime = Math.max(0, Math.min(end, duration) - 0.05);
+      update();
+    }, fmt);
+    for (const { input } of [s, e]) input.step = 'any';
+    box.appendChild(group(s.row, e.row));
     const fpsLabels = Object.fromEntries(ANIM_FPS.map((f) => [String(f), String(f)])) as Record<string, string>;
     const fpsBox = el('div');
-    const showFps = () => { fpsBox.hidden = beside(); fpsBox.replaceChildren(...(beside() ? [] : [el('div', 'bp-row-label bp-sub', 'Frames you draw on, per second'), chips(ANIM_FPS.map(String), fpsLabels, String(fps), (v) => {
+    const showFps = () => { fpsBox.hidden = beside(); fpsBox.replaceChildren(...(beside() ? [] : [choice('Frames you draw on, per second', ANIM_FPS.map(String), fpsLabels, String(fps), (v) => {
       if (importing) return;
       fps = +v as AnimFps;
       if (!endSet) end = lastEnd();
       update();
-    })])); };
+    }, 'segment')])); };
     showFps();
     box.appendChild(fpsBox);
-    const under = el('div');
-    under.append(el('div', 'bp-row-label bp-sub', 'The video plays at'), chips<'full' | 'same'>(['full', 'same'],
-      { full: `Full speed (${rate} fps)`, same: 'The same as your drawings' }, 'full', (v) => { if (importing) return; full = v === 'full'; update(); }));
+    const under = choice<'full' | 'same'>('The video plays at', ['full', 'same'],
+      { full: `Full speed (${rate} fps)`, same: 'The same as your drawings' }, 'full', (v) => { if (importing) return; full = v === 'full'; update(); });
     box.appendChild(under);
-    box.appendChild(el('div', 'bp-row-label bp-sub', 'Size on the canvas'));
-    const placeChips = chips<PlaceMode>(PLACE_MODES, PLACE_LABELS, mode, (m) => {
+    const placeBox = choice<PlaceMode>('Size on the canvas', PLACE_MODES, PLACE_LABELS, mode, (m) => {
       if (importing) return; // frames already decoding at the old size
       mode = m;
       [w, h] = sampleSize(info.width, info.height, info.rotation, p.width, p.height, mode);
       update();
     });
-    box.appendChild(placeChips);
-    const ends = el('div');
-    ends.append(el('div', 'bp-row-label bp-sub', 'When it ends before the drawing does'), chips<'over' | 'hold'>(['over', 'hold'], { over: 'It starts over', hold: 'It holds its last picture' },
-      loops ? 'over' : 'hold', (v) => { if (!importing) loops = v === 'over'; }));
+    box.appendChild(placeBox);
+    const ends = choice<'over' | 'hold'>('When it ends before the drawing does', ['over', 'hold'], { over: 'It starts over', hold: 'It holds its last picture' },
+      loops ? 'over' : 'hold', (v) => { if (!importing) loops = v === 'over'; });
     box.appendChild(ends);
     const summary = el('p', 'bp-vimport-sum');
     const note = el('p', 'bp-note');
@@ -181,13 +181,13 @@ export async function openVideoImport(file: Blob, p: Project, assets: EditorAsse
     // Whose sound goes with it. The one picked from another file is read right away, so a bad file shows now.
     type From = 'own' | 'keep' | 'other' | 'none';
     let own = false, soundFrom: From = p.sound ? 'keep' : 'none', other: { name: string; blob: Blob; duration: number } | null = null, reading = false;
-    const soundBox = el('div');
+    const soundBox = el('div', 'bp-choice');
     const soundFile = el('input');
     soundFile.type = 'file'; soundFile.accept = 'audio/*,video/*';
     const showSound = (msg = '') => {
       const options: From[] = [...(own ? ['own' as const] : []), ...(p.sound ? ['keep' as const] : []), 'other', 'none'];
-      soundBox.replaceChildren(el('div', 'bp-row-label bp-sub', 'Sound'), chips<From>(options, {
-        own: "The video's own", keep: `Keep “${p.sound?.name ?? ''}”`, other: other ? `♪ ${other.name}` : 'From another video or audio file…', none: 'No sound',
+      soundBox.replaceChildren(el('div', 'bp-sub', 'Sound'), chips<From>(options, {
+        own: "The video's own", keep: `Keep “${p.sound?.name ?? ''}”`, other: other ? `♪ ${other.name}` : 'From another file', none: 'No sound',
       }, soundFrom, (v) => {
         if (importing || reading) { showSound(); return; }
         if (v === 'other') { showSound(); soundFile.click(); return; } // the choice changes once a file is read
@@ -216,8 +216,7 @@ export async function openVideoImport(file: Blob, p: Project, assets: EditorAsse
       const clamped = end > limit + 1e-6;
       if (clamped) end = limit;
       if (end <= start) end = Math.min(duration, start + 1 / fps);
-      s.r.value = String(start); e.r.value = String(end);
-      s.out.textContent = fmt(start); e.out.textContent = fmt(end);
+      s.set(start); e.set(end);
       const n = sampleTimes(start, end, fps).length;
       under.hidden = rate <= fps;
       ends.hidden = n >= count || !n;
@@ -233,27 +232,14 @@ export async function openVideoImport(file: Blob, p: Project, assets: EditorAsse
       warn.hidden = !warn.textContent;
       note.hidden = !note.textContent;
     };
-    s.r.addEventListener('input', () => {
-      start = clampStart(+s.r.value, duration, fps);
-      if (end <= start) end = start + 1 / fps;
-      preview.currentTime = start;
-      update();
-    });
-    e.r.addEventListener('input', () => {
-      endSet = true;
-      end = Math.max(+e.r.value, start + 1 / fps);
-      preview.currentTime = Math.max(0, Math.min(end, duration) - 0.05);
-      update();
-    });
-
     async function run(): Promise<void> {
       const smooth = smoothOn(), at = fps, from = start;
       const times = smooth ? smoothTimes(start, end, rate) : midTimes(sampleTimes(start, end, fps), end, fps);
       if (!times.length) return;
       importing = new AbortController();
       go.disabled = true;
-      s.r.disabled = e.r.disabled = true;
-      placeChips.querySelectorAll('button').forEach((b) => { b.disabled = true; });
+      s.input.disabled = e.input.disabled = true;
+      placeBox.querySelectorAll('button').forEach((b) => { b.disabled = true; });
       bar.hidden = false;
       const ids = new Array<string>(times.length);
       try {

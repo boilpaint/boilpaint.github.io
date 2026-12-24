@@ -207,7 +207,7 @@ export function buildRail(onPick: (slot: RailSlot, btn: HTMLElement) => void): {
   root: HTMLElement; tools: HTMLElement; setActive(t: ToolId, brush: BrushId): void;
 } {
   const root = el('nav', 'bp-rail');
-  const tools = el('div', 'bp-rail-tools');
+  const tools = el('div', 'bp-rail-tools bp-scroll');
   root.appendChild(tools);
   const buttons = new Map<RailSlot, HTMLButtonElement>();
   for (const slot of RAIL_SLOTS) {

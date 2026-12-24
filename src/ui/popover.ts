@@ -58,7 +58,8 @@ export class Popover {
       x = a.left + a.width / 2 - bw / 2 - h.left;
       y = side === 'below' ? a.bottom + gap - h.top : a.top - gap - bh - h.top;
     } else {
-      x = side === 'right' ? a.right + gap - h.left : a.left - gap - bw - h.left;
+      const edge = this.anchor!.closest('.bp-rail, .bp-palette, .bp-compact')?.getBoundingClientRect() ?? a; // beside the whole panel, so nothing of it is covered
+      x = side === 'right' ? edge.right + gap - h.left : edge.left - gap - bw - h.left;
       y = a.top + a.height / 2 - bh / 2 - h.top;
     }
     x = Math.max(pad, Math.min(h.width - bw - pad, x));

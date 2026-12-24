@@ -45,9 +45,8 @@ import { MAX_LAYERS, openLayersPanel, type LayersCtx } from './layers-panel';
 import { loadSavedBrushes, nextBrushName, saveSavedBrushes, type SavedBrush } from './saved-brushes';
 import { buildStudio, type Studio } from './studio';
 import { buildCompact, COMPACT_W, type Compact } from './compact';
-import { colorWheel } from './color-wheel';
 import { curveEditor } from './pressure-ui';
-import { buildPalette, rgbToHex } from './palette-panel';
+import { buildPalette, rgbToHex, wheelPanel } from './palette-panel';
 import { LiveStroke } from './live-stroke';
 import { TRACE_MOTIONS, traceStroke, type TraceMode, type TraceMotion, type TraceSpeed } from '../model/trace';
 import { openExportDialog } from './export-dialog';
@@ -953,8 +952,10 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
   const redo = () => { if (exporting) return; popover.close(); endSelection(false); restore(history.redo()); };
 
   function updateUndo(): void {
-    undoBtn.disabled = !history.canUndo && !(sel.pending && !sel.isImage);
+    const canUndo = history.canUndo || (sel.pending && !sel.isImage);
+    undoBtn.disabled = !canUndo;
     redoBtn.disabled = !history.canRedo;
+    compact?.refreshHistory(canUndo, history.canRedo);
   }
 
   // ---------- selection ----------
@@ -1332,18 +1333,12 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
         },
         openWheel: (a) => {
           if (popover.isFor(a)) { popover.close(); return; }
-          const box = el('div', 'bp-panel bp-wheel-panel');
-          box.appendChild(el('div', 'bp-panel-title', 'Any color'));
-          box.appendChild(colorWheel(palette.editColor(), (c) => palette.setColor(c)).root);
-          popover.open(a, box, railSide());
+          popover.open(a, wheelPanel(palette.editColor(), (c) => palette.setColor(c)), railSide());
         },
         openCurve: (a) => {
           if (popover.isFor(a)) { popover.close(); return; }
-          const box = el('div', 'bp-panel');
-          box.appendChild(el('div', 'bp-panel-title', 'Pressure curve'));
-          box.appendChild(el('p', 'bp-note', 'Left is a light touch, right is pressing hard. Up is more size / opacity. Shared by every brush.'));
-          box.appendChild(curveEditor(curveHost, () => { overlayDirty = true; }));
-          popover.open(a, box, railSide());
+          const about = el('p', 'bp-note', 'Left is a light touch, right is pressing hard. Up is more size / opacity. Shared by every brush.');
+          popover.open(a, panel(group(heading('Pressure curve'), about, curveEditor(curveHost, () => { overlayDirty = true; }))), railSide());
         },
         openMore: (a) => {
           if (popover.isFor(a)) { popover.close(); return; }
@@ -1354,6 +1349,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
       });
       shell.appendChild(compact.root);
       guardPanel(compact.root);
+      updateUndo();
     }
     shell.classList.toggle('bp-studio', studioOn);
     shell.classList.toggle('bp-compactmode', next === 'compact');
@@ -2374,6 +2370,9 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     for (const k of ['l', 'r'] as const) {
       if (side[k]) shell.style.setProperty(`--bp-side-${k}`, `${side[k]}px`); else shell.style.removeProperty(`--bp-side-${k}`);
     }
+    // On a phone with big buttons the top bar takes two lines, and the panels under it start lower.
+    const barH = focus ? 0 : (Math.max(topBar.left.getBoundingClientRect().bottom, topBar.right.getBoundingClientRect().bottom) - shell.getBoundingClientRect().top) / z;
+    if (barH > 50) shell.style.setProperty('--bp-top', `${barH + 8}px`); else shell.style.removeProperty('--bp-top');
     // Between the panels there may be no room for the small frame bar (a phone): it goes under them then, like the timeline.
     const free = freeArea(), docked = !animView && !focus && (free.r - free.l) / z < DOCK_UNDER;
     shell.classList.toggle('bp-docked', docked);

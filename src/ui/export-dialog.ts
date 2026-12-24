@@ -6,7 +6,7 @@ import type { Project } from '../model/types';
 import type { AssetCache } from '../render/brushes';
 import { button, modal } from './projects';
 import { canShareFile, saveOrShare, saveToDevice } from './share';
-import { chips, el } from './tools';
+import { el, group, labelled, segment } from './dom';
 
 /** Exports longer than this get the lower-quality note. */
 export const LONG_EXPORT_S = 120;
@@ -33,26 +33,21 @@ export function openExportDialog(p: Project, assets: AssetCache, onClose?: () =>
   const box = el('div', 'bp-export');
   box.appendChild(el('h2', 'bp-modal-title', 'Export'));
 
-  const lenRow = el('div', 'bp-custom');
   const lenIn = el('input', 'bp-num');
   lenIn.type = 'number'; lenIn.inputMode = 'decimal'; lenIn.min = '0.1'; lenIn.max = String(MAX_EXPORT_S); lenIn.step = 'any';
   lenIn.value = String(lastSeconds);
-  lenRow.append(el('span', 'bp-row-label', 'Length'), lenIn, el('span', '', `seconds (up to ${MAX_EXPORT_S})`));
-  box.appendChild(lenRow);
-
-  const toRow = el('div', 'bp-custom bp-export-to');
-  toRow.append(el('span', 'bp-row-label', 'Video for'),
-    chips<ExportTarget>(['normal', 'instagram'], { normal: 'Anywhere', instagram: 'Instagram' }, lastTarget, (v) => { lastTarget = v; clearReady(); update(); checkMp4(); }));
-  box.appendChild(toRow);
+  const len = el('div', 'bp-nums');
+  len.append(lenIn, `seconds (up to ${MAX_EXPORT_S})`);
+  const set = group(labelled('Length', len), labelled('Video for',
+    segment<ExportTarget>(['normal', 'instagram'], { normal: 'Anywhere', instagram: 'Instagram' }, lastTarget, (v) => { lastTarget = v; clearReady(); update(); checkMp4(); })));
+  box.appendChild(set);
 
   let withSound = true;
   const canSound = !!p.sound && p.sound.volume > 0 && !!assets.blob?.(p.sound.asset);
   const noSound = el('p', 'bp-notice', "This browser can't add sound to videos: the MP4 will be silent");
   noSound.hidden = true;
   if (canSound) {
-    const row = el('div', 'bp-custom bp-export-to');
-    row.append(el('span', 'bp-row-label', 'Sound'), chips<'on' | 'off'>(['on', 'off'], { on: 'With sound', off: 'Silent' }, 'on', (v) => { withSound = v === 'on'; clearReady(); }));
-    toRow.after(row);
+    set.append(labelled('Sound', segment<'on' | 'off'>(['on', 'off'], { on: 'With sound', off: 'Silent' }, 'on', (v) => { withSound = v === 'on'; clearReady(); })));
     void soundCodec().then((c) => {
       if (c === 'opus') noSound.textContent = "This device can only save sound in a format (Opus) that some apps, like Instagram, may not play";
       noSound.hidden = c === 'aac';
@@ -82,7 +77,9 @@ export function openExportDialog(p: Project, assets: AssetCache, onClose?: () =>
   const readyText = el('span', 'bp-export-ready-text');
   const shareBtn = button('Share', 'primary', () => void deliver('share'));
   const saveBtn = button('Save to device', '', () => void deliver('save'));
-  ready.append(readyText, saveBtn, shareBtn);
+  const ends = el('span', 'bp-ends');
+  ends.append(saveBtn, shareBtn);
+  ready.append(readyText, ends);
   box.append(ready);
   let result: { blob: Blob; filename: string } | null = null;
   let delivering = false;
@@ -126,8 +123,8 @@ export function openExportDialog(p: Project, assets: AssetCache, onClose?: () =>
   box.appendChild(actions);
 
   const setBusy = (on: boolean) => {
-    for (const c of toRow.querySelectorAll('button')) c.disabled = on;
-    lenIn.disabled = pngBtn.disabled = gifBtn.disabled = closeBtn.disabled = on;
+    for (const c of set.querySelectorAll<HTMLButtonElement | HTMLInputElement>('button, input')) c.disabled = on;
+    pngBtn.disabled = gifBtn.disabled = closeBtn.disabled = on;
     mp4Btn.disabled = on || !mp4Ok;
   };
 

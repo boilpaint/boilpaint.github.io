@@ -46,8 +46,8 @@ export const group = (...parts: Part[]): HTMLElement => filled('section', '', pa
 export const panel = (...groups: Part[]): HTMLElement => filled('div', 'bp-panel bp-groups', groups);
 
 /** A line of a menu: an icon and what it does. */
-export function menuItem(icon: keyof typeof ICONS, label: string, fn: () => void): HTMLButtonElement {
-  const b = el('button', 'bp-mi');
+export function menuItem(icon: keyof typeof ICONS, label: string, fn: () => void, cls: '' | 'danger' = ''): HTMLButtonElement {
+  const b = el('button', `bp-mi ${cls}`.trim());
   b.type = 'button';
   b.innerHTML = ICONS[icon];
   b.append(label);
@@ -55,8 +55,8 @@ export function menuItem(icon: keyof typeof ICONS, label: string, fn: () => void
   return b;
 }
 
-/** One of a few, as joined buttons (`small`: in small text, for four or more). */
-export function segment<T extends string>(options: readonly T[], labels: Record<T, string>, value: T | null, onPick: (v: T) => void, cls: '' | 'small' = ''): HTMLElement {
+/** One of a few, as joined buttons (`small`: in small text, for four or more; `two`: two to a line, where it's narrow). */
+export function segment<T extends string>(options: readonly T[], labels: Record<T, string>, value: T | null, onPick: (v: T) => void, cls: '' | 'small' | 'two' = ''): HTMLElement {
   return oneOf(`bp-seg ${cls}`.trim(), '', options, labels, value, onPick);
 }
 
@@ -158,10 +158,10 @@ export function chips<T extends string>(options: readonly T[], labels: Record<T,
   return oneOf(`bp-chips ${cls}`.trim(), 'bp-chip', options, labels, value, onPick);
 }
 
-/** One of a few with the setting's name above: joined buttons, or loose ones when there are many. */
-export function choice<T extends string>(label: string, options: readonly T[], labels: Record<T, string>, value: T, onPick: (v: T) => void): HTMLElement {
+/** One of a few with the setting's name above: joined buttons, or loose ones when there are many (or as you say). */
+export function choice<T extends string>(label: string, options: readonly T[], labels: Record<T, string>, value: T, onPick: (v: T) => void, as: 'chips' | 'segment' = options.length > 4 ? 'chips' : 'segment'): HTMLElement {
   const box = el('div', 'bp-choice');
-  box.append(el('div', 'bp-sub', label), (options.length > 4 ? chips : segment)(options, labels, value, onPick));
+  box.append(el('div', 'bp-sub', label), (as === 'chips' ? chips : segment)(options, labels, value, onPick));
   return box;
 }
 
