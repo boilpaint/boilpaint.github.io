@@ -18,6 +18,14 @@ export function iconButton(icon: keyof typeof ICONS, label: string, cls = 'bp-bt
   return b;
 }
 
+/** Another icon and name for a button that turns into its opposite (play and pause); the same ones are left alone. */
+export function setIcon(b: HTMLButtonElement, icon: keyof typeof ICONS, label: string): void {
+  if (b.title === label) return;
+  b.innerHTML = ICONS[icon];
+  b.title = label;
+  b.setAttribute('aria-label', label);
+}
+
 /** A button with an icon and a word; `label` is the longer name it goes by. The word hides where it gets narrow (.bp-word). */
 export function wordButton(icon: keyof typeof ICONS, word: string, label: string, cls = ''): HTMLButtonElement {
   const b = iconButton(icon, label, `bp-btn ${cls}`.trim());

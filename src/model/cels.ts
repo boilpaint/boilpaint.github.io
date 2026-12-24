@@ -40,6 +40,12 @@ export function runAt(l: Animated, f: number): Run {
   return { start, end, blank: l.frames[f].length === 0 };
 }
 
+/** How many frames each keyframe of a layer lasts (on 1s, 2s, 3s…), or 0 when they differ. The last one doesn't count: it holds to the end. */
+export function evenHold(l: Animated): number {
+  const long = runsOf(l).slice(0, -1).map((r) => r.end - r.start);
+  return long.every((n) => n === long[0]) ? long[0] ?? 0 : 0;
+}
+
 const flags = (l: Animated): boolean[] => l.frames.map((_, i) => isHeld(l, i));
 
 /** Puts one drawing on frames start..end-1. */

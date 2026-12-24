@@ -46,16 +46,16 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bp-bg)
 
 /* ---- controls (made in src/ui/dom.ts) ---- */
 /* a button: an icon, a word, or both */
-.bp-btn, .bp-fbtn, .bp-mbtn, .bp-selbtn {
+.bp-btn, .bp-mbtn, .bp-selbtn {
   display: inline-flex; align-items: center; justify-content: center; gap: var(--bp-g2); flex: none; box-sizing: border-box;
   height: 36px; min-width: 36px; padding: 0 8px; border-radius: var(--bp-r-in); font-weight: 500; white-space: nowrap;
 }
-.bp-btn svg, .bp-fbtn svg, .bp-mi svg { display: block; flex: none; width: 17.78px; height: 17.78px; } /* 32 dots at 1.8 a pixel: every square of the icon is even */
-.bp-btn:active, .bp-fbtn:active, .bp-btn.open { background: var(--bp-fill-2); }
-.bp-btn.on, .bp-btn.active, .bp-fbtn.on { background: var(--bp-accent); color: var(--bp-on-accent); }
+.bp-btn svg, .bp-mi svg { display: block; flex: none; width: 17.78px; height: 17.78px; } /* 32 dots at 1.8 a pixel: every square of the icon is even */
+.bp-btn:active, .bp-btn.open { background: var(--bp-fill-2); }
+.bp-btn.on, .bp-btn.active { background: var(--bp-accent); color: var(--bp-on-accent); }
 .bp-btn.small { height: 30px; min-width: 30px; padding: 0 4px; }
 .bp-btn.fill { background: var(--bp-fill); padding: 0 12px; }
-.bp-btn:disabled, .bp-fbtn:disabled, .bp-mbtn:disabled, .bp-chip:disabled, .bp-mi:disabled, .bp-stp button:disabled { opacity: 0.35; }
+.bp-btn:disabled, .bp-mbtn:disabled, .bp-seg > button:disabled, .bp-chip:disabled, .bp-mi:disabled, .bp-stp button:disabled { opacity: 0.35; }
 /* a small triangle: there is more behind it */
 .bp-caret { flex: none; width: 0; height: 0; margin-left: 2px; border: 4.5px solid transparent; border-top: 6px solid var(--bp-soft); border-bottom: 0; }
 .bp-caret.up { transform: scaleY(-1); }
@@ -219,6 +219,7 @@ label.bp-line { cursor: pointer; }
   border-radius: var(--bp-r-in); background: var(--bp-ink); color: var(--bp-panel); font-weight: 500; transition: opacity 0.18s ease, transform 0.18s ease;
 }
 .bp-toast.show { opacity: 1; transform: translate(-50%, 0); }
+.bp-editor .bp-toast { bottom: calc(var(--bp-dock, 108px) + 8px); } /* clear of the timeline, or of the small frame bar and the frame counter */
 
 /* what to do with a selection, beside it */
 .bp-selbar { position: absolute; z-index: 6; transform: translateX(-50%); display: flex; gap: var(--bp-g1); padding: 2px; }
@@ -460,20 +461,30 @@ label.bp-line { cursor: pointer; }
   .bp-rail { top: 62px; padding: 8px 6px; }
   .bp-palette { top: 62px; }
 }
-/* ---- frame strip (animation) ---- */
-.bp-framebar { position: absolute; bottom: 14px; left: 50%; transform: translateX(-50%); max-width: calc(100% - 290px); box-sizing: border-box; display: flex; align-items: center; gap: var(--bp-g2); padding: 6px 8px; background: var(--bp-panel); border-radius: var(--bp-r); box-shadow: 0 1px 0 color-mix(in srgb, var(--bp-ink) 8%, transparent); }
-.bp-play { background: var(--bp-accent); color: var(--bp-on-accent); font-size: var(--bp-t); }
-.bp-play:disabled { background: var(--bp-field); color: var(--bp-ink); }
-.bp-frames { display: flex; gap: var(--bp-g1); overflow-x: auto; scrollbar-width: none; touch-action: pan-x; min-width: 0; padding: 2px; }
-.bp-frames::-webkit-scrollbar { display: none; }
-.bp-frame-n { flex: none; min-width: 36px; height: 36px; border: 0; border-radius: var(--bp-r-in); background: var(--bp-field); cursor: pointer; font-size: var(--bp-t); font-weight: 600; font-variant-numeric: tabular-nums; color: var(--bp-soft); touch-action: manipulation; }
-.bp-frame-n.on { background: var(--bp-accent-soft); color: var(--bp-ink); box-shadow: inset 0 0 0 2px var(--bp-accent); }
-.bp-frame-actions { display: flex; flex-wrap: wrap; gap: var(--bp-g2); }
-.bp-focus .bp-framebar { display: none; }
-@media (max-height: 700px) {
-  .bp-framebar { bottom: 8px; padding: 4px 6px; }
-  .bp-frame-n { min-width: 30px; height: 30px; }
+/* ---- the small frame bar, while the timeline is folded ---- */
+.bp-framebar {
+  position: absolute; bottom: 8px; left: 50%; transform: translateX(-50%); box-sizing: border-box; display: flex; align-items: center; gap: var(--bp-g1); padding: 2px;
+  border: 2px solid var(--bp-line2); border-radius: var(--bp-r); background: var(--bp-panel);
 }
+.bp-focus .bp-framebar, .bp-animview .bp-framebar { display: none; }
+.bp-docked .bp-framebar { left: 8px; right: 8px; transform: none; } /* no room between the panels: under them */
+.bp-docked .bp-frames { flex: 1; }
+.bp-docked .bp-framestep-n { min-width: 40px; }
+.bp-frames {
+  flex: 0 1 auto; display: flex; gap: var(--bp-g1); min-width: 0; overflow-x: auto; scrollbar-width: none !important; touch-action: pan-x;
+  mask-image: linear-gradient(90deg, #000 calc(100% - var(--bp-more)), transparent); animation: bp-more linear both; animation-timeline: scroll(self inline); animation-range: calc(100% - 28px) 100%;
+}
+.bp-frame-n { position: relative; flex: none; min-width: 36px; height: 36px; border-radius: var(--bp-r-in); color: var(--bp-soft); font-weight: 600; font-variant-numeric: tabular-nums; }
+.bp-frame-n.on { background: var(--bp-fill-3); color: var(--bp-ink); }
+.bp-frame-n.held { opacity: 0.6; } /* goes on showing the drawing before it */
+.bp-frame-n.key::after { content: ''; position: absolute; left: 50%; bottom: 3px; width: 5px; height: 5px; margin-left: -2.5px; background: currentColor; transform: rotate(45deg); }
+.bp-frame-n.tagged { box-shadow: inset 0 -3px 0 currentColor; }
+/* the menus of a frame, a keyframe and the sound */
+.bp-frame-actions { display: flex; flex-wrap: wrap; gap: var(--bp-g1); }
+.bp-tagrow { display: flex; flex-wrap: wrap; gap: var(--bp-g2); }
+.bp-tagdot { width: 28px; height: 28px; border-radius: 50%; box-shadow: inset 0 0 0 1px var(--bp-hair); }
+.bp-tagdot.none { background: repeating-linear-gradient(135deg, var(--bp-field) 0 5px, var(--bp-line) 5px 7px); }
+.bp-tagdot.on { box-shadow: 0 0 0 2px var(--bp-panel), 0 0 0 4px var(--bp-ink); }
 /* ---- Studio: a panel at each side ---- */
 .bp-side { display: none; }
 .bp-studio .bp-side {
@@ -492,12 +503,16 @@ label.bp-line { cursor: pointer; }
   border: 2px solid var(--bp-line2); border-left: 0; border-radius: 0 var(--bp-r-in) var(--bp-r-in) 0; background: var(--bp-panel); cursor: ew-resize; touch-action: none;
 }
 .bp-tab[data-edge='right'] { left: auto; right: 100%; border-left: 2px solid var(--bp-line2); border-right: 0; border-radius: var(--bp-r-in) 0 0 var(--bp-r-in); }
+.bp-tab[data-edge='bottom'] { top: auto; bottom: 100%; left: calc(50% - 22px); width: 44px; height: 14px; border: 2px solid var(--bp-line2); border-bottom: 0; border-radius: var(--bp-r-in) var(--bp-r-in) 0 0; cursor: ns-resize; }
 .bp-tab.on { background: var(--bp-fill-2); }
 .bp-tab::before { content: ''; position: absolute; inset: -8px -10px -8px 0; } /* easier to hit than it looks */
 .bp-tab[data-edge='right']::before { inset: -8px 0 -8px -10px; }
+.bp-tab[data-edge='bottom']::before { inset: -4px -14px -6px; } /* (hardly upwards: the drawing ends there) */
 .bp-tab::after { content: ''; width: 7px; height: 7px; box-sizing: border-box; border: solid var(--bp-soft); border-width: 2px 0 0 2px; transform: translateX(1px) rotate(-45deg); }
 .bp-tab.folded::after, .bp-tab[data-edge='right']::after { transform: translateX(-2px) rotate(135deg); }
 .bp-tab.folded[data-edge='right']::after { transform: translateX(1px) rotate(-45deg); }
+.bp-tab[data-edge='bottom']::after { transform: translateY(-2px) rotate(-135deg); }
+.bp-tab.folded[data-edge='bottom']::after { transform: translateY(2px) rotate(45deg); }
 /* the tools, and saved brushes under them with a small tag */
 .bp-side-tools, .bp-saved-col { flex: none; display: flex; flex-direction: column; gap: var(--bp-g1); width: 40px; }
 .bp-stool { position: relative; flex: none; display: grid; place-items: center; width: 40px; height: 40px; border-radius: var(--bp-r-in); }
@@ -650,137 +665,133 @@ label.bp-line { cursor: pointer; }
 .bp-c-act { width: auto; flex: 1; height: 40px; border-radius: var(--bp-r-in); background: var(--bp-field); }
 .bp-c-act svg { width: 24px; height: 24px; }
 /* ---- outlines ---- */
-.bp-rail, .bp-palette, .bp-framebar, .bp-compactmode .bp-compact { border: 2px solid var(--bp-line2); box-shadow: none; }
+.bp-rail, .bp-palette, .bp-compactmode .bp-compact { border: 2px solid var(--bp-line2); box-shadow: none; }
 .bp-palette, .bp-compactmode .bp-compact { border-radius: var(--bp-r); }
 .bp-rail { border-radius: var(--bp-r); }
-.bp-framebar { border-radius: var(--bp-r); }
 .bp-c-tools, .bp-c-settings, .bp-c-colors { box-shadow: inset 0 0 0 1.5px var(--bp-line); }
 .bp-tool.active { background: var(--bp-accent-soft); box-shadow: inset 0 0 0 2px var(--bp-accent); }
-.bp-frame-n { border-radius: var(--bp-r-in); box-shadow: inset 0 0 0 1.5px var(--bp-line); }
-.bp-play { box-shadow: none; }
 .bp-chipinfo { box-shadow: inset 0 0 0 1.5px var(--bp-line); }
 .bp-palette-label { font-size: var(--bp-t); font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--bp-soft); }
 /* ---- brush tiles ---- */
 .bp-c-brushes { display: grid; grid-template-columns: repeat(4, 1fr); gap: var(--bp-g1); }
-/* ---- animation view: the timeline docked along the bottom ---- */
+/* ---- the timeline: a row of buttons, then the frames and the layers ---- */
 .bp-timeline { display: none; }
-.bp-animview .bp-timeline { position: absolute; left: 12px; right: 12px; bottom: 12px; display: flex; gap: var(--bp-g2); align-items: stretch; box-sizing: border-box; padding: 8px 10px; background: var(--bp-panel); border-radius: var(--bp-r); box-shadow: inset 0 0 0 2px var(--bp-line2); --bp-tl-cell: 40px; --bp-tl-cellh: 40px; --bp-tl-gutter: 84px; --bp-tl-lh: 32px; --bp-tl-rows: 1; zoom: var(--bp-ui, 1); }
+.bp-animview .bp-timeline {
+  --bp-tl-cell: 40px; --bp-tl-cellh: 46px; --bp-tl-gutter: 112px; --bp-tl-lh: 32px; --bp-tl-rows: 1;
+  --bp-tl-fill: color-mix(in srgb, var(--bp-accent) 6%, var(--bp-accent-soft)); /* a keyframe, and the lines between layers */
+  position: absolute; left: 8px; right: 8px; bottom: 8px; display: flex; flex-direction: column; box-sizing: border-box; padding: 6px;
+  border: 2px solid var(--bp-line2); border-radius: var(--bp-r); background: var(--bp-panel); zoom: var(--bp-ui, 1);
+}
 .bp-focus .bp-timeline { display: none !important; }
-.bp-timeline.narrow { flex-direction: column; gap: var(--bp-g2); }
 .bp-tl-anchor { position: absolute; top: 0; width: 0; height: 0; }
-/* the top edge, to drag: a wide strip to grab, with a small handle to see */
-.bp-tl-grip { position: absolute; left: 14px; right: 14px; top: -12px; height: 22px; cursor: ns-resize; touch-action: none; }
-.bp-tl-grip::after { content: ''; position: absolute; left: 50%; top: 10px; width: 52px; height: 6px; margin-left: -26px; border-radius: var(--bp-r-xs); background: var(--bp-accent); }
-.bp-tl-grip.locked { cursor: default; }
-.bp-tl-grip.locked::after { display: none; }
-.bp-tl-lock { display: grid; place-items: center; flex: none; }
-.bp-tl-btns[hidden] { display: none; }
-.bp-tl-dot { display: grid; place-items: center; }
+/* the buttons: with words where there is room, then only icons, then on two lines (fitBar in timeline.ts) */
+.bp-tl-bar, .bp-tl-mid { flex: none; display: flex; align-items: center; gap: var(--bp-g2); }
+.bp-tl-part { flex: none; display: flex; align-items: center; gap: var(--bp-g1); }
+.bp-tl-end { margin-left: auto; }
+.bp-tl-bar .bp-play { min-width: 48px; }
+.bp-tl-bar .bp-seg > button { width: 36px; height: 36px; }
+.bp-tl-readout { min-width: 54px; font-size: var(--bp-t-lg); font-weight: 600; font-variant-numeric: tabular-nums; text-align: center; white-space: nowrap; }
+.bp-tl-ones { margin-right: 4px; font-weight: 500; }
+.bp-tl-split { display: flex; } /* a button, and the triangle that opens its settings */
+.bp-tl-split > :first-child { padding-right: 4px; border-radius: var(--bp-r-in) 0 0 var(--bp-r-in); }
+.bp-tl-caret { min-width: 28px; padding: 0 4px 0 0; border-radius: 0 var(--bp-r-in) var(--bp-r-in) 0; }
+.bp-btn.on + .bp-tl-caret { background: var(--bp-accent); }
+.bp-btn.on + .bp-tl-caret > .bp-caret { border-top-color: var(--bp-on-accent); }
 .bp-tl-dot::before { content: ''; width: 20px; height: 20px; border-radius: 50%; background: var(--bp-tag); }
-.bp-tl-dot.on { box-shadow: inset 0 0 0 2.5px var(--bp-ink); }
-.bp-tl-lines { position: absolute; top: 0; bottom: 0; left: 0; z-index: 1; pointer-events: none; }
-.bp-tl-line { position: absolute; top: 0; bottom: 0; opacity: 0.2; }
-.bp-tl-lock.on { background: var(--bp-accent); color: var(--bp-on-accent); }
-.bp-tl-side { flex: none; display: flex; flex-direction: column; justify-content: space-between; gap: var(--bp-g2); }
-.bp-tl-btns { display: grid; grid-template-columns: repeat(5, 38px); gap: var(--bp-g1); }
-.bp-tl-btns .bp-tl-on { font-size: var(--bp-t); font-weight: 600; white-space: nowrap; }
-.bp-tl-loop.on { background: var(--bp-accent); color: var(--bp-on-accent); }
-.bp-tl-foot { display: flex; align-items: center; gap: var(--bp-g1); }
-.bp-tl-zoom { flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--bp-g1); }
-.bp-tl-zoom-ic { font-weight: 600; color: var(--bp-soft); }
-.narrow .bp-tl-side { flex-direction: row; align-items: center; }
-.narrow .bp-tl-btns { grid-template-columns: repeat(10, minmax(26px, 38px)); }
-.narrow .bp-tl-foot { flex: 0 1 220px; min-width: 122px; }
-.bp-tl-scroll { position: relative; flex: 1 1 auto; min-width: 0; overflow: auto; scrollbar-width: none !important; border-radius: var(--bp-r-in); user-select: none; -webkit-user-select: none; max-height: calc(26px + var(--bp-tl-cellh) + min(var(--bp-tl-rows), 3.5) * var(--bp-tl-lh)); }
-.bp-tl-scroll::-webkit-scrollbar { display: none; }
+.bp-tl-dot.on { background: var(--bp-fill-3); }
+.bp-tl-zoom { width: 112px; margin-right: 4px; }
+.bp-tl-bar.icons .bp-word { display: none; }
+.bp-tl-bar.icons .bp-tl-split > :first-child { padding-right: 2px; }
+.bp-tl-bar.two, .bp-tl-bar.two > .bp-tl-mid { flex-wrap: wrap; }
+.bp-tl-bar.two > .bp-tl-mid { order: 1; flex: 1 0 100%; justify-content: space-between; }
+.bp-tl-bar.two > .bp-sep { display: none; }
+.bp-tl-bar.tiny, .bp-tl-bar.tiny .bp-tl-mid { gap: var(--bp-g1); }
+.bp-tl-bar.tiny .bp-tl-part { gap: 0; }
+.bp-tl-bar.tiny .bp-btn { min-width: 32px; padding: 0 4px; }
+.bp-tl-bar.tiny .bp-tl-caret { min-width: 28px; padding: 0; }
+.bp-tl-bar.tiny .bp-seg > button { width: 32px; }
+.bp-tl-bar.tiny .bp-tl-readout { min-width: 48px; }
+.bp-tl-bar.tiny :is(.bp-sep, .bp-tl-ones, .bp-tl-zoom) { display: none; }
+/* what scrolls: the ruler and the frames stay on top, the layers' names at the left */
+.bp-tl-scroll { position: relative; flex: 1 1 auto; min-height: 0; overflow: auto; scrollbar-width: none !important; user-select: none; -webkit-user-select: none; max-height: calc(24px + var(--bp-tl-cellh) + min(var(--bp-tl-rows), 3.5) * var(--bp-tl-lh)); }
 @media (min-height: 1000px) {
-  .bp-tl-scroll { max-height: calc(26px + var(--bp-tl-cellh) + min(var(--bp-tl-rows), 6.5) * var(--bp-tl-lh)); }
+  .bp-tl-scroll { max-height: calc(24px + var(--bp-tl-cellh) + min(var(--bp-tl-rows), 6.5) * var(--bp-tl-lh)); }
 }
 .bp-tl-inner { position: relative; }
-.bp-tl-head { position: sticky; top: 0; z-index: 4; display: flex; background: var(--bp-panel); }
-.bp-tl-corner { position: sticky; left: 0; z-index: 2; flex: none; width: var(--bp-tl-gutter); box-sizing: border-box; background: var(--bp-panel); display: flex; flex-direction: column; justify-content: center; gap: var(--bp-g1); font-size: var(--bp-t-sm); color: var(--bp-soft); white-space: nowrap; contain: strict; }
-.bp-tl-readout { font-size: var(--bp-t); font-weight: 600; color: var(--bp-ink); font-variant-numeric: tabular-nums; }
-.bp-tl-ruler { position: relative; height: 20px; cursor: ew-resize; border-bottom: 1.5px solid var(--bp-line); box-sizing: border-box; background: repeating-linear-gradient(90deg, var(--bp-line) 0 1px, transparent 1px var(--bp-tl-cell)) bottom / 100% 5px no-repeat; }
-.bp-tl-tick { position: absolute; bottom: 0; width: 1.5px; height: 9px; background: var(--bp-line2); pointer-events: none; }
-.bp-tl-tick.major { height: 13px; font-size: var(--bp-t-sm); font-weight: 500; color: var(--bp-soft); line-height: 1; text-indent: 4px; white-space: nowrap; }
+/* The 1 px around the sticky parts covers the sliver of what scrolls behind them, on screens where a pixel isn't whole. */
+.bp-tl-head { position: sticky; top: 0; z-index: 4; display: flex; background: var(--bp-panel); box-shadow: 0 -1px var(--bp-panel); }
+.bp-tl-corner { position: sticky; left: 0; z-index: 2; flex: none; width: var(--bp-tl-gutter); background: var(--bp-panel); box-shadow: -1px 0 var(--bp-panel); }
+.bp-tl-ruler { position: relative; height: 24px; cursor: ew-resize; background: repeating-linear-gradient(90deg, var(--bp-line2) 0 1.5px, transparent 1.5px var(--bp-tl-cell)) bottom / 100% 6px no-repeat; }
+.bp-tl-dense .bp-tl-ruler { background: none; }
+.bp-tl-tick { position: absolute; bottom: 0; height: 12px; border-left: 1.5px solid var(--bp-line2); pointer-events: none; }
+.bp-tl-tick.major { height: 15px; padding-left: var(--bp-g2); color: var(--bp-soft); font-size: var(--bp-t-sm); font-weight: 500; line-height: 9px; white-space: nowrap; }
 /* the part being looped: a band on the ruler with a mark at each end */
-.bp-tl-band { position: absolute; top: 0; bottom: 0; box-sizing: border-box; background: color-mix(in srgb, var(--bp-accent) 26%, transparent); border-radius: var(--bp-r-xs); }
-.bp-tl-band[hidden] { display: none; }
-.bp-tl-band-h { position: absolute; top: 0; bottom: 0; left: -8px; width: 20px; cursor: ew-resize; }
+.bp-tl-band { position: absolute; top: 8px; bottom: 0; background: color-mix(in srgb, var(--bp-accent) 26%, transparent); border-radius: var(--bp-r-xs); }
+.bp-tl-band-h { position: absolute; top: -8px; bottom: 0; left: -8px; width: 20px; cursor: ew-resize; }
 .bp-tl-band-h.end { left: auto; right: -8px; }
-.bp-tl-band-h::after { content: ''; position: absolute; top: 0; bottom: 0; left: 8px; width: 6px; border-radius: var(--bp-r-xs); background: var(--bp-accent); }
+.bp-tl-band-h::after { content: ''; position: absolute; top: 8px; bottom: 0; left: 8px; width: 6px; border-radius: var(--bp-r-xs); background: var(--bp-accent); }
 .bp-tl-band-h.end::after { left: auto; right: 8px; }
-.bp-tl-row { display: flex; padding: 3px 0; }
-.bp-tl-cell { position: relative; flex: none; width: var(--bp-tl-cell); height: var(--bp-tl-cellh); box-sizing: border-box; padding: 2px; border: 0; background: var(--bp-field); border-right: 1px solid var(--bp-panel); cursor: pointer; overflow: hidden; contain: strict; }
-.bp-tl-cell.on { box-shadow: inset 0 0 0 2.5px var(--bp-accent); background: var(--bp-accent-soft); border-radius: var(--bp-r-xs); z-index: 1; }
-.bp-tl-pic { width: 100%; height: 100%; object-fit: contain; display: block; border-radius: var(--bp-r-xs); }
-.bp-tl-pic[hidden], .bp-tl-plain .bp-tl-pic { display: none; }
-.bp-tl-tag { position: absolute; left: 0; right: 0; bottom: 0; height: 4px; }
-.bp-tl-num { position: absolute; left: 3px; top: 2px; font-size: var(--bp-t-sm); font-weight: 600; color: var(--bp-ink); background: color-mix(in srgb, var(--bp-panel) 80%, transparent); border-radius: var(--bp-r-xs); padding: 0 3px; }
-.bp-tl-plain .bp-tl-num { display: none; }
-.bp-tl-plain .bp-tl-tag { height: 100%; opacity: 0.55; }
-/* a row for each layer; a block for each drawing, as long as it lasts */
-.bp-tl-lrow { display: flex; height: var(--bp-tl-lh); }
-.bp-tl-name { position: sticky; left: 0; z-index: 3; flex: none; width: var(--bp-tl-gutter); box-sizing: border-box; padding-right: 6px; cursor: pointer; background: var(--bp-panel); font-size: var(--bp-t-sm); font-weight: 500; line-height: 1.15; color: var(--bp-soft); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; align-content: center; }
-.bp-tl-lrow.active .bp-tl-name { color: var(--bp-ink); font-weight: 600; box-shadow: inset 3px 0 0 var(--bp-accent); }
-.bp-tl-name { padding-left: 8px; }
-.bp-tl-lrow.off .bp-tl-track, .bp-tl-lrow.off .bp-tl-name { opacity: 0.55; }
-.bp-tl-track { position: relative; flex: none; height: var(--bp-tl-lh); contain: strict; background: repeating-linear-gradient(90deg, var(--bp-line) 0 1px, transparent 1px var(--bp-tl-cell)); }
-.bp-tl-block { position: absolute; top: 2px; bottom: 2px; box-sizing: border-box; display: flex; align-items: center; gap: var(--bp-g1); padding: 2px; overflow: hidden; cursor: pointer; background: var(--bp-field); border-radius: var(--bp-r-in); box-shadow: inset 0 0 0 1.5px var(--bp-line2); }
-.bp-tl-block.blank { background: none; box-shadow: inset 0 0 0 1px var(--bp-line); }
-/* ◆ a keyframe, ◇ an empty one, in the middle of its frame (or near its start when frames are wide) */
-.bp-tl-block.key { --k: min(var(--bp-tl-cell), 24px); padding-left: var(--k); }
-.bp-tl-block.key::before { content: ''; position: absolute; left: calc(var(--k) / 2); top: 50%; width: min(11px, calc(var(--k) - 3px)); aspect-ratio: 1; box-sizing: border-box; transform: translate(-50%, -50%) rotate(45deg); border-radius: var(--bp-r-xs); background: var(--bp-ink); border: 2px solid var(--bp-ink); }
-.bp-tl-block.key.blank::before { background: var(--bp-panel); }
-.bp-tl-block.key.sel::before { border-color: var(--bp-accent); }
-.bp-tl-block.key.sel:not(.blank)::before { background: var(--bp-accent); }
-.bp-tl-key { font-size: var(--bp-t-lg); }
-.bp-tl-sound[hidden] { display: none; }
+/* a frame: its number and its picture, side by side where there is room */
+.bp-tl-row { display: flex; }
+.bp-tl-cell { position: relative; flex: none; width: var(--bp-tl-cell); height: var(--bp-tl-cellh); overflow: hidden; contain: strict; }
+.bp-tl-pic { position: absolute; top: 1px; left: 0; width: 100%; height: calc(100% - 2px); object-fit: contain; }
+.bp-tl-beside .bp-tl-pic { left: 21px; width: auto; border-radius: var(--bp-r-xs); }
+.bp-tl-num { position: absolute; left: 2px; top: 2px; padding: 0 3px; border-radius: var(--bp-r-xs); background: color-mix(in srgb, var(--bp-panel) 80%, transparent); font-size: var(--bp-t-sm); font-weight: 600; line-height: 14px; }
+.bp-tl-beside .bp-tl-num { background: none; }
+.bp-tl-plain .bp-tl-cell { background: linear-gradient(90deg, var(--bp-fill) calc(100% - 1px), transparent 0); }
+.bp-tl-plain :is(.bp-tl-pic, .bp-tl-num) { display: none; }
+/* its color: the frame is tinted, with a bar along the bottom */
+.bp-tl-cell.tagged { background: color-mix(in srgb, var(--bp-tag) 28%, transparent); border-radius: var(--bp-r-xs); }
+.bp-tl-tag { position: absolute; left: 0; right: 0; bottom: 0; }
+.tagged > .bp-tl-tag { height: 6px; background: var(--bp-tag); }
+.bp-tl-plain .tagged > .bp-tl-tag { height: 100%; opacity: 0.6; }
+/* the frame you are on: a box around its picture and its part of every layer (the picture's half scrolls with the pictures) */
+.bp-tl-cell.on::after, .bp-tl-playhead { box-sizing: border-box; background: color-mix(in srgb, var(--bp-accent) 12%, transparent); border: solid var(--bp-accent); pointer-events: none; }
+.bp-tl-cell.on::after { content: ''; position: absolute; inset: 0; border-width: 2.5px 2.5px 0; border-radius: var(--bp-r-xs) var(--bp-r-xs) 0 0; }
+.bp-tl-playhead { position: absolute; left: 0; top: calc(24px + var(--bp-tl-cellh)); bottom: 0; z-index: 1; width: var(--bp-tl-cell); border-width: 0 2.5px 2.5px; border-radius: 0 0 var(--bp-r-xs) var(--bp-r-xs); }
+/* a row for each layer: its eye and name */
+.bp-tl-lrow { display: flex; box-sizing: border-box; height: var(--bp-tl-lh); border-top: 1.5px solid var(--bp-tl-fill); }
+.bp-tl-name { position: sticky; left: 0; z-index: 3; flex: none; width: var(--bp-tl-gutter); box-sizing: border-box; padding-right: 6px; background: var(--bp-panel); box-shadow: -1px 0 var(--bp-panel); cursor: pointer; }
+.bp-tl-pill { display: flex; align-items: center; gap: var(--bp-g2); box-sizing: border-box; height: 100%; padding-left: 4px; border-radius: var(--bp-r-in); color: var(--bp-soft); font-weight: 500; }
+.active > .bp-tl-name > .bp-tl-pill { background: var(--bp-fill-2); color: var(--bp-ink); font-weight: 600; }
+.bp-tl-eye { position: relative; flex: none; }
+.bp-tl-eye::before { content: ''; position: absolute; inset: -7px -6px -7px -4px; } /* easier to hit than it looks */
+.bp-tl-eye svg { display: block; width: 17.78px; height: 17.78px; }
+.bp-tl-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.long > .bp-tl-label, .bp-tl-slim .bp-tl-label { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; font-size: var(--bp-t-sm); line-height: 12px; overflow-wrap: anywhere; white-space: normal; }
+.off :is(.bp-tl-track, .bp-tl-label) { opacity: 0.55; }
+/* and a block for each drawing, as long as it lasts: ◆ a keyframe, ◇ an empty one, in the middle of its frame (or near its start when frames are wide) */
+.bp-tl-track { position: relative; flex: none; height: 100%; contain: strict; }
+.bp-tl-block { position: absolute; top: 1px; bottom: 1px; box-sizing: border-box; display: flex; align-items: center; gap: var(--bp-g2); overflow: hidden; border-radius: var(--bp-r-in); background: var(--bp-tl-fill); cursor: pointer; }
+.bp-tl-block.key { --k: min(var(--bp-tl-cell), 33px); padding: 0 12px 0 calc(var(--k) - 4px); }
+.bp-tl-block.key::before { content: ''; position: absolute; left: calc(var(--k) / 2); top: 50%; width: min(9px, calc(var(--k) - 4px)); aspect-ratio: 1; box-sizing: border-box; transform: translate(-50%, -50%) rotate(45deg); background: var(--bp-ink); }
+.bp-tl-block.key.blank { background: none; }
+.bp-tl-block.key.blank::before { border: 2px solid var(--bp-ink); background: var(--bp-panel); }
+.bp-tl-block.key.sel { background: var(--bp-fill-3); cursor: grab; }
+.bp-tl-block.key.blank.sel { background: var(--bp-fill-2); }
+.bp-tl-block.key.last.sel::after { content: ''; position: absolute; right: 0; top: 0; bottom: 0; width: min(9px, 40%); background: var(--bp-accent); cursor: ew-resize; } /* pulled, it lasts longer */
+.bp-tl-block.still { padding: 0 8px; border-radius: var(--bp-r-in) 0 0 var(--bp-r-in); background: repeating-linear-gradient(135deg, transparent 0 7px, color-mix(in srgb, var(--bp-line2) 14%, transparent) 7px 12px), var(--bp-field); }
+.bp-tl-cel { flex: none; height: 24px; height: calc(100% - 4px); max-width: 100%; object-fit: contain; border-radius: var(--bp-r-xs); background: #fff; }
+.bp-tl-hold { flex: 1 1 0; min-width: 0; height: 2px; background: var(--bp-accent); opacity: 0.55; }
+.blank > .bp-tl-hold { height: 0; border-top: 2px dotted var(--bp-accent); background: none; }
+.bp-tl-still { padding: 1px 6px; border-radius: var(--bp-r-xs); background: var(--bp-panel); color: var(--bp-soft); font-size: var(--bp-t-sm); font-weight: 500; white-space: nowrap; }
+.bp-tl-still:empty { display: none; }
+/* marked frames show their color down the layers, to line keyframes up with */
+.bp-tl-lines { position: absolute; top: 0; bottom: 0; left: 0; z-index: 1; pointer-events: none; }
+.bp-tl-line { position: absolute; top: 0; bottom: 0; opacity: 0.2; }
+/* the sound: its waveform, with the marked frames behind it */
 .bp-tl-wave { position: absolute; top: 0; height: 100%; }
 .bp-tl-mark { position: absolute; top: 0; bottom: 0; opacity: 0.45; }
-.bp-soundmenu { min-width: 250px; }
-.bp-tl-block.still { background: repeating-linear-gradient(135deg, var(--bp-field) 0 8px, transparent 8px 12px); box-shadow: inset 0 0 0 1px var(--bp-line); }
-.bp-tl-lrow.active .bp-tl-block:not(.blank):not(.still) { background: var(--bp-accent-soft); }
-.bp-tl-block.sel { box-shadow: inset 0 0 0 2.5px var(--bp-accent); }
-.bp-tl-block.key.sel { cursor: grab; }
-.bp-tl-block.key.last.sel::after { content: ''; position: absolute; right: 0; top: 0; bottom: 0; width: min(9px, 40%); background: var(--bp-accent); border-radius: 0 var(--bp-r-in) var(--bp-r-in) 0; cursor: ew-resize; }
-.bp-tl-cel { flex: none; height: 100%; max-width: 100%; object-fit: contain; border-radius: var(--bp-r-xs); background: var(--bp-panel); }
-.bp-tl-cel[hidden] { display: none; }
-.bp-tl-hold { flex: 1 1 0; min-width: 0; height: 2px; margin-right: 12px; border-radius: var(--bp-r-xs); background: var(--bp-line2); }
-.bp-tl-block.blank .bp-tl-hold { height: 0; border-top: 2px dotted var(--bp-line2); background: none; }
-.bp-tl-still { font-size: var(--bp-t-sm); font-weight: 500; color: var(--bp-soft); white-space: nowrap; background: var(--bp-panel); border-radius: var(--bp-r-xs); padding: 1px 6px; }
-.bp-tl-playhead { position: absolute; left: 0; top: 20px; bottom: 0; z-index: 1; width: var(--bp-tl-cell); pointer-events: none; box-sizing: border-box; background: color-mix(in srgb, var(--bp-accent) 14%, transparent); border: solid var(--bp-accent); border-width: 0 1.5px; }
-.bp-frame-n.key { position: relative; }
-.bp-frame-n.key::after { content: ''; position: absolute; left: 50%; bottom: 1px; width: 5px; height: 5px; margin-left: -2.5px; background: currentColor; border-radius: var(--bp-r-xs); transform: rotate(45deg); }
-.bp-frame-n.held { background: none; opacity: 0.6; }
-/* goes on showing the drawing before it */
-.bp-tagrow { display: flex; gap: var(--bp-g2); flex-wrap: wrap; }
-.bp-tagdot { width: 30px; height: 30px; border-radius: 50%; border: 0; cursor: pointer; box-shadow: inset 0 0 0 1.5px var(--bp-line); }
-.bp-tagdot.none { background: repeating-linear-gradient(135deg, var(--bp-field) 0 5px, var(--bp-line) 5px 7px); }
-.bp-tagdot.on { box-shadow: 0 0 0 2.5px var(--bp-panel), 0 0 0 4.5px var(--bp-ink); }
-.bp-frame-n.tagged { box-shadow: inset 0 -3px 0 currentColor; }
-.bp-frame-n.tagged.on { box-shadow: inset 0 0 0 2px var(--bp-accent), inset 0 -4px 0 currentColor; }
-/* Color tags in the timeline: the whole cell is tinted and ringed in the tag's color, with a bar along the bottom. */
-.bp-tl-cell.tagged { background: color-mix(in srgb, var(--bp-tag) 28%, transparent); box-shadow: inset 0 0 0 2px var(--bp-tag); border-radius: var(--bp-r-xs); }
-.bp-tl-cell.tagged .bp-tl-tag { background: var(--bp-tag); height: 6px; border-radius: 0 0 var(--bp-r-xs) var(--bp-r-xs); }
-.bp-tl-cell.tagged .bp-tl-num { background: color-mix(in srgb, var(--bp-tag) 45%, var(--bp-panel)); }
-.bp-tl-cell.tagged.on { background: color-mix(in srgb, var(--bp-tag) 28%, var(--bp-accent-soft)); box-shadow: inset 0 0 0 2.5px var(--bp-accent), inset 0 0 0 5px var(--bp-tag); }
-.bp-tl-plain .bp-tl-cell.tagged .bp-tl-tag { height: 100%; opacity: 0.6; border-radius: var(--bp-r-xs); }
 .bp-c-colorhead .bp-pair { margin-left: 6px; }
 .bp-dot.clear { background: repeating-conic-gradient(color-mix(in srgb, var(--bp-ink) 26%, #fff) 0 25%, #fff 0 50%) 0 0 / 9px 9px; }
 /* ---- layout pass: nothing pokes out of its panel, nothing is cut off ---- */
-.bp-animview .bp-framebar { display: none; }
-.bp-compact, .bp-frames, .bp-palette-scroll, .bp-rail-tools { scrollbar-width: none !important; }
+.bp-compact, .bp-palette-scroll, .bp-rail-tools { scrollbar-width: none !important; }
 /* the simple layout's slim palette: the set's name gets the full width, its arrows sit under it */
 .bp-palette .bp-sets-head { flex-wrap: wrap; justify-content: center; }
 .bp-palette .bp-sets-name { order: -1; flex: 1 0 100%; }
 .bp-palette .bp-sets-arrow { flex: 1 1 40%; }
 /* a list that goes on fades out at the end instead of slicing a swatch in half */
 .bp-palette-scroll { -webkit-mask-image: linear-gradient(#000 calc(100% - 26px), transparent); mask-image: linear-gradient(#000 calc(100% - 26px), transparent); padding-bottom: 26px; }
-/* big buttons in a narrow window shrink to fit instead of leaving the screen */
-.bp-framebar { box-sizing: border-box; }
-.bp-frames { flex: 0 1 auto; min-width: 0; }
-/* messages stay clear of the timeline */
 .bp-c-colorhead { flex-wrap: wrap; }
 .bp-c-colorhead .bp-sets-head { flex: 1 0 100%; }
 /* the set's name gets a line of its own */

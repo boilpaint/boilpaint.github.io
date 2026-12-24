@@ -55,9 +55,10 @@ import { Popover } from './popover';
 import { SelectionOverlay } from './selection';
 import { FRAME_TAGS, TAG_COLORS, buildTimeline } from './timeline';
 import { looksReady, withoutLooks } from '../render/small';
-import { group, heading, panel, segment } from './dom';
+import { group, heading, panel, segment, setIcon, slider } from './dom';
+import { foldTab } from './fold-tab';
 import { linesGroup, type LinesHost } from './lines-panel';
-import { addMenu, drawingMenu, framesMenu, UI_MAX, UI_MIN, viewMenu, type FramesHost, type Layout, type Menu } from './menus';
+import { addMenu, drawingMenu, framesMenu, moreMenu, onionMenu, speedMenu, UI_MAX, UI_MIN, viewMenu, type FramesHost, type Layout, type Menu } from './menus';
 import { buildTopBar } from './topbar';
 import { celThumb, frameThumb, paintLayers } from '../storage/thumb';
 import { imageEraseMatrix } from '../model/image-erase';
@@ -95,6 +96,12 @@ const LAYOUT_KEY = 'boilpaint.layout.v1'; // 'simple' (rail + palette), 'compact
 const UI_SCALE_KEY = 'boilpaint.uiscale.v1';
 const HAND_KEY = 'boilpaint.hand.v1'; // 'left': tools on the right, colors on the left
 const FIT_MARGIN_PX = 13; // CSS px between the drawing and the panels around it
+/** Less room than this between the panels, and the small frame bar goes under them. */
+const DOCK_UNDER = 300;
+/** The frame bar's tab (14), the frame stepper over it (40), and 4 between them. */
+const STEPPER_ROOM = 58;
+/** So that the drawing ends above that tab without it (with the margin, FIT_MARGIN_PX). */
+const TAB_ROOM = 6;
 const DUP_OFFSET = 20; // canvas px a duplicate is nudged by
 const TAP_SLOP_PX = 6; // CSS px: a popover-dismissing press that moves less than this leaves no ink
 const HOLD_MS = FINGER_HOLD_MS; // pen held still this long at the start of a stroke picks a color instead (same as a finger)
@@ -252,18 +259,15 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
 
   // Frame strip (bottom): play, the frames, add, more.
   const frameBar = el('div', 'bp-framebar');
-  const playBtn = el('button', 'bp-fbtn bp-play');
-  playBtn.type = 'button';
+  const playBtn = iconButton('play', 'Play', 'bp-btn on');
   const frameList = el('div', 'bp-frames');
-  const addFrameBtn = el('button', 'bp-fbtn', '+');
-  addFrameBtn.type = 'button'; addFrameBtn.title = 'New frame after this one';
-  const dupFrameBtn = el('button', 'bp-fbtn bp-dupframe', '⧉');
-  dupFrameBtn.type = 'button'; dupFrameBtn.title = 'New frame, copying this one'; dupFrameBtn.setAttribute('aria-label', dupFrameBtn.title);
-  const moreFrameBtn = el('button', 'bp-fbtn', '⋯');
-  moreFrameBtn.type = 'button'; moreFrameBtn.title = 'Frame options';
-  const animViewBtn = el('button', 'bp-fbtn bp-animview-btn', '▴');
-  animViewBtn.type = 'button'; animViewBtn.title = 'Animation view'; animViewBtn.setAttribute('aria-label', 'Animation view');
-  frameBar.append(playBtn, frameList, addFrameBtn, dupFrameBtn, moreFrameBtn, animViewBtn);
+  const addFrameBtn = iconButton('plus', 'New frame after this one');
+  const dupFrameBtn = iconButton('copy', 'New frame, copying this one');
+  const moreFrameBtn = iconButton('more', 'More about frames');
+  let pulledUp = false;
+  const openTab = foldTab('the timeline', () => setAnimView(true), (by) => { if (by) pulledUp = by.y < 0; else if (pulledUp) setAnimView(true); });
+  openTab.set('bottom', true);
+  frameBar.append(openTab.root, playBtn, frameList, addFrameBtn, dupFrameBtn, moreFrameBtn);
 
   // ‹ 3/24 ›: steps through the frames from just under the canvas, where the pen already is.
   const stepper = el('div', 'bp-framestep');
@@ -341,7 +345,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     thumb: (f) => thumbPool.get(frameKeys[f]) ?? null,
     cel: (items) => celPics.get(items) ?? null,
     range: () => (animOf(full).range && frameCount(full) > 1 ? playRange(full) : null),
-    setRange: (r) => { stopPlay(); setAnimSetting({ range: r ?? undefined }); timeline.refresh(); },
+    setRange: (r) => { stopPlay(); setAnimSetting({ range: r ?? undefined }); },
     go: (f) => goFrame(f),
     pick: (id, f) => { stopPlay(); layersCtx.activate(id); goFrame(f); },
     settle: () => endSelection(true),
@@ -353,10 +357,16 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     addKey: () => addKey(),
     drawingMenu: (id, f, anchor) => openDrawingMenu(id, f, anchor),
     togglePlay: () => (playing ? stopPlay() : startPlay()),
+    step: (by) => goFrame(cur + by),
     add: () => addFrame(false),
     copy: () => addFrame(true, copyOnlyLayer),
     menu: (f, anchor) => openFrameMenu(f, anchor),
-    more: (anchor) => { if (popover.isFor(anchor)) { popover.close(); return; } stopPlay(); popover.open(anchor, framesMenu(framesHost).root, 'above'); },
+    showLayer: (id) => { const l = getLayer(p, id); if (l) commitProject(updateLayer(p, id, { visible: !l.visible })); },
+    onion: () => !!animOf(full).onion,
+    toggleOnion: () => setAnimSetting({ onion: !animOf(full).onion }),
+    speedMenu: (anchor) => openFramesMenu(anchor, () => speedMenu(framesHost)),
+    onionMenu: (anchor) => openFramesMenu(anchor, () => onionMenu(framesHost)),
+    more: (anchor, lines) => openFramesMenu(anchor, () => moreMenu(framesHost, lines)),
     leave: () => setAnimView(false),
   });
 
@@ -611,13 +621,11 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
   function refreshFrames(): void {
     const n = frameCount(full);
     const wasHidden = stepper.hidden;
-    stepper.hidden = n < 2 || playing;
+    stepper.hidden = n < 2 || playing || animView; // (the timeline has its own)
     stepLabel.textContent = `${cur + 1} / ${n}`;
     if (wasHidden !== stepper.hidden) requestAnimationFrame(() => { if (fitted) setView(fit()); else placeStepper(); }); // after setup; make room
-    playBtn.textContent = playing ? '❚❚' : '▶';
-    playBtn.title = playing ? 'Pause' : 'Play';
+    setIcon(playBtn, playing ? 'pause' : 'play', playing ? 'Pause' : 'Play');
     playBtn.disabled = !canPlay();
-    moreFrameBtn.disabled = false;
     addFrameBtn.disabled = dupFrameBtn.disabled = n >= MAX_ANIM_FRAMES;
     const key = `${n}`;
     if (key !== lastFramesKey) {
@@ -649,11 +657,13 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
   playBtn.addEventListener('click', () => (playing ? stopPlay() : startPlay()));
   addFrameBtn.addEventListener('click', () => addFrame(false));
   dupFrameBtn.addEventListener('click', () => addFrame(true, copyOnlyLayer));
-  moreFrameBtn.addEventListener('click', () => {
-    if (popover.isFor(moreFrameBtn)) { popover.close(); return; }
+  /** A menu about frames, over its button; tapped again it closes. */
+  function openFramesMenu(anchor: HTMLElement, menu: () => Menu): void {
+    if (popover.isFor(anchor)) { popover.close(); return; }
     stopPlay();
-    popover.open(moreFrameBtn, framesMenu(framesHost).root, 'above');
-  });
+    popover.open(anchor, menu().root, 'above');
+  }
+  moreFrameBtn.addEventListener('click', () => openFramesMenu(moreFrameBtn, () => framesMenu(framesHost)));
   refreshFrames();
 
   function setAnimView(on: boolean): void {
@@ -664,7 +674,6 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     refreshFrames();
     refit();
   }
-  animViewBtn.addEventListener('click', () => setAnimView(true));
 
   // Frame pictures for the timeline: drawn small with Canvas 2D, a few at a time, only while drawing has paused.
   function scheduleThumbs(delay = 250): void {
@@ -743,8 +752,6 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     endSelection(true);
     stopPlay();
     const n = frameCount(full);
-    const box = el('div', 'bp-panel bp-framemenu');
-    box.appendChild(el('div', 'bp-panel-title', `Frame ${f + 1} of ${n}, every layer`));
     const row = el('div', 'bp-frame-actions');
     const act = (label: string, fn: () => void, disabled = false) => {
       const b = el('button', 'bp-chip', label);
@@ -768,9 +775,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     act('Empty keyframe', () => { if (cur !== f) goFrame(f); addKey(); }, n < 2);
     act('Copy', () => { frameClip = copyFrame(full, f); say(`Frame ${f + 1} copied`); }, !full.layers.some(isAnimated));
     act('Paste over', () => { if (frameClip) commitFull(pasteFrame(full, f, frameClip)); }, !frameClip);
-    box.appendChild(row);
-    box.append(el('div', 'bp-row-label bp-sub', 'Color tag'), tagDots(f));
-    popover.open(anchor, box, 'above');
+    popover.open(anchor, panel(group(heading(`Frame ${f + 1} of ${n}, every layer`), row), group(heading('Color'), tagDots(f))), 'above');
   }
   /** The colors to mark frame f with. */
   function tagDots(f: number): HTMLElement {
@@ -797,8 +802,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     endSelection(true);
     const l = getLayer(full, id);
     if (l?.kind !== 'drawing') return;
-    const box = el('div', 'bp-panel bp-framemenu');
-    const row = el('div', 'bp-frame-actions');
+    const about: HTMLElement[] = [], row = el('div', 'bp-frame-actions');
     const act = (label: string, fn: () => void, disabled = false) => {
       const b = el('button', 'bp-chip', label);
       b.type = 'button';
@@ -807,11 +811,11 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
       row.appendChild(b);
     };
     if (!isAnimated(l)) {
-      box.append(el('div', 'bp-panel-title', l.name), el('p', 'bp-note', 'This layer is the same on every frame.'));
+      about.push(heading(l.name), el('p', 'bp-note', 'This layer is the same on every frame.'));
       act('Animate this layer', () => commitFull(setAnimated(full, id, true)), frameCount(full) < 2);
     } else {
       const r = runAt(l, f), items = l.frames[f], long = r.end - r.start;
-      box.appendChild(el('div', 'bp-panel-title', `${l.name}: ${r.blank ? '◇ empty keyframe' : '◆ keyframe'} on frame ${r.start + 1}${long > 1 ? `, holds to ${r.end}` : ''}`));
+      about.push(heading(`${l.name}: ${r.blank ? '◇ empty keyframe' : '◆ keyframe'} on frame ${r.start + 1}${long > 1 ? `, holds to ${r.end}` : ''}`));
       if (f > r.start) act('Empty keyframe here', () => commitFull(beginDrawing(full, id, f)));
       if (!r.blank && f > r.start) act('Copy of it here', () => commitFull(pasteRun(full, id, f, items.slice())));
       act('Copy', () => { celClip = items; say('Keyframe copied'); }, r.blank);
@@ -826,8 +830,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
       const filled = holdBlanks(full, id);
       if (filled !== full) act('Remove empty keyframes', () => commitFull(filled));
     }
-    box.appendChild(row);
-    popover.open(anchor, box, 'above');
+    popover.open(anchor, panel(group(...about, row)), 'above');
   }
 
   /** An empty keyframe on the layer you are on, here: nothing shows until the next keyframe, or until you draw on it. */
@@ -871,6 +874,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     p = atFrame(full, cur);
     deps.onChange(full);
     overlayDirty = true;
+    timeline.refresh();
   }
 
   /** Faint copies of the drawings before (red) and after (blue), fainter further away, drawn over the canvas while not playing. */
@@ -1424,7 +1428,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
       const asset = newId();
       deps.assets.putBlob?.(asset, s.blob);
       commitFull({ ...full, sound: sanitizeSound({ asset, name: soundName(f), duration: s.duration, offset: 0, volume: full.sound?.volume || 100 }), updatedAt: Date.now() });
-      say(frameCount(full) < 2 ? 'Sound added. Add frames to play it' : animView ? 'Sound added' : 'Sound added. Tap ▴ to see it in the timeline');
+      say(frameCount(full) < 2 ? 'Sound added. Add frames to play it' : animView ? 'Sound added' : 'Sound added. It shows in the timeline');
     } catch (e) {
       console.error('sound import failed', e);
       say(e instanceof SoundError ? e.message : 'That sound did not open');
@@ -1440,27 +1444,23 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     if (performance.now() - popover.dismissedAt < 500 || !full.sound) return;
     endSelection(true);
     stopPlay();
-    const box = el('div', 'bp-panel bp-framemenu bp-soundmenu');
     const put = (patch: Partial<Sound>) => { if (full.sound) commitFull({ ...full, sound: { ...full.sound, ...patch }, updatedAt: Date.now() }); };
-    const row = (label: string, lo: number, hi: number, step: number, value: number, show: (v: number) => string, set: (v: number) => void) => {
-      const r = el('label', 'bp-row'), i = el('input', 'bp-range'), out = el('span', 'bp-row-value', show(value));
-      i.type = 'range'; i.min = String(lo); i.max = String(hi); i.step = String(step); i.value = String(value);
-      i.addEventListener('input', () => { out.textContent = show(+i.value); });
-      i.addEventListener('change', () => set(+i.value)); // one undo step for each drag
-      r.append(el('span', 'bp-row-label', label), i, out);
-      box.appendChild(r);
-      return { i, out };
+    const bar = (label: string, lo: number, hi: number, step: number, value: number, show: (v: number) => string, set: (v: number) => void) => {
+      const b = slider(label, lo, hi, 0, () => {}, show);
+      b.input.step = String(step);
+      b.set(value); // after the step, which rounds it
+      b.input.addEventListener('change', () => set(+b.input.value)); // one undo step for each drag
+      return b;
     };
     const s = full.sound, len = frameCount(full) / animOf(full).fps, one = 1 / animOf(full).fps;
-    box.appendChild(el('div', 'bp-panel-title', `♪ ${s.name}`));
-    row('Volume', 0, 100, 1, s.volume, (v) => (v ? `${v}%` : 'Off'), (v) => put({ volume: v }));
+    const volume = bar('Volume', 0, 100, 1, s.volume, (v) => (v ? `${v}%` : 'Off'), (v) => put({ volume: v }));
     const at = (v: number) => (Math.abs(v) < 0.005 ? '0 s' : `${v > 0 ? '+' : '−'}${Math.abs(v).toFixed(2)} s`);
     // Shown the way it is heard: + starts the sound later, − skips its beginning.
-    const shift = row('Move', -s.duration, len, 0.01, -s.offset, at, (v) => put({ offset: -v }));
+    const shift = bar('Move', -s.duration, len, 0.01, -s.offset, at, (v) => put({ offset: -v }));
     const nudge = (d: number) => {
       if (!full.sound) return;
       const v = Math.max(-s.duration, Math.min(len, -full.sound.offset + d));
-      shift.i.value = String(v); shift.out.textContent = at(v);
+      shift.set(v);
       put({ offset: -v });
     };
     const acts = el('div', 'bp-frame-actions');
@@ -1474,8 +1474,9 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     act('1 frame ▶', () => nudge(one), true);
     act('Change…', () => soundInput.click());
     act('Remove', () => commitFull({ ...full, sound: undefined, updatedAt: Date.now() }));
-    box.append(acts, el('div', 'bp-row-label bp-sub', `Color for frame ${f + 1}`), tagDots(f));
-    popover.open(anchor, box, 'above');
+    const name = heading(s.name);
+    name.classList.add('bp-typed');
+    popover.open(anchor, panel(group(name, volume.row, shift.row, acts), group(heading(`Color for frame ${f + 1}`), tagDots(f))), 'above');
   }
   /** A new drawing made for a photo: the picture goes under the drawing layer, which stays the one you draw on. */
   async function importStartPicture(f: Blob): Promise<boolean> {
@@ -2373,16 +2374,18 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     for (const k of ['l', 'r'] as const) {
       if (side[k]) shell.style.setProperty(`--bp-side-${k}`, `${side[k]}px`); else shell.style.removeProperty(`--bp-side-${k}`);
     }
-    // The side panels end above the docked timeline, however tall it is and whatever the button size.
-    const dockH = animView && !focus ? timeline.root.getBoundingClientRect().height : 0;
-    if (dockH > 0) shell.style.setProperty('--bp-dock', `${dockH / z + 20}px`);
+    // Between the panels there may be no room for the small frame bar (a phone): it goes under them then, like the timeline.
+    const free = freeArea(), docked = !animView && !focus && (free.r - free.l) / z < DOCK_UNDER;
+    shell.classList.toggle('bp-docked', docked);
+    // The side panels end above what is docked under them, however tall it is and whatever the button size.
+    const dockH = focus ? 0 : animView ? timeline.root.getBoundingClientRect().height : docked ? frameBar.getBoundingClientRect().height : 0;
+    if (dockH > 0) shell.style.setProperty('--bp-dock', `${dockH / z + 16}px`);
     else shell.style.removeProperty('--bp-dock');
     const { s, l, r, bottom } = freeArea();
-    // In the studio layout the frame strip sits under the canvas area, between the sidebars.
-    const sided = layout !== 'simple' && !focus;
-    frameBar.style.left = sided ? `${(l + r) / 2 / z}px` : ''; // the strip is zoomed with the buttons, so its own lengths count in zoomed px
-    frameBar.style.maxWidth = sided ? `${Math.max(160, r - l - 24) / z}px` : '';
-    const room = stepper.hidden ? 0 : 44 * z; // the frame stepper's row
+    // The small frame bar sits under the canvas area, between the panels (it is zoomed with the buttons, so its own lengths count in zoomed px).
+    frameBar.style.left = docked ? '' : `${(l + r) / 2 / z}px`;
+    frameBar.style.maxWidth = docked ? '' : `${(r - l) / z - 16}px`;
+    const room = (stepper.hidden ? TAB_ROOM : STEPPER_ROOM) * z;
     const area = { l: l * dpr, t: 0, r: Math.max(l + 100, r) * dpr, b: Math.max(100, s.height - bottom - room) * dpr };
     const blocks = (focus ? [] : [topBar.left, topBar.right]).map((e) => {
       const b = e.getBoundingClientRect();
@@ -2391,12 +2394,12 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     return (lastFit = fitClear(p.width, p.height, area, blocks, FIT_MARGIN_PX * dpr));
   }
 
-  /** The frame stepper sits centered over the free canvas area, just above the frame strip. */
+  /** The frame stepper sits centered over the free canvas area, above the frame bar and its tab. */
   function placeStepper(): void {
     if (stepper.hidden) return;
     const { l, r, bottom } = freeArea(), z = uiScale / 100;
     stepper.style.left = `${(l + r) / 2 / z}px`;
-    stepper.style.bottom = `${bottom / z + 8}px`;
+    stepper.style.bottom = `${bottom / z + STEPPER_ROOM - 40}px`;
   }
 
   /** The stage's free space (CSS px from its edges) between the side panels and above the frame strip. */

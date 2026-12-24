@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import { deleteFrame, insertFrame, insertFrameAt, insertHold, moveFrame, sanitizeAnim, setAnimated, storeFrame, atFrame } from '../../src/model/anim';
-import { beginDrawing, deleteRun, endHere, holdBlanks, isHeld, moveEdge, onionRuns, pasteRun, playFrameAt, playRange, repeatToEnd, runAt, runsOf, setExposure, slideRun } from '../../src/model/cels';
+import { beginDrawing, deleteRun, endHere, evenHold, holdBlanks, isHeld, moveEdge, onionRuns, pasteRun, playFrameAt, playRange, repeatToEnd, runAt, runsOf, setExposure, slideRun } from '../../src/model/cels';
 import { appendItem, createProject } from '../../src/model/project';
 import { peelTape } from '../../src/model/peel';
 import { openBoilFile, saveBoilFile } from '../../src/storage/file';
@@ -212,5 +212,17 @@ describe('saving, opening, peeling', () => {
     expect(low.frames.slice(0, 3).map((f) => f.length)).toEqual([1, 1, 1]);
     expect(top.frames[0]).toBe(top.frames[2]);
     expect([top.frames[0].length > 0, top.frames[3].length]).toEqual([true, 0]);
+  });
+});
+
+describe('on 1s, 2s or 3s', () => {
+  const hold = (row: string) => evenHold(make(row).layers[0] as A);
+  test('how long each keyframe lasts, when they all last the same', () => {
+    expect([hold('abcd'), hold('a-b-c-'), hold('a--b--')]).toEqual([1, 2, 3]);
+  });
+  test('the last one holds to the end, however long that is', () => { expect([hold('a-b-c'), hold('a--b--c-'), hold('a-b-c-----')]).toEqual([2, 3, 2]); });
+  test('0 when they differ, or with a single keyframe', () => { expect([hold('a-b--c-'), hold('ab-c'), hold('a--')]).toEqual([0, 0, 0]); });
+  test('it says what was just set', () => {
+    for (const k of [1, 2, 3]) expect(evenHold(setExposure(make('a---b---c---d---'), ['L0'], k)!.layers[0] as A)).toBe(k);
   });
 });
