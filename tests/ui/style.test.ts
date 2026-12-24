@@ -5,7 +5,7 @@ import { contrast, SCHEME_IDS, schemeVars } from '../../src/ui/theme';
 // The controls grew one at a time once, to 13 corner sizes and 8 text sizes. style.css has one small set now, and this
 // keeps it: a size that isn't in the set needs a reason, and a line below.
 
-const css = readFileSync('src/ui/style.css', 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+const sheet = readFileSync('src/ui/style.css', 'utf8'), css = sheet.replace(/\/\*[\s\S]*?\*\//g, '');
 const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((m) => ({
   sel: m[1].trim().replace(/\s+/g, ' '),
   decls: m[2].split(';').map((d) => d.trim()).filter(Boolean).map((d): [string, string] => [d.slice(0, d.indexOf(':')).trim(), d.slice(d.indexOf(':') + 1).trim()]),
@@ -17,6 +17,10 @@ const every = (allowed: string[]) => (v: string) => v.replace(/\s*\/\s*/g, ' ').
 const variable = (name: string) => rules.find((r) => r.sel === ':root')!.decls.find(([p]) => p === name)?.[1];
 
 describe('one set of sizes', () => {
+  test('every comment is closed, so none swallows a rule', () => {
+    expect((sheet.match(/\/\*[\s\S]*?\*\//g) ?? []).filter((c) => c.includes('{')).map((c) => c.slice(0, 80))).toEqual([]);
+    expect(css.split('{').length).toBe(css.split('}').length);
+  });
   test('the set', () => {
     expect(['--bp-r', '--bp-r-in', '--bp-r-xs'].map(variable)).toEqual(['16px', '10px', '4px']);
     expect(['--bp-g1', '--bp-g2', '--bp-g3'].map(variable)).toEqual(['4px', '8px', '12px']);

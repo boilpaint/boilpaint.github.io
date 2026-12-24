@@ -4,6 +4,7 @@ import type { BrushId } from '../model/types';
 import { colorWheel } from './color-wheel';
 import { ICONS } from './icons';
 import type { SavedBrush } from './saved-brushes';
+import { movingLines, type LinesHost } from './lines-panel';
 import { buildLayersPanel, type LayersCtx } from './layers-panel';
 import { colorPair, colorSetView } from './palette-panel';
 import type { CurveHost } from './pressure-ui';
@@ -42,6 +43,7 @@ export interface StudioHost {
   setColor(c: string): void;
   recent(): string[];
   curve: CurveHost;
+  lines: LinesHost;
   layers: LayersCtx;
   /** The sidebars changed size or folded: the canvas may refit. */
   layoutChanged(): void;
@@ -64,6 +66,8 @@ export interface Studio {
   /** The color scheme changed: redraw everything drawn on a canvas (samples, pressure curve). */
   refreshTheme(): void;
   refreshLayers(): void;
+  /** How wide the panel at the left and right edge of the screen is (0: folded, or over the canvas). */
+  widths(): { l: number; r: number };
   /** Re-apply sizes and fold arrows (after left/right swap). */
   relayout(): void;
   dispose(): void;
@@ -234,7 +238,8 @@ export function buildStudio(host: StudioHost): Studio {
   const propTitle = el('span');
   const propSec = section('prop', 'Settings', propBox);
   propSec.querySelector('.bp-sec-title')!.replaceChildren(propTitle);
-  panels.append(subSec, propSec);
+  const lines = movingLines(host.lines), linesSec = section('lines', 'Moving lines', lines.root);
+  panels.append(subSec, propSec, linesSec);
   const leftInner = el('div', 'bp-side-split');
   leftInner.append(toolCol, panels);
   L.body.appendChild(leftInner);
@@ -394,6 +399,8 @@ export function buildStudio(host: StudioHost): Studio {
     renderSaved();
     renderList();
     renderProp();
+    linesSec.hidden = !isBrush(t);
+    lines.refresh();
   }
 
   // ---------- right: color wheel, color sets, recent, layers ----------
@@ -451,6 +458,11 @@ export function buildStudio(host: StudioHost): Studio {
     refreshTheme: () => { listKey = ''; propKey = ''; renderList(); renderProp(); },
     refreshLayers: () => layers.refresh(),
     relayout: () => { L.apply(); R.apply(); },
+    widths: () => {
+      const w = (side: 'left' | 'right') => (narrow() || saved[`${side}Folded`] ? 0 : saved[side]);
+      const swapped = !!L.root.parentElement?.classList.contains('bp-lefty');
+      return swapped ? { l: w('right'), r: w('left') } : { l: w('left'), r: w('right') };
+    },
     dispose: () => {
       window.removeEventListener('resize', onResize);
       window.removeEventListener('pointerup', stopInteract);

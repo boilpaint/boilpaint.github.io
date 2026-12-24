@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import { hexToRgb, hsvToRgb, pushRecent, rgbToHex, rgbToHsv } from '../../src/ui/palette-panel';
-import { DEFAULT_SETTINGS, SETTINGS_KEY, loadSettings, rememberedBrush, settingsKeyFor, RepaintGate, sampleColor, sizeToSlider, sliderToSize } from '../../src/ui/tools';
+import { DEFAULT_SETTINGS, RAIL_SLOTS, SETTINGS_KEY, loadSettings, rememberedBrush, settingsKeyFor, RepaintGate, sampleColor, sizeToSlider, sliderToSize } from '../../src/ui/tools';
 
 const mem = (v: string | null) => ({ getItem: (k: string) => (k === SETTINGS_KEY ? v : null) });
 
@@ -133,4 +133,8 @@ describe('which settings a tool uses', () => {
     const s = loadSettings({ getItem: () => JSON.stringify({ pen: { size: 9 } }) });
     expect(s.fill.boil).toEqual(DEFAULT_SETTINGS.fill.boil);
   });
+});
+
+test('Simple has every tool on its rail, Select too (it left the top bar)', () => {
+  expect(RAIL_SLOTS).toEqual(['brush', 'eraser', 'fill', 'lasso', 'eyedropper', 'shape', 'select']);
 });

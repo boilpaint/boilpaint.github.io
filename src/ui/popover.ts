@@ -1,3 +1,5 @@
+const UNDER_W = 288;
+
 /** One floating popover at a time, positioned next to an anchor inside a host element. Closes on outside press. */
 export class Popover {
   private box: HTMLElement | null = null;
@@ -15,7 +17,7 @@ export class Popover {
   get isOpen(): boolean { return this.box !== null; }
   isFor(anchor: HTMLElement): boolean { return this.anchor === anchor; }
 
-  /** `under`: the box takes this element's left edge and width, close below it (a menu of the top bar). */
+  /** `under`: the box is as wide as this element and sits under it (a menu of the top bar), or a little wider where that is too narrow for a menu. */
   open(anchor: HTMLElement, content: HTMLElement, side: 'right' | 'left' | 'below' | 'above', onClose?: () => void, under?: HTMLElement): void {
     this.close();
     const box = document.createElement('div');
@@ -46,7 +48,7 @@ export class Popover {
   private place(side: 'right' | 'left' | 'below' | 'above'): void {
     const box = this.box!, under = this.under?.getBoundingClientRect(), a = under ?? this.anchor!.getBoundingClientRect(), h = this.host.getBoundingClientRect();
     const z = this.zoom(), gap = 8 * z, pad = 8; // the box grows with the buttons, so its own lengths count in zoomed px
-    if (under) box.style.width = `${Math.min(under.width, h.width - 2 * pad) / z}px`;
+    if (under) box.style.width = `${Math.min(Math.max(under.width, UNDER_W * z), h.width - 2 * pad) / z}px`;
     // A menu above or below its button never covers it: a tall one scrolls in the room there is.
     const room = side === 'above' ? a.top - h.top - gap - pad : side === 'below' ? h.bottom - a.bottom - gap - pad : h.height - 2 * pad;
     box.style.maxHeight = `${Math.max(160, room) / z}px`;

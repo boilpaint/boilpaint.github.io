@@ -32,6 +32,7 @@ export interface Compact {
   refreshColor(): void;
 }
 
+export const COMPACT_W = 212;
 type Slot = ToolId | Exclude<BrushGroup, 'drawing'>;
 /** The brush groups with one slot each, wearing the brush last used from it. */
 const WORN = BRUSH_GROUPS.filter((g): g is Exclude<BrushGroup, 'drawing'> => g !== 'drawing');

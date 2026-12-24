@@ -103,9 +103,9 @@ function rangeRow(label: string, min: number, max: number, value: number, show: 
 }
 
 /** Opens the panel; the returned function re-reads the project (call it when the project changes from outside). */
-export function openLayersPanel(anchor: HTMLElement, ctx: LayersCtx, side: 'below' | 'left' | 'right' = 'below'): () => void {
+export function openLayersPanel(anchor: HTMLElement, ctx: LayersCtx, side: 'below' | 'left' | 'right' = 'below', under?: HTMLElement): () => void {
   const { box, refresh } = buildLayersPanel(ctx);
-  ctx.popover.open(anchor, box, side, () => ctx.preview(null));
+  ctx.popover.open(anchor, box, side, () => ctx.preview(null), under);
   return refresh;
 }
 

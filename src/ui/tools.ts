@@ -55,8 +55,8 @@ export const NO_PRESSURE_BRUSHES: BrushId[] = ['tape', 'stitch', 'staple', 'coff
 /** Brushes whose opacity doesn't follow the pen. */
 export const evenOpacity = (b: SettingsKey): boolean => b === 'pixel' || isMaterial(b) || isLookBrush(b);
 /** What the rail shows: one slot for all brushes (it wears the current brush), then the other tools. */
-export type RailSlot = 'brush' | 'eraser' | 'fill' | 'lasso' | 'eyedropper' | 'shape';
-export const RAIL_SLOTS: RailSlot[] = ['brush', 'eraser', 'fill', 'lasso', 'eyedropper', 'shape'];
+export type RailSlot = 'brush' | 'eraser' | 'fill' | 'lasso' | 'eyedropper' | 'shape' | 'select';
+export const RAIL_SLOTS: RailSlot[] = ['brush', 'eraser', 'fill', 'lasso', 'eyedropper', 'shape', 'select'];
 /** The boils to choose from for ink: the shader effects, and Reshuffle. A modifier's edge can only move. */
 export const BOIL_CHOICES: BoilType[] = [...BOIL_TYPES.slice(0, 4), 'reshuffle', ...BOIL_TYPES.slice(4)];
 const EDGE_BOILS: BoilType[] = ['boil', 'wiggle', 'scratch', 'shake', 'none'];
