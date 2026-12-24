@@ -1,20 +1,21 @@
 import { expandStickers } from '../model/sticker';
 import { paintLayers } from '../storage/thumb';
 import { frameCount, isAnimated, layerHasContent } from '../model/anim';
+import { isLookItem, plainItem } from '../model/looks';
 import { addDrawingLayer, duplicateLayer, getLayer, mergeDown, mergeDownBlocker, moveLayer, removeLayer, updateLayer } from '../model/project';
-import { isPicture, type Layer, type Project } from '../model/types';
+import { isPicture, MAX_VIDEOS, type Layer, type LayerFx, type Project } from '../model/types';
+import { videosIn } from '../model/video';
 import { drawItem, type AssetCache } from '../render/brushes';
+import { looksReady, paintLayerLooks, withoutLooks } from '../render/small';
+import { effectsList, type EffectsCtx } from './effects';
 import type { Popover } from './popover';
 import { BOIL_LABELS, BOIL_TYPES, MAX_STRENGTH, chips, el } from './tools';
 
 export const MAX_LAYERS = 20;
 
-export interface LayersCtx {
+export interface LayersCtx extends EffectsCtx {
   popover: Popover;
   assets: AssetCache;
-  project(): Project;
-  /** An edit: pushes an undo step. */
-  commit(p: Project): void;
   /** Make a layer the active one (a project change, but not an undo step). */
   activate(id: string): void;
   /** Animate a drawing layer (its drawing goes on every frame) or make it still (it keeps the frame shown). */
@@ -27,8 +28,29 @@ const THUMB = 44;
 const eyeSvg = (more: string) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>${more}</svg>`;
 const EYE = eyeSvg(''), EYE_OFF = eyeSvg('<path d="M4 20 20 4"/>');
 
+/** The button that shows or hides something: open eye or crossed out. */
+function eyeButton(on: boolean, label: string): HTMLButtonElement {
+  const b = button(label, '', 'bp-lay-eye');
+  b.innerHTML = on ? EYE : EYE_OFF;
+  b.classList.toggle('off', !on);
+  return b;
+}
+
 // Thumbnails are cached per content (items array / bitmap), so opacity or name edits never redraw them.
 const thumbCache = new WeakMap<object, OffscreenCanvas>();
+const changedCache = new WeakMap<LayerFx, { from: OffscreenCanvas; to: OffscreenCanvas }>();
+
+/** A layer's thumbnail with its effects, as on the first frame; null while they can't be painted yet. */
+function changedThumb(p: Project, l: Layer, plain: OffscreenCanvas): OffscreenCanvas | null {
+  const hit = changedCache.get(l.fx!);
+  if (hit?.from === plain) return hit.to;
+  if (!looksReady({ ...p, layers: [{ ...l, visible: true, opacity: 1 }] })) return null;
+  const c = new OffscreenCanvas(plain.width, plain.height), g = c.getContext('2d')!;
+  g.drawImage(plain, 0, 0);
+  paintLayerLooks(g, l, THUMB / Math.max(p.width, p.height), { k: THUMB / 1920 });
+  changedCache.set(l.fx!, { from: plain, to: c });
+  return c;
+}
 
 function thumbnail(p: Project, l: Layer, assets: AssetCache): OffscreenCanvas | null {
   // Drawing layers key on their items; image layers on the layer itself (transform and size matter, bitmaps are shared by duplicates).
@@ -41,9 +63,14 @@ function thumbnail(p: Project, l: Layer, assets: AssetCache): OffscreenCanvas | 
   const c = new OffscreenCanvas(w, h);
   const g = c.getContext('2d')!;
   if (l.kind === 'sticker') {
-    paintLayers(g, expandStickers({ ...p, layers: [{ ...l, start: undefined, path: undefined }] }, 0), s, w, h, assets);
+    const own = expandStickers({ ...p, layers: [{ ...l, start: undefined, path: undefined, fx: undefined }] }, 0), ready = looksReady(own);
+    paintLayers(g, ready ? own : withoutLooks(own), s, w, h, assets);
+    if (!ready) return c; // drawn again when the list is
   } else if (l.kind === 'drawing') {
-    for (const it of l.items) drawItem(g, { ...it, transform: it.transform.map((v) => v * s) as typeof it.transform }, assets);
+    for (const it0 of l.items) {
+      const it = isLookItem(it0) ? plainItem(it0, it0.color, 90) : it0; // a modifier as an outline
+      drawItem(g, { ...it, transform: it.transform.map((v) => v * s) as typeof it.transform }, assets);
+    }
   } else {
     const [a, b, cc, d, e, f] = l.transform;
     g.setTransform(a * s, b * s, cc * s, d * s, e * s, f * s);
@@ -78,7 +105,7 @@ function rangeRow(label: string, min: number, max: number, value: number, show: 
 /** Opens the panel; the returned function re-reads the project (call it when the project changes from outside). */
 export function openLayersPanel(anchor: HTMLElement, ctx: LayersCtx, side: 'below' | 'left' | 'right' = 'below'): () => void {
   const { box, refresh } = buildLayersPanel(ctx);
-  ctx.popover.open(anchor, box, side);
+  ctx.popover.open(anchor, box, side, () => ctx.preview(null));
   return refresh;
 }
 
@@ -87,9 +114,10 @@ export function buildLayersPanel(ctx: LayersCtx): { box: HTMLElement; refresh():
   const box = el('div', 'bp-panel bp-layers');
   box.appendChild(el('div', 'bp-panel-title', 'Layers'));
   const list = el('div', 'bp-lay-list');
+  const effects = effectsList(ctx, eyeButton);
   const extra = el('div', 'bp-lay-extra');
   const actions = el('div', 'bp-lay-actions');
-  box.append(list, extra, actions);
+  box.append(list, effects.root, extra, actions);
   let confirmDelete: string | null = null;
   let renaming: string | null = null;
 
@@ -99,6 +127,7 @@ export function buildLayersPanel(ctx: LayersCtx): { box: HTMLElement; refresh():
     const p = ctx.project();
     list.replaceChildren();
     for (let i = p.layers.length - 1; i >= 0; i--) list.appendChild(layerRow(p, p.layers[i]));
+    effects.show(getLayer(p, p.activeLayerId));
     renderExtra(p);
     renderActions(p);
   }
@@ -110,12 +139,18 @@ export function buildLayersPanel(ctx: LayersCtx): { box: HTMLElement; refresh():
 
     const thumb = el('canvas', 'bp-lay-thumb');
     thumb.width = THUMB; thumb.height = THUMB;
-    const src = thumbnail(p, l, ctx.assets);
-    if (src) thumb.getContext('2d')!.drawImage(src, (THUMB - src.width) / 2, (THUMB - src.height) / 2);
+    const paint = (c: OffscreenCanvas) => { const g = thumb.getContext('2d')!; g.clearRect(0, 0, THUMB, THUMB); g.drawImage(c, (THUMB - c.width) / 2, (THUMB - c.height) / 2); };
+    const draw = (): boolean => {
+      const src = thumbnail(p, l, ctx.assets);
+      if (!src) return false;
+      paint(src);
+      const change = (): void => { const c = changedThumb(p, l, src); if (c) paint(c); else window.setTimeout(() => { if (thumb.isConnected) change(); }, 300); };
+      if (l.fx) change();
+      return true;
+    };
+    if (!draw() && isPicture(l)) void ctx.assets.ensure?.([l.asset]).then(() => { if (thumb.isConnected) draw(); }); // a video's picture on this frame
 
-    const eye = button(l.visible ? 'Hide layer' : 'Show layer', '', 'bp-lay-eye');
-    eye.innerHTML = l.visible ? EYE : EYE_OFF;
-    eye.classList.toggle('off', !l.visible);
+    const eye = eyeButton(l.visible, l.visible ? 'Hide layer' : 'Show layer');
     eye.addEventListener('click', (e) => { e.stopPropagation(); edit((q) => updateLayer(q, l.id, { visible: !l.visible })); });
 
     const handle = el('div', 'bp-lay-handle', '⋮⋮');
@@ -289,8 +324,9 @@ export function buildLayersPanel(ctx: LayersCtx): { box: HTMLElement; refresh():
     const add = button(full ? 'Layer limit reached' : 'Add drawing layer', '+ Layer');
     add.disabled = full;
     add.addEventListener('click', () => edit((q) => addDrawingLayer(q)));
-    const dup = button('Duplicate layer', 'Duplicate');
-    dup.disabled = full || !l || l.kind === 'video'; // one video per drawing
+    const tooMany = l?.kind === 'video' && videosIn(p).length >= MAX_VIDEOS;
+    const dup = button(tooMany ? `At most ${MAX_VIDEOS} videos` : 'Duplicate layer', 'Duplicate');
+    dup.disabled = full || !l || tooMany;
     dup.addEventListener('click', () => l && edit((q) => duplicateLayer(q, l.id)));
     const blocker = l ? mergeDownBlocker(p, l.id) : 'No layer';
     const merge = button(blocker ?? 'Merge down', 'Merge down');

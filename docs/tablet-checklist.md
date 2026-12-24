@@ -85,6 +85,18 @@ The app lives at https://johnnyhjhj.github.io/boilpaint/
 - [ ] **Export** an MP4 and a GIF of a video drawing with Print & scan on. Both show the footage, your lines and the shifting sheets.
 - [ ] **Storage:** import a clip, undo it, then go back to the drawings list and reopen the drawing. It opens quickly and still works.
 
+## 4g. Picture window, Modify and Materials
+- [ ] **Two videos:** in a drawing that has a video, import another one with the picture button and pick **Under it**.
+- [ ] **Scissors:** Lasso > **Modify** > **Scissors**, then draw a loop on the top video. The other one shows through and keeps playing. Try the edges: Clean, Soft, White rim, Torn.
+- [ ] **Modify brushes:** paint with Halftone, Photocopy and On paper. What is under the pen changes while you draw, and the line keeps up with the pen. (The first time you use one, it may take a moment to appear.)
+- [ ] **Cut-out:** loop a piece with the lasso, then drag it somewhere else. It keeps playing there.
+- [ ] **One clip, two looks:** in Layers, tap **Duplicate** on a video, give the top one a Halftone effect, and cut a window in it. Color inside, dots outside.
+- [ ] **Effects:** Layers > a layer > **+ Effect** > Two inks. Set **Over the frames** to Random and play. Then pick By hand, go to a few frames and move a slider on each: the setting jumps there and stays until the next one.
+- [ ] **Taking turns:** add two more effects to that layer and set **On each frame** to **One, in turn**: every frame gets a different one.
+- [ ] **Materials:** try Paint splatter, Thick acrylic, Sequins, Candy and Yarn. Then Lasso > **Materials**: the loop fills up. Boil > **Reshuffle** moves the pieces around.
+- [ ] **Print & scan:** in the Paper menu, set Sheet edge to **Filled in** and play. The sheet shifts and tilts, and no gray shows at the edges.
+- [ ] **Speed:** play a drawing with two videos and a few effects. If it stutters, write down which effect. The exported video should be smooth either way.
+
 ## 5. Updates
 When I improve the app, you get the new version like this:
 - [ ] Close the app fully (swipe it away from recent apps) and reopen it while online. It updates in the background; the new version shows on the next open, so close it fully and reopen it once more to see the change.

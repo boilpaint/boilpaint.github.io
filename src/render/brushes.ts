@@ -1,6 +1,9 @@
+import { isLookBrush } from '../model/looks';
+import { isMaterial } from '../model/mixed-media';
 import { mulberry32 } from '../model/rng';
-import { drawMixedBrush, drawMixedFill, drawTapeCut } from './mixed';
+import { drawMixedBrush, drawMixedFill, drawTapeCut, live } from './mixed';
 import { drawTorn, isTorn } from './torn';
+import { drawMaterial } from './materials';
 import type { BrushId, FillItem, Item, Mat2D } from '../model/types';
 
 /** Decoded pictures by asset id. `ensure` (when present) loads ids that are decoded on demand, such as video frames. */
@@ -83,8 +86,9 @@ function layered(
   ctx: Ctx, local: [number, number, number, number], opacity: number,
   draw: (s: Ctx, b: Bounds) => void, mask?: (s: Ctx, b: Bounds) => void,
 ): void {
-  const b = deviceBounds(ctx, local);
+  const b = deviceBounds(ctx, local), only = live.area;
   if (!b) return;
+  if (only) { b[0] = Math.max(b[0], only[0]); b[1] = Math.max(b[1], only[1]); b[2] = Math.min(b[2], only[2]); b[3] = Math.min(b[3], only[3]); if (b[2] <= b[0] || b[3] <= b[1]) return; }
   const [x0, y0, x1, y1] = b;
   const sc = scratch('layer', ctx.canvas.width, ctx.canvas.height);
   const s = sc.getContext('2d')!;
@@ -192,10 +196,10 @@ function capsule(ctx: Ctx, x0: number, y0: number, r0: number, x1: number, y1: n
  * current fillStyle. Opacity changes are drawn so each piece replaces what is under it ('copy' inside its own shape)
  * instead of piling up, so the joins never darken. `ctx` must be a layer of its own (a scratch or the live preview).
  */
-export function pressurePath(ctx: Ctx, pts: number[], size: number, pr: Press): void {
+export function pressurePath(ctx: Ctx, pts: number[], size: number, pr: Press, grow = 0): void {
   const n = pts.length / 2;
   if (n === 0) return;
-  const r = (i: number) => Math.max(size * at(pr.w, i), 0.5) / 2;
+  const r = (i: number) => (grow ? Math.max(0, (size * at(pr.w, i)) / 2 + grow) : Math.max(size * at(pr.w, i), 0.5) / 2);
   const varyAlpha = !!pr.a?.length;
   const piece = (i: number) => { // capsule from point i-1 (or i itself, for the first) to point i
     const j = Math.max(0, i - 1);
@@ -533,6 +537,7 @@ function drawFill(ctx: Ctx, it: Extract<Item, { kind: 'fill' }>, assets: AssetCa
 
 /** Draw one item onto the (identity-based, 1:1) raster canvas. Erase items cut with destination-out. */
 export function drawItem(ctx: OffscreenCanvasRenderingContext2D, it: Item, assets: AssetCache): void {
+  if (it.kind !== 'erase' && it.kind !== 'fill' && isLookBrush(it.brush)) return; // modifiers have no ink of their own
   if (it.kind === 'stroke' && isTorn(it.brush)) { drawTorn(ctx, [it], [], 'all', assets, it); return; }
   if (it.kind === 'shape' && isTorn(it.brush)) {
     const { shape: _s, a: _a, b: _b, ...rest } = it;
@@ -541,6 +546,13 @@ export function drawItem(ctx: OffscreenCanvasRenderingContext2D, it: Item, asset
   }
   ctx.save();
   const t = it.transform as Mat2D;
+  if ((it.kind === 'stroke' || it.kind === 'shape') && isMaterial(it.brush)) {
+    ctx.setTransform(...t);
+    if (it.kind === 'stroke') drawMaterial(ctx, it);
+    else { const { shape, a, b, ...rest } = it; drawMaterial(ctx, { ...rest, kind: 'stroke', ...(shape === 'line' ? {} : { closed: true as const }), points: shapePoints(shape, a, b) }); }
+    ctx.restore();
+    return;
+  }
   // Pixel items snap the translation to whole pixels so stamps stay crisp. fillRect ignores
   // imageSmoothingEnabled, so rotated or scaled pixel items are still anti-aliased (accepted).
   const isPixel = (it.kind === 'stroke' || it.kind === 'shape') && it.brush === 'pixel';

@@ -1,5 +1,6 @@
 import { expect, test } from 'vitest';
 import { planExport } from '../../src/export/mp4';
+import { layerLook, setFx } from '../../src/model/looks';
 import { createProject } from '../../src/model/project';
 
 const proj = (width: number, height: number) => createProject({ name: 'T', width, height, background: '#ffffff' });
@@ -20,6 +21,15 @@ test('bitrate is clamped', () => {
   expect(planExport(proj(4096, 4096), 6).bitrate).toBe(12e6);
   expect(planExport(proj(1080, 1920), 6).bitrate).toBe(Math.round(1080 * 1920 * 24 * 0.12));
   expect(Number.isInteger(planExport(proj(1081, 1921), 6).bitrate)).toBe(true); // mediabunny's Quality rejects fractional bitrates
+});
+
+test('dots and grain get twice the bitrate, up to 18 Mbps', () => {
+  const p = proj(1080, 1920), id = p.layers[0].id;
+  const dots = (w: number, h: number, off?: true) => setFx({ ...p, width: w, height: h }, id, { list: [{ ...layerLook('halftone', 'x', w, h, '#000000', '#ffffff'), ...(off ? { off } : {}) }] });
+  expect(planExport(dots(1080, 1920), 6).bitrate).toBe(Math.round(1080 * 1920 * 24 * 0.24));
+  expect(planExport(dots(4096, 4096), 6).bitrate).toBe(18e6);
+  expect(planExport(dots(1080, 1920, true), 6).bitrate).toBe(planExport(p, 6).bitrate); // switched off: nothing to keep sharp
+  expect(planExport(dots(1080, 1920), 600).bitrate).toBeLessThanOrEqual((300e6 * 8) / 600); // the file still has to fit
 });
 
 test('default 6 s is 16 loops', () => {

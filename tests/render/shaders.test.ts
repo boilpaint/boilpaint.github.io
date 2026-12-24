@@ -17,7 +17,7 @@ describe('boil types', () => {
   });
 });
 
-test('quad shader declares the scan uniforms', async () => {
-  const { QUAD_FS } = await import('../../src/render/shaders');
-  for (const u of ['uScanK', 'uSheet', 'uEdge', 'uSheetOn', 'uBed']) expect(QUAD_FS).toContain(`uniform`), expect(QUAD_FS).toContain(u);
+test('the quad shader takes every paper and scan setting', async () => {
+  const { QUAD_FS, QUAD_VS, uniformsIn } = await import('../../src/render/shaders');
+  expect(uniformsIn(QUAD_VS, QUAD_FS).sort()).toEqual(['uBed', 'uCanvasSize', 'uDust', 'uDustOn', 'uEdge', 'uFill', 'uPaper', 'uPaperK', 'uPaperOff', 'uPaperSize', 'uScanK', 'uSheet', 'uSheetOn', 'uTape', 'uTapeM', 'uTapeOn', 'uTex', 'uToClip']);
 });

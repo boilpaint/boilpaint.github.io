@@ -22,6 +22,24 @@ describe('changedBox', () => {
   it('runs that swap places touch both', () => {
     expect(changedBox([{ key: 'a', bounds: A }, { key: 'b', bounds: B }], [{ key: 'b', bounds: B }, { key: 'a', bounds: A }])).toEqual([0, 0, 30, 30]);
   });
+
+  const box: Box = [5, 5, 40, 40], m = { key: 'm', bounds: box, area: { box, reach: 4 } };
+  it('a change under a modifier shows as far as the modifier reads', () => {
+    expect(changedBox([m], [m])).toBeNull();
+    expect(changedBox([m], [m], [0, 0, 3, 3])).toEqual([0, 0, 7, 7]);
+    expect(changedBox([m], [m], [50, 50, 60, 60])).toEqual([50, 50, 60, 60]); // out of its reach
+    expect(changedBox([m], [m], 'all')).toBe('all');
+  });
+  it('a modifier carries what lies under it, not what lies over it', () => {
+    const D: Box = [42, 42, 43, 43];
+    expect(changedBox([{ key: 'd', bounds: D }, m], [{ key: 'd2', bounds: D }, m])).toEqual([38, 38, 43, 43]);
+    expect(changedBox([m, { key: 'd', bounds: D }], [m, { key: 'd2', bounds: D }])).toEqual(D);
+  });
+  it('one that shows a piece of somewhere else changes whole when that place does', () => {
+    const z = { key: 'z', bounds: A, area: { box: A, reach: 0, from: B } };
+    expect(changedBox([z], [z], [22, 22, 24, 24])).toEqual([0, 0, 24, 24]);
+    expect(changedBox([z], [z], [50, 0, 60, 5])).toEqual([50, 0, 60, 5]);
+  });
 });
 
 describe('sameLook', () => {

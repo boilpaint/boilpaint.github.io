@@ -34,11 +34,12 @@ export function planBake(prev: { keys: readonly string[]; frames: number } | nul
 }
 
 /**
- * The most runs a layer may bake given its first blend run (-1: none). Blend runs blend into the layers below only
- * while live, so they stay live; but past 2 budgets of live runs above them, memory wins and they bake too (then they
- * blend within the layer). Pure.
+ * The most runs a layer may bake given its first blend run and its first modifier run (-1: none). Blend runs blend into
+ * the layers below only while live, so they stay live; but past 2 budgets of live runs above them, memory wins and they
+ * bake too (then they blend within the layer). A modifier reads the picture under it, so it can never bake, nor can
+ * anything above it. Pure.
  */
-export function bakeCap(total: number, firstBlend: number, budget = RUN_BUDGET): number {
-  if (firstBlend < 0 || total - firstBlend > budget * 2) return Infinity;
-  return firstBlend;
+export function bakeCap(total: number, firstBlend: number, firstLook = -1, budget = RUN_BUDGET): number {
+  const blend = firstBlend < 0 || total - firstBlend > budget * 2 ? Infinity : firstBlend;
+  return firstLook < 0 ? blend : Math.min(blend, firstLook);
 }

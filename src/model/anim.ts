@@ -1,5 +1,7 @@
 import { expandStickers, stickerLoops } from './sticker';
 import { runAt, setSpan, tidy } from './cels';
+import { hasFx, isLookItem, layerLooksAt, looksKey, looksMove, remapFx } from './looks';
+import { drawingLayer } from './project';
 import { loopVideoFrames, slowestBoil } from './timing';
 import { VIDEO_FPS, type Anim, type AnimFps, type DrawingLayer, type FrameTag, type Item, type Layer, type OnionSkin, type Project, type VideoLayer } from './types';
 
@@ -68,7 +70,7 @@ export const exportsByPass = (p: Project): boolean => exportLoopFrames(p) !== pr
  * part of the edit, so when the video layer differs the snapshot's fps comes back with it.
  */
 export function undoFps(target: Project, current: Project): AnimFps {
-  const vid = (p: Project) => p.layers.find(isVideo)?.id ?? null;
+  const vid = (p: Project) => p.layers.filter(isVideo).map((l) => l.id).sort().join();
   return vid(target) !== vid(current) ? animOf(target).fps : animOf(current).fps;
 }
 
@@ -175,10 +177,12 @@ export function insertFrameAt(p: Project, at: number, copyOf: number | 'hold' | 
   const i = Math.max(0, Math.min(n, at));
   const a = animOf(q);
   const tags = a.tags ? spliced(a.tags, i, null) : undefined;
+  const old = Array.from({ length: n }, (_, k) => k);
   return touch({
     ...q,
     anim: { ...a, count: n + 1, ...(tags ? { tags } : {}), ...(a.range ? { range: [a.range[0] + +(i <= a.range[0]), a.range[1] + +(i <= a.range[1])] as [number, number] } : {}) },
-    layers: q.layers.map((l) => {
+    layers: q.layers.map((l0) => {
+      const l = remapFx(l0, spliced(old, i, typeof copyOf === 'number' && (onlyLayer === undefined || l0.id === onlyLayer) ? copyOf : -1));
       if (isVideo(l)) { const frames = l.frames.slice(); frames.splice(i, 0, frames[Math.max(0, i - 1)]); return { ...l, frames, asset: frames[0] }; } // footage holds
       if (!isAnimated(l)) return l;
       const frames = l.frames.slice();
@@ -242,7 +246,8 @@ export function deleteFrame(p: Project, f: number): Project {
   return touch({
     ...p,
     anim: { ...animOf(p), count: n - 1, ...(animOf(p).tags ? { tags: animOf(p).tags!.filter((_, i) => i !== f) } : {}), ...(range ? { range: range[1] < range[0] ? undefined : range } : {}) },
-    layers: p.layers.map((l) => {
+    layers: p.layers.map((l0) => {
+      const l = remapFx(l0, Array.from({ length: n }, (_, i) => i).filter((i) => i !== f));
       if (isVideo(l)) { const frames = l.frames.filter((_, i) => i !== f); return { ...l, frames, asset: frames[0] }; }
       return isAnimated(l) ? tidy({ ...l, frames: l.frames.filter((_, i) => i !== f), ...(l.held ? { held: l.held.filter((_, i) => i !== f) } : {}) }) : l;
     }),
@@ -259,7 +264,8 @@ export function moveFrame(p: Project, from: number, to: number): Project {
   return touch({
     ...p,
     ...(tags ? { anim: { ...a, tags } } : {}),
-    layers: p.layers.map((l) => {
+    layers: p.layers.map((l0) => {
+      const l = remapFx(l0, moved(Array.from({ length: n }, (_, i) => i), from, to));
       if (!perFrame(l)) return l;
       const frames: unknown[] = (l as { frames: unknown[] }).frames.slice();
       const [x] = frames.splice(from, 1);
@@ -332,8 +338,10 @@ export function sanitizeAnim(p0: Project): Project {
 export function frameSig(p: Project, f: number): unknown[] {
   const sig: unknown[] = [p.background, p.width, p.height];
   const v = expandStickers(atFrame(p, f), f / animOf(p).fps);
+  if (looksMove(p)) sig.push(f); // a look laid again on this frame
   for (const l of v.layers) {
     sig.push(l.visible, l.opacity);
+    if (hasFx(l)) sig.push(looksKey(layerLooksAt(l, { cel: f, count: frameCount(p), step: 0, steps: p.timing.frames })));
     if (l.kind === 'drawing') sig.push(l.items, l.shift?.[0], l.shift?.[1]);
     else if (l.kind === 'sticker') sig.push(l);
     else sig.push(l.asset, l.transform, l.w, l.h);
@@ -341,3 +349,16 @@ export function frameSig(p: Project, f: number): unknown[] {
   return sig;
 }
 export const sameSig = (a: unknown[] | undefined, b: unknown[]): boolean => !!a && a.length === b.length && a.every((x, i) => x === b[i]);
+
+/**
+ * Modifiers made while a picture, video or sticker is picked go to the drawing layer right above it, if nothing but
+ * modifiers is on that, or else to a new one there: frame by frame over a video, the same on every frame over the rest.
+ * That layer is the active one in the result. Pure.
+ */
+export function modifyLayer(p: Project, overId: string): { project: Project; added: boolean } {
+  const i = p.layers.findIndex((l) => l.id === overId), up = p.layers[i + 1];
+  if (up?.kind === 'drawing' && up.visible && (up.frames ?? [up.items]).every((f) => f.every(isLookItem))) return { project: { ...p, activeLayerId: up.id }, added: false };
+  const n = frameCount(p), made = drawingLayer('Modify');
+  const layer: DrawingLayer = n > 1 && p.layers[i]?.kind === 'video' ? { ...made, ...holding([], n) } : made;
+  return { project: touch({ ...p, layers: [...p.layers.slice(0, i + 1), layer, ...p.layers.slice(i + 1)], activeLayerId: layer.id }), added: true };
+}

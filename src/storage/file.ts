@@ -2,10 +2,11 @@ import { strFromU8, strToU8, unzipSync, zipSync, type Zippable } from 'fflate';
 import { newId } from '../model/project';
 import { referencedAssets } from '../model/assets';
 import { ANIM_FPS, MAX_ANIM_FRAMES, sanitizeAnim } from '../model/anim';
+import { validFx } from '../model/looks';
 import { MAX_SMOOTH_FRAMES } from '../model/video-sampling';
 import { sanitizeSound } from '../model/sound';
 import { DEFAULT_TIMING } from '../model/timing';
-import type { AnimFps, Layer, PaperType, Project, StickerLayer } from '../model/types';
+import type { AnimFps, DrawingLayer, Item, Layer, PaperType, Project, StickerLayer, StickerPart, StrokeItem } from '../model/types';
 import { PAPER_TYPES } from '../render/paper';
 
 const NOT_BOIL = 'Not a Boilpaint file';
@@ -35,7 +36,7 @@ export async function saveBoilBytes(p: Project, assets: Map<string, Blob>): Prom
 const MAX_ENTRIES = 5000; // a minute of full-speed video is 1800 pictures
 const MAX_JSON = 50 * 1024 * 1024;
 const MAX_ASSET = 64 * 1024 * 1024;
-const MAX_TOTAL = 512 * 1024 * 1024;
+const MAX_TOTAL = 1200 * 1024 * 1024; // two of them come to about 600 MB
 const ASSET_RE = /^assets\/[^/]{1,128}\.png$/;
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -59,11 +60,21 @@ function validLayer(l: unknown): boolean {
   return false;
 }
 
+/** Items as they came, except a cut-out whose starting place is not a place: it is then cut from where it lies. (Other settings are checked as they are drawn.) */
+function checkedItems(items: Item[]): Item[] {
+  const bad = (it: Item) => isObj(it) && 'from' in it && !(Array.isArray(it.from) && it.from.length === 6 && it.from.every(isNum));
+  return items.some(bad) ? items.map((it) => { if (!bad(it)) return it; const { from: _, ...rest } = it as StrokeItem; return rest; }) : items;
+}
+
 /** Optional per-layer settings that don't make a layer unreadable: kept when valid, dropped when not. */
-function sanitizeLayerExtras(l: Layer): Layer {
+function sanitizeLayerExtras(l0: Layer): Layer {
+  const { fx: rawFx, at: _at, ...plain } = l0 as Layer & { at?: unknown }; // `at` only exists while rendering
+  const fx = rawFx === undefined ? undefined : validFx(rawFx);
+  const l = (rawFx === undefined && !('at' in l0) ? l0 : { ...plain, ...(fx ? { fx } : {}) }) as Layer;
   if (l.kind === 'drawing') {
     const { boilSpeed, ...rest } = l;
-    return ['half', 'quarter', 'still'].includes(boilSpeed as string) ? l : rest;
+    const out: DrawingLayer = { ...rest, items: checkedItems(l.items), ...(l.frames ? { frames: l.frames.map(checkedItems) } : {}) };
+    return ['half', 'quarter', 'still'].includes(boilSpeed as string) ? { ...out, boilSpeed } : out;
   }
   if (l.kind === 'video') {
     const { smooth: s, ...rest } = l as Omit<typeof l, 'smooth'> & { smooth?: unknown };
@@ -73,7 +84,7 @@ function sanitizeLayerExtras(l: Layer): Layer {
   }
   if (l.kind !== 'sticker') return l;
   const { start, path, ...rest } = l as StickerLayer & { start?: unknown; path?: unknown };
-  const out: StickerLayer = rest;
+  const out: StickerLayer = { ...rest, layers: rest.layers.map((part) => sanitizeLayerExtras(part) as StickerPart) };
   if (Number.isInteger(start) && (start as number) > 0 && (start as number) < MAX_ANIM_FRAMES) out.start = start as number;
   const q = isObj(path) ? path : null;
   if (q && Array.isArray(q.pts) && q.pts.length >= 4 && q.pts.length % 2 === 0 && q.pts.length <= 4000 && q.pts.every(isNum)
@@ -99,7 +110,7 @@ export function sanitizeProject(x: unknown): Project | null {
     : undefined;
   const sc = isObj(x.scan) ? x.scan : null;
   const scan = sc && isNum(sc.strength)
-    ? { strength: Math.max(0, Math.min(100, Math.round(sc.strength))), edge: sc.edge === true, ...(sc.dust === true ? { dust: true } : {}), ...(sc.tape === true ? { tape: true } : {}) }
+    ? { strength: Math.max(0, Math.min(100, Math.round(sc.strength))), edge: sc.edge === true, ...(sc.fill === true ? { fill: true as const } : {}), ...(sc.dust === true ? { dust: true } : {}), ...(sc.tape === true ? { tape: true } : {}) }
     : undefined;
   return sanitizeAnim({
     ...(x as unknown as Project), layers: layers.map(sanitizeLayerExtras), timing: { hold, frames }, activeLayerId, paper, scan, sound: sanitizeSound(x.sound),

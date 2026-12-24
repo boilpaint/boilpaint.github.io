@@ -1,15 +1,34 @@
+import { MATERIALS, bitsOf, materialSpill } from './materials';
+import { isLookBrush, kindOf, LOOK_BRUSHES, LOOKS } from './looks';
 import { mulberry32 } from './rng';
 import { DEFAULT_INSIDE } from './merge';
-import { IDENTITY, type BoilSetting, type BrushId, type FillEffect, type FillItem, type Inside, type StrokeItem } from './types';
+import {
+  IDENTITY, type BoilSetting, type BrushId, type DrawItem, type FillEffect, type FillItem, type Inside, type LookBrush, type MaterialBrush, type ShapeItem, type StrokeItem,
+} from './types';
 
-/** The lasso's looks, in menu order: a flat fill, then the mixed-media effects. */
-export type LassoLook = 'fill' | FillEffect | 'tornline' | 'torntwo';
-export const FILL_EFFECTS: LassoLook[] = ['fill', 'raise', 'press', 'torn', 'cut', 'collage', 'crumple', 'stamp', 'scribble'];
-/** The lasso menu: the fills and effects, then the torn paper brushes as pieces. */
-export const LASSO_LOOKS: LassoLook[] = [...FILL_EFFECTS, 'tornline', 'torntwo'];
+/** The built-in materials: wet paint first, then loose pieces that are scattered. */
+export const MATERIAL_BRUSHES: MaterialBrush[] = ['splatter', 'acrylic', 'finger', 'puffy', 'glue', 'sequins', 'gems', 'sprinkles', 'confetti', 'stars',
+  'leaf', 'candy', 'eyes', 'buttons', 'pearls', 'pompoms', 'flowers', 'yarn', 'washi'];
+export const isMaterial = (b: string): b is MaterialBrush => MATERIAL_BRUSHES.includes(b as MaterialBrush);
+
+type PaperLasso = 'fill' | FillEffect | 'tornline' | 'torntwo';
+/** What a lasso loop becomes: a flat fill, a paper effect, a torn piece, or an area of any modifier or material. */
+export type LassoLook = PaperLasso | LookBrush | MaterialBrush;
+export type LassoGroup = 'paper' | 'modify' | 'material';
+export const FILL_EFFECTS: PaperLasso[] = ['fill', 'raise', 'press', 'torn', 'cut', 'collage', 'crumple', 'stamp', 'scribble'];
+/** The lasso menu: fills, effects and torn pieces; what changes the picture under it (scissors first); craft materials. */
+export const LASSO_GROUPS: Record<LassoGroup, LassoLook[]> = { paper: [...FILL_EFFECTS, 'tornline', 'torntwo'], modify: LOOK_BRUSHES, material: MATERIAL_BRUSHES };
+export const LASSO_GROUP_LABELS: Record<LassoGroup, string> = { paper: 'Paper', modify: 'Modify', material: 'Materials' };
+export const LASSO_LOOKS: LassoLook[] = Object.values(LASSO_GROUPS).flat();
+/** A loop that is a closed stroke of the brush of the same name. */
+export const isLassoBrush = (k: LassoLook): k is LookBrush | MaterialBrush => isLookBrush(k) || isMaterial(k);
+export const lassoGroupOf = (k: LassoLook): LassoGroup => (isLookBrush(k) ? 'modify' : isMaterial(k) ? 'material' : 'paper');
+const each = <K extends string>(list: readonly K[], text: (k: K) => string) => Object.fromEntries(list.map((k) => [k, text(k)])) as Record<K, string>;
 export const LASSO_LABELS: Record<LassoLook, string> = {
   fill: 'Fill', raise: 'Raise', press: 'Press in', torn: 'Torn piece', cut: 'Cut paper', collage: 'Collage scrap', crumple: 'Crumple', stamp: 'Rubber stamp', scribble: 'Scribble',
   tornline: 'Torn outline', torntwo: 'Torn two-tone',
+  ...each(LOOK_BRUSHES, (b) => (b === 'look-reveal' ? 'Scissors' : LOOKS[kindOf(b)].label)),
+  ...each(MATERIAL_BRUSHES, (b) => MATERIALS[b].label),
 };
 export const LASSO_NOTES: Record<LassoLook, string> = {
   fill: 'Draw a loop: the inside fills, solid',
@@ -23,6 +42,8 @@ export const LASSO_NOTES: Record<LassoLook, string> = {
   scribble: 'Draw a loop: the inside fills with loose pencil hatching in your color',
   tornline: 'Draw a loop: a torn paper ring follows it, see-through in the middle',
   torntwo: 'Draw a loop: a torn piece with its middle in the second color',
+  ...each(LOOK_BRUSHES, (b) => `Draw a loop: whatever is under it ${LOOKS[kindOf(b)].note}`),
+  ...each(MATERIAL_BRUSHES, (b) => (MATERIALS[b].way === 'line' ? 'Draw a loop: it is laid along it' : 'Draw a loop: the inside is covered')),
 };
 
 /** The lasso's torn paper looks: closed pieces drawn with the torn brushes (Torn outline / Torn two-tone). */
@@ -41,6 +62,46 @@ export function lassoPaperItem(o: {
     ...(s.merge ? { merge: true as const } : {}),
     ...(brush === 'torn2' ? { color2: o.color2, inside: { ...(s.inside ?? DEFAULT_INSIDE) } } : {}),
   };
+}
+
+/** Materials and modifiers cover an area: a shape made with one is its inside, not an outline. */
+export const coversArea = (b: BrushId): boolean => isLookBrush(b) || isMaterial(b);
+
+/** A shape dragged from a to b as the points of a stroke: a loop, or for a line its two ends. Pure. */
+export function shapeArea(shape: ShapeItem['shape'], a: readonly [number, number], b: readonly [number, number]): { points: number[]; closed?: true } {
+  if (shape === 'line') return { points: [...a, ...b] };
+  if (shape === 'rect') return { points: [a[0], a[1], b[0], a[1], b[0], b[1], a[0], b[1]], closed: true };
+  const cx = (a[0] + b[0]) / 2, cy = (a[1] + b[1]) / 2, rx = Math.abs(b[0] - a[0]) / 2, ry = Math.abs(b[1] - a[1]) / 2, points: number[] = [];
+  for (let i = 0; i < 72; i++) {
+    const t = (i / 72) * Math.PI * 2;
+    points.push(Math.round((cx + Math.cos(t) * rx) * 100) / 100, Math.round((cy + Math.sin(t) * ry) * 100) / 100);
+  }
+  return { points, closed: true };
+}
+
+/** An item in another color: a modifier prints in it (if it has an ink), and a material stops coming in its own colors. Pure. */
+export function recolored<T extends DrawItem>(it: T, color: string): T {
+  if (it.kind === 'stroke' && it.look && isLookBrush(it.brush)) {
+    const m = LOOKS[it.look.kind], inked = !!m && (!!m.inks?.(it.look.style) || !!m.ink?.(it.look.style));
+    return { ...it, color, ...(inked ? { look: { ...it.look, color } } : {}) };
+  }
+  if (it.kind === 'stroke' && isMaterial(it.brush)) {
+    const b = bitsOf(it);
+    return { ...it, color, bits: b.colors === 'two' ? b : { ...b, colors: 'mine' } };
+  }
+  return { ...it, color };
+}
+
+/** The drawing colors an item shows, the second one first. Pure. */
+export function inksOf(it: DrawItem): string[] {
+  if (it.kind === 'fill') return it.effect === 'raise' || it.effect === 'press' ? [] : [it.color];
+  if (it.kind === 'stroke' && isLookBrush(it.brush)) return [it.look?.color2, it.look?.color].filter((c): c is string => !!c);
+  if (it.kind === 'stroke' && isMaterial(it.brush)) {
+    const { colors } = bitsOf(it);
+    if (colors !== 'mine' && colors !== 'two') return [];
+    return colors === 'two' && it.color2 ? [it.color2, it.color] : [it.color];
+  }
+  return it.brush === 'torn2' && it.color2 ? [it.color2, it.color] : [it.color];
 }
 
 /** How far a raised or pressed area lifts, in canvas px, for a w x h drawing. */
@@ -157,6 +218,7 @@ export function pointAtDistance(pts: number[], dist: number): [number, number] {
 
 /** Px a stroke of this brush can paint beyond half its size around its points (soft halos, offset layers, rings). Pure. */
 export function strokeSpill(brush: BrushId, size: number, pts: number[]): number {
+  if (isMaterial(brush)) return materialSpill(brush, size);
   switch (brush) {
     case 'halftone': case 'riso': case 'watercolor': case 'photocopy': return Math.ceil(size * 0.3);
     case 'bloom': return Math.ceil(size * 0.75); // the bleed is wider than the line, and softened

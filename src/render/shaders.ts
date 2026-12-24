@@ -29,7 +29,8 @@ void main() {
  * The artboard, multiplied by the paper tile (uPaperK = 0: no paper), then Print & scan (uScanK = 0: off):
  * printed tones (lifted blacks, a little less color, a gentle S-curve, ink thin in the paper's pits) and, when
  * uSheetOn, the whole sheet shifted and tilted (uSheet = cos, sin, dx, dy) over a darker scanner bed (uBed), with a
- * soft shadow along the sheet's edge when uEdge > 0 (its width in canvas px).
+ * soft shadow along the sheet's edge when uEdge > 0 (its width in canvas px). With uFill the bed never shows: the
+ * picture carries on past the sheet's edge, mirrored, and the paper and the tape (uTapeM: its margin) go on with it.
  */
 export const QUAD_FS = /* glsl */ `#version 300 es
 precision highp float;
@@ -43,11 +44,13 @@ uniform float uScanK;
 uniform vec4 uSheet;
 uniform float uSheetOn;
 uniform float uEdge;
+uniform float uFill;
 uniform vec3 uBed;
 uniform sampler2D uDust; // dust and hairs on the glass (fixed; over everything)
 uniform float uDustOn;
 uniform sampler2D uTape; // tape on the sheet's corners (moves with the sheet)
 uniform float uTapeOn;
+uniform float uTapeM;
 in vec2 vUV;
 out vec4 outColor;
 void main() {
@@ -58,8 +61,10 @@ void main() {
     vec2 d = px - ctr - uSheet.zw;
     src = ctr + vec2(uSheet.x * d.x + uSheet.y * d.y, -uSheet.y * d.x + uSheet.x * d.y);
   }
-  vec2 inside = step(vec2(0.0), src) * step(src, uCanvasSize);
-  if (inside.x * inside.y < 0.5) {
+  vec2 inside = step(vec2(0.0), src) * step(src, uCanvasSize), at = src;
+  bool off = inside.x * inside.y < 0.5;
+  if (off && uFill > 0.5) at = uCanvasSize - abs(uCanvasSize - abs(src));
+  else if (off) {
     vec3 bed = uBed;
     if (uEdge > 0.0) {
       vec2 out2 = max(-src, src - uCanvasSize);
@@ -70,7 +75,7 @@ void main() {
     if (uDustOn > 0.5) { vec4 d = texture(uDust, vUV); outColor.rgb = outColor.rgb * (1.0 - d.a) + d.rgb; }
     return;
   }
-  vec4 c = texture(uTex, src / uCanvasSize);
+  vec4 c = texture(uTex, at / uCanvasSize);
   vec3 t = vec3(1.0);
   if (uPaperK > 0.0) {
     t = texture(uPaper, (src + uPaperOff) / uPaperSize).rgb;
@@ -87,10 +92,13 @@ void main() {
     col = lift + col * (1.0 - lift);
     c.rgb = clamp(col, 0.0, 1.0) * c.a;
   }
-  if (uTapeOn > 0.5) { vec4 tp = texture(uTape, src / uCanvasSize); c = tp + c * (1.0 - tp.a); }
+  if (uTapeOn > 0.5) { vec4 tp = texture(uTape, (src + uTapeM) / (uCanvasSize + 2.0 * uTapeM)); c = tp + c * (1.0 - tp.a); }
   if (uDustOn > 0.5) { vec4 d = texture(uDust, vUV); c = d + c * (1.0 - d.a); }
   outColor = c;
 }`;
+
+/** The names of the settings (uniforms) these shaders take. Pure. */
+export const uniformsIn = (...sources: string[]): string[] => [...new Set(sources.flatMap((s) => [...s.matchAll(/^uniform \w+ (\w+);/gm)].map((m) => m[1])))];
 
 /** Copies a canvas-sized premultiplied texture 1:1, scaled by opacity (layer → composite). */
 export const LAYER_FS = /* glsl */ `#version 300 es
@@ -100,11 +108,11 @@ uniform float uOpacity;
 out vec4 outColor;
 void main() { outColor = texelFetch(uTex, ivec2(gl_FragCoord.xy), 0) * uOpacity; }`;
 
-/** Every boil type, in the order the pickers show them. The shader's TYPE number is the index here. */
+/** Every boil type a shader draws, in the order the pickers show them. Its TYPE number is the index here. */
 export const BOIL_TYPES: BoilType[] = ['boil', 'wiggle', 'scratch', 'shake', 'chalk', 'echo', 'shimmer', 'sparkle', 'glow', 'none'];
 export const BOIL_LABELS: Record<BoilType, string> = {
   boil: 'Boil', wiggle: 'Wiggle', scratch: 'Scratch', shake: 'Shake', chalk: 'Chalk', echo: 'Echo',
-  shimmer: 'Shimmer', sparkle: 'Sparkle', glow: 'Glow', none: 'None',
+  shimmer: 'Shimmer', sparkle: 'Sparkle', glow: 'Glow', reshuffle: 'Reshuffle', none: 'None',
 };
 /** Strength runs 0..MAX_STRENGTH; 100 is the classic boil, above that the wobble gets bigger and broader. */
 export const MAX_STRENGTH = 300;

@@ -1,5 +1,5 @@
 import type { BrushId } from '../model/types';
-import { BRUSHES, BRUSH_LABELS, DEFAULT_SETTINGS, safeStorage, validSettings, type BrushSettings } from './tools';
+import { BRUSHES, BRUSH_LABELS, safeStorage, validSettings, type BrushSettings } from './tools';
 
 /** A brush's settings saved under a name: it gets its own button in the Studio tool column. */
 export interface SavedBrush { id: string; name: string; brush: BrushId; settings: BrushSettings }
@@ -25,7 +25,7 @@ export function loadSavedBrushes(storage: Pick<Storage, 'getItem'> | null = safe
     if (!r || typeof r !== 'object' || typeof r.id !== 'string' || !BRUSHES.includes(r.brush as BrushId)) continue;
     const brush = r.brush as BrushId;
     const name = typeof r.name === 'string' && r.name.trim() ? r.name.trim().slice(0, MAX_NAME) : BRUSH_LABELS[brush];
-    out.push({ id: r.id, name, brush, settings: validSettings(r.settings, DEFAULT_SETTINGS[brush]) });
+    out.push({ id: r.id, name, brush, settings: validSettings(r.settings, brush) });
   }
   return out;
 }

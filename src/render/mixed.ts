@@ -39,9 +39,10 @@ function tileOver(s: Ctx, tile: OffscreenCanvas, seed: number, b: [number, numbe
 /**
  * While the live preview draws a stroke bit by bit, `on` is set and `from` is how far along the stroke (drawing px)
  * the bit starts, so dashed brushes carry their pattern on and brushes that need the whole stroke can hold back
- * (watercolor's pooled edge appears when the pen lifts).
+ * (watercolor's pooled edge appears when the pen lifts). `area`: only this device box is being drawn (craft materials
+ * change near the pen only).
  */
-export const live = { on: false, from: 0 };
+export const live: { on: boolean; from: number; area: Bounds | null } = { on: false, from: 0, area: null };
 
 /**
  * Draws `draw` softened by about `blurPx` device px, cheaply: drawn small into a scratch and scaled back up with

@@ -14,7 +14,7 @@ import type { Project } from '../model/types';
  */
 const FORMAT = 'boilpaint-backup';
 const MAX_DRAWINGS = 5000;
-const MAX_ENTRY = 600 * 1024 * 1024; // one .boil is at most 512 MiB (file.ts)
+const MAX_ENTRY = 1300 * 1024 * 1024; // one .boil is at most 1200 MiB (file.ts)
 
 export async function backupAll(onProgress?: (done: number, total: number) => void): Promise<{ blob: Blob; count: number }> {
   const metas = await listProjects();
@@ -112,10 +112,12 @@ export async function restoreBackup(blob: Blob): Promise<RestoreResult> {
 async function previewOf(p: Project, blobs: Map<string, Blob>): Promise<Blob | undefined> {
   if (typeof OffscreenCanvas === 'undefined' || typeof createImageBitmap === 'undefined') return undefined;
   const bitmaps = new Map<string, ImageBitmap>();
+  const ensure = async (ids: Iterable<string>) => {
+    for (const id of ids) { const b = blobs.get(id); if (b && !bitmaps.has(id)) try { bitmaps.set(id, await createImageBitmap(b)); } catch { /* left out of the picture */ } }
+  };
   try {
-    const wanted = assetsToDecode(p, blobs.keys()); // not every video frame: the picture is the first frame
-    for (const [id, b] of blobs) { if (!wanted.has(id)) continue; try { bitmaps.set(id, await createImageBitmap(b)); } catch { /* left out of the picture */ } }
-    return await makeThumb(p, { get: (id) => bitmaps.get(id) });
+    await ensure(assetsToDecode(p, blobs.keys())); // of a video, the preview asks for the first frame alone
+    return await makeThumb(p, { get: (id) => bitmaps.get(id), ensure });
   } catch {
     return undefined;
   } finally {

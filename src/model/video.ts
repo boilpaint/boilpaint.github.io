@@ -2,7 +2,7 @@ import { fitFrames, playRange, rangeAnim } from './cels';
 import { animHold, animOf, animSteps, atFrame, pictureAt, fitVideoFrames, frameCount, holding, isAnimated, isVideo } from './anim';
 import { fitImageSize, placeSize, type PlaceMode } from './presets';
 import { newId } from './project';
-import type { AnimFps, DrawingLayer, Project, SmoothVideo, VideoLayer } from './types';
+import { MAX_VIDEOS, type AnimFps, type DrawingLayer, type Layer, type Project, type SmoothVideo, type VideoLayer } from './types';
 
 /** A new video layer for a clip of iw x ih whose frames are already stored as assets, fitted and centered. */
 export function videoLayerFor(p: Project, iw: number, ih: number, frames: string[], mode: PlaceMode = 'original'): Omit<VideoLayer, 'id' | 'kind'> {
@@ -13,21 +13,46 @@ export function videoLayerFor(p: Project, iw: number, ih: number, frames: string
   };
 }
 
-/** Whether a video import fits under `max` layers: it replaces any video, and adds a drawing layer when there is none. */
-export function videoImportFits(p: Project, max: number): boolean {
-  const need = (p.layers.some(isVideo) ? 0 : 1) + (p.layers.some((l) => l.kind === 'drawing') ? 0 : 1);
+/** The drawing's videos, bottom first. */
+export const videosIn = (p: Project): VideoLayer[] => p.layers.filter(isVideo);
+
+/** Where a new video goes: right under or over the ones there, or in place of one of them (by layer id). */
+export type VideoPlace = { at: 'under' | 'over' } | { replace: string };
+
+/** Whether a video import fits: under `max` layers (it adds a drawing layer when there is none) and MAX_VIDEOS videos. */
+export function videoImportFits(p: Project, max: number, place: VideoPlace = { at: 'under' }): boolean {
+  const swap = 'replace' in place;
+  if (!swap && videosIn(p).length >= MAX_VIDEOS) return false;
+  const need = (swap ? 0 : 1) + (p.layers.some((l) => l.kind === 'drawing') ? 0 : 1);
   return p.layers.length + need <= max;
 }
 
+/** Where a new video can go, the usual place first: under or over the one there, or in place of one (the only choice once there are two). Pure. */
+export function videoPlaces(p: Project, max: number): VideoPlace[] {
+  const there = [...videosIn(p)].reverse(); // the top one first, as in the Layers panel
+  const all: VideoPlace[] = there.length ? [{ at: 'under' }, { at: 'over' }, ...there.map((v) => ({ replace: v.id }))] : [{ at: 'under' }];
+  return all.filter((x) => videoImportFits(p, max, x));
+}
+
+/** A clip made to last at least `count` frames: played over and over, or holding its last picture. Never cut. Pure. */
+export function fitClip<L extends Pick<VideoLayer, 'frames'>>(l: L, count: number, loop: boolean): L {
+  const n = l.frames.length;
+  if (n >= count) return l;
+  return { ...l, frames: loop ? Array.from({ length: count }, (_, i) => l.frames[i % n]) : fitVideoFrames(l.frames, count) };
+}
+
 /**
- * Adds a video at the bottom of the stack (replacing any video already there: one per drawing), with a drawing layer
+ * Adds a video at the bottom of the stack (or, when there is one already, where `place` says), with a drawing layer
  * above it to draw on. The animation takes the clip's fps and at least its length; a shorter clip holds its last frame.
  */
-export function addVideoLayer(p: Project, layer: Omit<VideoLayer, 'id' | 'kind'>, fps: AnimFps): Project {
+export function addVideoLayer(p: Project, layer: Omit<VideoLayer, 'id' | 'kind'>, fps: AnimFps, place: VideoPlace = { at: 'under' }): Project {
   const count = Math.max(frameCount(p), layer.frames.length);
   const frames = fitVideoFrames(layer.frames, count);
-  const video: VideoLayer = { ...layer, id: newId(), kind: 'video', frames, asset: frames[0] };
-  let layers = p.layers.filter((l) => !isVideo(l)).map((l) => {
+  const there = videosIn(p), old = 'replace' in place ? there.find((v) => v.id === place.replace) : undefined;
+  const name = old?.name ?? (there.some((v) => v.name === layer.name) ? `${layer.name} ${there.length + 1}` : layer.name);
+  const video: VideoLayer = { ...layer, name, id: newId(), kind: 'video', frames, asset: frames[0], ...(old?.fx ? { fx: old.fx } : {}) };
+  let layers = p.layers.map((l): Layer => {
+    if (isVideo(l)) return l.frames.length < count ? { ...l, frames: fitVideoFrames(l.frames, count) } : l;
     if (!isAnimated(l) || l.frames.length >= count) return l;
     if (l.held) return fitFrames(l, count); // its last drawing holds on
     const f = l.frames.slice();
@@ -45,10 +70,13 @@ export function addVideoLayer(p: Project, layer: Omit<VideoLayer, 'id' | 'kind'>
   if (count > 1 && !isAnimated(active)) {
     layers = layers.map((l) => (l.id === active.id ? { ...active, items: [], ...holding(active.items, count) } : l));
   }
+  const spots = layers.flatMap((l, i) => (isVideo(l) ? [i] : []));
+  if (old) layers = layers.map((l) => (l.id === old.id ? video : l));
+  else layers.splice(!spots.length ? 0 : 'at' in place && place.at === 'over' ? spots[spots.length - 1] + 1 : spots[0], 0, video);
   return {
     ...p,
     anim: { ...animOf(p), fps, count },
-    layers: [video, ...layers],
+    layers,
     activeLayerId: active.id,
     updatedAt: Date.now(),
   };
@@ -62,10 +90,9 @@ export function smoothFrames(all: string[], rate: number, fps: AnimFps): { frame
 }
 const EPS = 1e-6;
 
-/** Pictures per second a visible full-speed video goes by at (0: there is none). */
+/** Pictures per second the fastest visible full-speed video goes by at (0: there is none). */
 export function smoothRate(p: Project): number {
-  const l = p.layers.find((x): x is VideoLayer => isVideo(x) && x.visible);
-  return l?.smooth ? l.smooth.per * animOf(p).fps : 0;
+  return Math.max(0, ...videosIn(p).map((l) => (l.visible && l.smooth ? l.smooth.per * animOf(p).fps : 0)));
 }
 
 /** Where playback is `v` video frames (24 a second, fractions too) after its range starts: the frame, and how far through it the video is (0..1). */

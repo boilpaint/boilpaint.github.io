@@ -5,14 +5,18 @@ import { mulberry32 } from '../model/rng';
 import type { PartOp, RunOp } from '../model/runs';
 import type { DrawItem, EraseItem, InsideBlend, Mat2D, StrokeItem } from '../model/types';
 import { drawItem, type AssetCache } from './brushes';
+import { drawLookRim, lookSpill } from './look-mask';
 import { paperTile } from './paper';
+import { can, canvasPts, cut, dropCans, fillWith, scaleOf, sweep, tear, tornParams } from './tear';
+
+export { tornParams };
 
 type Ctx = OffscreenCanvasRenderingContext2D;
 export const isTorn = (b: string): boolean => b === 'torn' || b === 'torn2';
 
 /** The strokes (or other items) an op draws: used for bounds. Pure. */
 export function opItems(op: RunOp): DrawItem[] {
-  if (op.kind === 'merge') return op.members;
+  if (op.kind === 'merge' || op.kind === 'look') return op.members;
   if (op.kind === 'part') return op.of.kind === 'merge' ? op.of.members : [op.of];
   if (op.kind === 'erase') return [];
   return [op];
@@ -24,6 +28,7 @@ export function opItems(op: RunOp): DrawItem[] {
  */
 export function itemSpill(op: RunOp, it: DrawItem): number {
   if (it.kind === 'fill') return fillSpill(it);
+  if (op.kind === 'look') return lookSpill(op);
   const t = it.transform;
   const sc = Math.max(Math.hypot(t[0], t[1]), Math.hypot(t[2], t[3]));
   const own = strokeSpill(it.brush, it.size, it.kind === 'stroke' ? it.points : [...it.a, ...it.b]) * sc;
@@ -32,160 +37,7 @@ export function itemSpill(op: RunOp, it: DrawItem): number {
   return Math.max(0, sc - 1) * (it.size / 2) + 2 + Math.max(own, group);
 }
 
-/**
- * Torn-paper measures in canvas px for a stroke of `size` drawn at scale `sc`: `band` is the colored edge's width
- * (the middle is see-through or the inside), `depth` how far the shadow falls, `rough` how far the edge wanders. Pure.
- */
-export function tornParams(size: number, sc: number): { band: number; depth: number; rough: number } {
-  const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
-  return { band: clamp(size * 0.2, 2, 30) * sc, depth: clamp(size * 0.08, 1.5, 10) * sc, rough: clamp(size * 0.07, 1.5, 7) * sc };
-}
-
-const scaleOf = (t: Mat2D) => Math.max(Math.hypot(t[0], t[1]), Math.hypot(t[2], t[3]));
-
-// ---- noise: one tileable two-octave value-noise tile, built once ----
-const NT = 256;
-let noise: Float32Array | null = null;
-function noiseTile(): Float32Array {
-  if (noise) return noise;
-  const rnd = mulberry32(90210);
-  const out = new Float32Array(NT * NT);
-  for (const [cell, amp] of [[32, 0.45], [8, 0.3], [2, 0.25]] as const) { // wander, ragged bites, fibres
-    const g = NT / cell;
-    const grid = new Float32Array(g * g).map(() => rnd() * 2 - 1);
-    for (let y = 0; y < NT; y++) {
-      const gy = y / cell, y0 = Math.floor(gy), fy = gy - y0, sy = fy * fy * (3 - 2 * fy);
-      for (let x = 0; x < NT; x++) {
-        const gx = x / cell, x0 = Math.floor(gx), fx = gx - x0, sx = fx * fx * (3 - 2 * fx);
-        const at = (i: number, j: number) => grid[((j % g) * g) + (i % g)];
-        const top = at(x0, y0) + (at(x0 + 1, y0) - at(x0, y0)) * sx;
-        const bot = at(x0, y0 + 1) + (at(x0 + 1, y0 + 1) - at(x0, y0 + 1)) * sx;
-        out[y * NT + x] += (top + (bot - top) * sy) * amp;
-      }
-    }
-  }
-  noise = out;
-  return out;
-}
-
-const cans = new Map<string, OffscreenCanvas>();
-function can(name: string, w: number, h: number): OffscreenCanvas {
-  let c = cans.get(name);
-  if (!c || c.width < w || c.height < h) {
-    c = new OffscreenCanvas(Math.max(w, c?.width ?? 0), Math.max(h, c?.height ?? 0));
-    cans.set(name, c);
-  }
-  const g = c.getContext('2d')!;
-  g.setTransform(1, 0, 0, 1, 0, 0);
-  g.globalAlpha = 1;
-  g.globalCompositeOperation = 'source-over';
-  g.filter = 'none';
-  g.clearRect(0, 0, w, h);
-  return c;
-}
-
-function canvasPts(it: StrokeItem): number[] {
-  const t = it.transform, p = it.points, out: number[] = [];
-  for (let i = 0; i + 1 < p.length; i += 2) out.push(t[0] * p[i] + t[2] * p[i + 1] + t[4], t[1] * p[i] + t[3] * p[i + 1] + t[5]);
-  return out;
-}
-
-/** The swept area of the members (each widened by `shrink` less on both sides), cuts applied in order, white on clear. */
-function sweep(g: Ctx, members: StrokeItem[], cuts: EraseItem[][], ox: number, oy: number, shrink: number, assets: AssetCache): void {
-  members.forEach((m, i) => {
-    const w = m.size * scaleOf(m.transform) - shrink * 2;
-    if (w > 0.5 || m.closed) {
-      const pts = canvasPts(m);
-      g.setTransform(1, 0, 0, 1, -ox, -oy);
-      g.globalCompositeOperation = 'source-over';
-      g.strokeStyle = g.fillStyle = '#fff';
-      g.lineWidth = w;
-      g.lineCap = 'round';
-      g.lineJoin = 'round';
-      g.beginPath();
-      if (pts.length === 2) { g.arc(pts[0], pts[1], w / 2, 0, Math.PI * 2); g.fill(); }
-      else if (m.closed) {
-        // a lasso piece: the loop's inside, pulled in by `shrink` (its edge rubbed off by a line that wide), worked out
-        // on its own so the rubbing doesn't eat members already swept
-        const W = g.canvas.width, H = g.canvas.height;
-        const c = can('torn-closed', W, H);
-        const cg = c.getContext('2d')!;
-        cg.setTransform(1, 0, 0, 1, -ox, -oy);
-        cg.fillStyle = cg.strokeStyle = '#fff';
-        cg.lineJoin = 'round';
-        cg.beginPath();
-        cg.moveTo(pts[0], pts[1]);
-        for (let k = 2; k + 1 < pts.length; k += 2) cg.lineTo(pts[k], pts[k + 1]);
-        cg.closePath();
-        cg.fill('nonzero');
-        if (shrink > 0) {
-          cg.globalCompositeOperation = 'destination-out';
-          cg.lineWidth = shrink * 2;
-          cg.stroke();
-        }
-        g.setTransform(1, 0, 0, 1, 0, 0);
-        g.drawImage(c, 0, 0);
-      } else {
-        g.moveTo(pts[0], pts[1]);
-        for (let k = 2; k + 1 < pts.length; k += 2) g.lineTo(pts[k], pts[k + 1]);
-        g.stroke();
-      }
-    }
-    for (const e of cuts[i] ?? []) drawItem(g, { ...e, transform: mul([1, 0, 0, 1, -ox, -oy], e.transform) }, assets);
-  });
-  g.setTransform(1, 0, 0, 1, 0, 0);
-}
-
-/**
- * Blurs the swept mask in `src` and thresholds it against the noise, writing torn masks (alpha) into the `outs`
- * canvases: one per threshold. Higher thresholds eat further into the shape. The noise is sampled in canvas px, so a
- * merged shape's edge stays put when a far part of it changes.
- */
-function tear(src: OffscreenCanvas, W: number, H: number, ox: number, oy: number, blur: number, amp: number, seed: number,
-  outs: Array<[OffscreenCanvas, number]>): void {
-  const b = can('torn-blur', W, H);
-  const bg = b.getContext('2d')!;
-  bg.filter = `blur(${Math.max(0.5, blur)}px)`;
-  bg.drawImage(src, 0, 0);
-  bg.filter = 'none';
-  const a = bg.getImageData(0, 0, W, H).data;
-  const n = noiseTile();
-  const sx = Math.round(ox) + (seed & 255), sy = Math.round(oy) + ((seed >>> 8) & 255);
-  const imgs = outs.map(([c]) => c.getContext('2d')!.createImageData(W, H));
-  const soft = 0.05;
-  for (let y = 0; y < H; y++) {
-    const row = ((((y + sy) % NT) + NT) % NT) * NT;
-    for (let x = 0; x < W; x++) {
-      const i = y * W + x, v = a[i * 4 + 3] / 255;
-      if (v === 0) continue;
-      const nz = n[row + ((((x + sx) % NT) + NT) % NT)] * amp;
-      for (let k = 0; k < outs.length; k++) {
-        const t = (v + nz - outs[k][1]) / soft;
-        if (t <= -1) continue;
-        const d = imgs[k].data;
-        d[i * 4] = d[i * 4 + 1] = d[i * 4 + 2] = 255;
-        d[i * 4 + 3] = t >= 1 ? 255 : Math.round((t + 1) * 127.5);
-      }
-    }
-  }
-  outs.forEach(([c], k) => c.getContext('2d')!.putImageData(imgs[k], 0, 0));
-}
-
-function fillWith(c: OffscreenCanvas, W: number, H: number, color: string): void {
-  const g = c.getContext('2d')!;
-  g.globalCompositeOperation = 'source-in';
-  g.fillStyle = color;
-  g.fillRect(0, 0, W, H);
-  g.globalCompositeOperation = 'source-over';
-}
-function cut(c: OffscreenCanvas, by: OffscreenCanvas, op: GlobalCompositeOperation, dx = 0, dy = 0): void {
-  const g = c.getContext('2d')!;
-  g.globalCompositeOperation = op;
-  g.drawImage(by, dx, dy);
-  g.globalCompositeOperation = 'source-over';
-}
-
-const BLEND_OPS: Record<InsideBlend, GlobalCompositeOperation> = {
+export const BLEND_OPS: Record<InsideBlend, GlobalCompositeOperation> = {
   normal: 'source-over', multiply: 'multiply', screen: 'screen', add: 'lighter', overlay: 'overlay',
 };
 
@@ -348,7 +200,7 @@ function makePiece(members: StrokeItem[], cuts: EraseItem[][], ox: number, oy: n
       mg.globalCompositeOperation = 'source-over';
     }
   }
-  if (W * H > 2e6) cans.clear(); // big scratch canvases are not kept between pieces
+  dropCans(W * H);
   return { edge, mid, ox, oy, W, H, box: '' };
 }
 
@@ -386,13 +238,17 @@ function drawUnion(ctx: Ctx, op: MergeOp, assets: AssetCache): void {
   flush(ctx, sheet, ox, oy, W, H, top.opacity);
 }
 
-/** Draws any run op: plain items, merged groups and torn two-tone halves. */
+/**
+ * Draws any run op: plain items, merged groups, torn two-tone halves and what is drawn around a modifier. A modifier's own
+ * area draws nothing here: it changes the picture under it (look-paint.ts, compositor.ts).
+ */
 export function drawOp(ctx: Ctx, op: RunOp, assets: AssetCache): void {
   if (op.kind === 'merge') {
     if (isTorn(op.members[0].brush)) drawTorn(ctx, op.members, op.cuts, 'all', assets, op);
     else drawUnion(ctx, op, assets);
     return;
   }
+  if (op.kind === 'look') { if (op.part === 'rim') drawLookRim(ctx, op, assets); return; }
   if (op.kind === 'part') {
     const of = op.of;
     if (of.kind === 'merge') drawTorn(ctx, of.members, of.cuts, op.part, assets, of);

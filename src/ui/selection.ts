@@ -1,6 +1,8 @@
 import { cssVar } from './theme';
 import { apply, aroundPoint, itemBounds, mul } from '../model/geometry';
-import { IDENTITY, type DrawItem, type Mat2D } from '../model/types';
+import { isLookItem } from '../model/looks';
+import { isMaterial, strokeSpill } from '../model/mixed-media';
+import { IDENTITY, type DrawItem, type Mat2D, type StrokeItem } from '../model/types';
 import { drawItem, type AssetCache } from '../render/brushes';
 import { canvasToScreen, type View } from '../render/view';
 
@@ -29,6 +31,20 @@ const viewMatrix = (v: View): Mat2D => {
 };
 const isIdentity = (m: Mat2D) => m.every((v, i) => Math.abs(v - IDENTITY[i]) < 1e-9);
 
+/** Craft materials take a while to draw: while selected they move as a picture of themselves, made once at canvas size. */
+const pictures = new WeakMap<StrokeItem, { canvas: OffscreenCanvas; x: number; y: number }>();
+function pictureOf(it: StrokeItem, assets: AssetCache): { canvas: OffscreenCanvas; x: number; y: number } {
+  let p = pictures.get(it);
+  if (!p) {
+    const b = itemBounds(it), t = it.transform, more = strokeSpill(it.brush, it.size, it.points) * Math.max(Math.hypot(t[0], t[1]), Math.hypot(t[2], t[3])) + 2;
+    const x = Math.floor(b.x - more), y = Math.floor(b.y - more);
+    const canvas = new OffscreenCanvas(Math.min(4096, Math.max(1, Math.ceil(b.x + b.w + more) - x)), Math.min(4096, Math.max(1, Math.ceil(b.y + b.h + more) - y)));
+    drawItem(canvas.getContext('2d')!, { ...it, transform: mul([1, 0, 0, 1, -x, -y], t) }, assets);
+    pictures.set(it, p = { canvas, x, y });
+  }
+  return p;
+}
+
 type Drag = { kind: Hit; corner: number; start: Pt; m0: Mat2D; anchor: Pt; center: Pt };
 
 /** The selection box: lasso drawing, handles, hit testing, and the live preview of the pending transform. */
@@ -49,6 +65,8 @@ export class SelectionOverlay {
   get dragging(): boolean { return this.drag !== null; }
   get lassoing(): boolean { return this.lasso !== null; }
   get matrix(): Mat2D { return this.m; }
+  /** Whether modifiers are among the selected: they stay in the picture (they change what is under them) and move there. */
+  get modifies(): boolean { return this.items.some(isLookItem); }
 
   begin(target: SelectTarget): void {
     this.clear();
@@ -187,7 +205,15 @@ export class SelectionOverlay {
     ctx.globalAlpha = 1;
     if (this.active && !this.image) {
       const vm = viewMatrix(v);
-      for (const it of this.items) drawItem(ctx, { ...it, transform: mul(vm, mul(this.m, it.transform)) }, this.host.assets);
+      const to = mul(vm, this.m);
+      for (const it of this.items) {
+        if (it.kind === 'stroke' && isMaterial(it.brush)) {
+          const pic = pictureOf(it, this.host.assets);
+          ctx.setTransform(...to);
+          ctx.drawImage(pic.canvas, pic.x, pic.y);
+          ctx.setTransform(1, 0, 0, 1, 0, 0);
+        } else drawItem(ctx, { ...it, transform: mul(to, it.transform) }, this.host.assets); // (draws nothing for a modifier)
+      }
     }
     if (this.active) this.drawBox(ctx, dpr);
     if (this.lasso && this.lasso.length >= 4) {
