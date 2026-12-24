@@ -11,7 +11,7 @@ import { IDENTITY, type FillItem, type StrokeItem } from '../model/types';
 import { drawItem, type AssetCache } from '../render/brushes';
 import { ICONS } from './icons';
 import { alphaFactor, sizeFactor, type PressureCurve } from '../model/pressure';
-import { chips, el, iconButton, slider } from './dom';
+import { chips, el, iconButton, slider, switchRow } from './dom';
 import { drawLookSample, lookPicture } from './look-sample';
 import { bitsRows, edgeRow, lookRows } from './modify-panel';
 import { curveEditor, type CurveHost } from './pressure-ui';
@@ -545,21 +545,8 @@ function boilRows(s: BrushSettings, changed: () => void, types = BOIL_CHOICES, t
 let secondListener: (() => void) | null = null;
 
 /** Merge: new strokes join overlapping ones of the same look (one shape, no darker overlaps, one torn outline). */
-function mergeSwitch(s: BrushSettings, changed: () => void): HTMLElement {
-  const row = el('label', 'bp-row bp-switch');
-  row.title = 'Overlapping strokes of this brush and color become one shape';
-  row.appendChild(el('span', 'bp-row-label', 'Merge'));
-  const pic = el('span', 'bp-merge-pic');
-  pic.innerHTML = '<svg viewBox="0 0 34 16" aria-hidden="true"><circle cx="10" cy="8" r="6.5"/><circle cx="20" cy="8" r="6.5"/></svg>';
-  const box = el('input', 'bp-toggle');
-  box.type = 'checkbox';
-  box.checked = s.merge;
-  const show = () => pic.classList.toggle('on', s.merge);
-  box.addEventListener('change', () => { s.merge = box.checked; show(); changed(); });
-  show();
-  row.append(pic, box);
-  return row;
-}
+const mergeSwitch = (s: BrushSettings, changed: () => void): HTMLElement =>
+  switchRow('Merge strokes', s.merge, (on) => { s.merge = on; changed(); }, 'Overlapping strokes of this brush and color become one shape');
 
 const BLEND_LABELS: Record<InsideBlend, string> = { normal: 'Normal', multiply: 'Multiply', screen: 'Screen', add: 'Add', overlay: 'Overlay' };
 

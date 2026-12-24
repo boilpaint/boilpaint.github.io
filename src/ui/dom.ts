@@ -18,6 +18,68 @@ export function iconButton(icon: keyof typeof ICONS, label: string, cls = 'bp-bt
   return b;
 }
 
+/** A button with an icon and a word; `label` is the longer name it goes by. The word hides where it gets narrow (.bp-word). */
+export function wordButton(icon: keyof typeof ICONS, word: string, label: string, cls = ''): HTMLButtonElement {
+  const b = iconButton(icon, label, `bp-btn ${cls}`.trim());
+  b.appendChild(el('span', 'bp-word', word));
+  return b;
+}
+
+/** The small triangle that says there is more behind something. */
+export const caret = (): HTMLElement => el('i', 'bp-caret');
+
+export const heading = (text: string): HTMLElement => el('h3', 'bp-h', text);
+
+/** A line of a menu: an icon and what it does. */
+export function menuItem(icon: keyof typeof ICONS, label: string, fn: () => void): HTMLButtonElement {
+  const b = el('button', 'bp-mi');
+  b.type = 'button';
+  b.innerHTML = ICONS[icon];
+  b.append(label);
+  b.addEventListener('click', fn);
+  return b;
+}
+
+/** One of a few, as joined buttons. */
+export function segment<T extends string>(options: readonly T[], labels: Record<T, string>, value: T | null, onPick: (v: T) => void): HTMLElement {
+  return oneOf('bp-seg', '', options, labels, value, onPick);
+}
+
+/** A control with its name beside it. */
+export function labelled(label: string, content: HTMLElement): HTMLElement {
+  const box = el('div', 'bp-lab');
+  box.append(el('span', '', label), content);
+  return box;
+}
+
+/** On or off: a line with a switch at its end. */
+export function switchRow(label: string, on: boolean, set: (on: boolean) => void, title = ''): HTMLLabelElement {
+  const line = el('label', 'bp-line'), box = el('input', 'bp-sw');
+  box.type = 'checkbox';
+  box.setAttribute('role', 'switch');
+  box.checked = on;
+  box.addEventListener('change', () => set(box.checked));
+  line.title = title;
+  line.append(el('span', '', label), box);
+  return line;
+}
+
+/** A number to go up or down by one. */
+export function stepper(value: number, min: number, max: number, onPick: (v: number) => void, name: string): HTMLElement {
+  const box = el('div', 'bp-stp'), out = el('b'), ends: HTMLButtonElement[] = [];
+  const show = () => { out.textContent = String(value); ends[0].disabled = value <= min; ends[1].disabled = value >= max; };
+  for (const [sign, by, what] of [['\u2212', -1, 'fewer'], ['+', 1, 'more']] as const) {
+    const b = el('button', '', sign);
+    b.type = 'button';
+    b.setAttribute('aria-label', `${name}: ${what}`);
+    b.addEventListener('click', () => { value += by; show(); onPick(value); });
+    ends.push(b);
+  }
+  show();
+  box.append(ends[0], out, ends[1]);
+  return box;
+}
+
 export interface Slider { row: HTMLElement; input: HTMLInputElement; out: HTMLElement }
 
 /** A labeled slider. `text`: what its value reads as, kept up to date (without it, the caller fills in `out`). */
@@ -35,11 +97,11 @@ export function slider(label: string, min: number, max: number, value: number, o
   return { row, input, out };
 }
 
-export function chips<T extends string>(options: readonly T[], labels: Record<T, string>, value: T, onPick: (v: T) => void): HTMLElement {
-  const wrap = el('div', 'bp-chips');
+function oneOf<T extends string>(cls: string, item: string, options: readonly T[], labels: Record<T, string>, value: T | null, onPick: (v: T) => void): HTMLElement {
+  const wrap = el('div', cls);
   const all: HTMLButtonElement[] = [];
   for (const o of options) {
-    const c = el('button', 'bp-chip', labels[o]);
+    const c = el('button', item, labels[o]);
     c.type = 'button';
     c.classList.toggle('on', o === value);
     c.addEventListener('click', () => { all.forEach((x) => x.classList.toggle('on', x === c)); onPick(o); });
@@ -47,6 +109,11 @@ export function chips<T extends string>(options: readonly T[], labels: Record<T,
     wrap.appendChild(c);
   }
   return wrap;
+}
+
+/** One of many: they take as many lines as they need (`four`: four to a line, in small text). */
+export function chips<T extends string>(options: readonly T[], labels: Record<T, string>, value: T, onPick: (v: T) => void, cls = ''): HTMLElement {
+  return oneOf(`bp-chips ${cls}`.trim(), 'bp-chip', options, labels, value, onPick);
 }
 
 /** A labeled row of choices: the name of the setting above them. */
