@@ -1,5 +1,5 @@
 import { ease, TRACE_MOTIONS, type TraceMode, type TraceMotion, type TraceSpeed } from '../model/trace';
-import { chips, el, heading, segment } from './dom';
+import { chips, el, group, heading, segment } from './dom';
 import { cssVar } from './theme';
 
 /** Moving lines: brush strokes that become animations along themselves. It sits with the brush, whose lines they are. */
@@ -33,8 +33,8 @@ export function movingLines(host: LinesHost): { root: HTMLElement; refresh(): vo
     if (mode === 'off') return;
     root.append(
       el('p', 'bp-note', NOTES[mode]), motionPreview(host),
-      el('div', 'bp-row-label', 'Motion'), chips(TRACE_MOTIONS, MOTIONS, host.motion(), host.setMotion),
-      el('div', 'bp-row-label', 'Speed'), chips(['mine', 'slow', 'fast', 'whole'] as const, SPEEDS, host.speed(), host.setSpeed),
+      el('div', 'bp-sub', 'Motion'), chips(TRACE_MOTIONS, MOTIONS, host.motion(), host.setMotion),
+      el('div', 'bp-sub', 'Speed'), chips(['mine', 'slow', 'fast', 'whole'] as const, SPEEDS, host.speed(), host.setSpeed),
     );
   };
   refresh();
@@ -42,11 +42,7 @@ export function movingLines(host: LinesHost): { root: HTMLElement; refresh(): vo
 }
 
 /** The same as a group of a menu, under its own heading. */
-export function linesGroup(host: LinesHost): HTMLElement {
-  const box = el('section', 'bp-sec-lines');
-  box.append(heading('Moving lines'), movingLines(host).root);
-  return box;
-}
+export const linesGroup = (host: LinesHost): HTMLElement => group(heading('Moving lines'), movingLines(host).root);
 
 /** A line drawing itself (or travelling) over and over with the motion picked; 'My hand' moves like the last line drawn. */
 function motionPreview(host: LinesHost): HTMLCanvasElement {

@@ -2,7 +2,7 @@ import { ANIM_FPS, animOf, isAnimated, skinOf, type setAnim } from '../model/ani
 import { NEW_SCAN, sheetEdge, withEdge, type SheetEdge } from '../model/scan';
 import type { PaperType, Project, Sound, Timing } from '../model/types';
 import { PAPER_LABELS, PAPER_TYPES, paperTile } from '../render/paper';
-import { el, heading, labelled, menuItem, segment, slider, stepper, switchRow } from './dom';
+import { el, group, heading, labelled, menuItem, panel, segment, slider, stepper, switchRow } from './dom';
 import { SCHEME_IDS, SCHEME_LABELS, SCHEMES, type SchemeId } from './theme';
 
 /**
@@ -11,11 +11,10 @@ import { SCHEME_IDS, SCHEME_LABELS, SCHEMES, type SchemeId } from './theme';
  */
 export interface Menu { root: HTMLElement; refresh(): void }
 
-type Part = HTMLElement | null | undefined | false;
-const group = (...parts: Part[]): HTMLElement => { const s = el('section'); s.append(...parts.filter((x): x is HTMLElement => !!x)); return s; };
-function menu(draw: () => Part[]): Menu {
-  const root = el('div', 'bp-panel bp-groups');
-  const refresh = () => root.replaceChildren(...draw().filter((x): x is HTMLElement => !!x));
+function menu(draw: () => HTMLElement[]): Menu {
+  const root = panel();
+  root.classList.add('bp-topmenu');
+  const refresh = () => root.replaceChildren(...draw());
   refresh();
   return { root, refresh };
 }

@@ -1,25 +1,26 @@
-import { isLassoBrush, LASSO_GROUP_LABELS, LASSO_GROUPS, LASSO_LABELS, LASSO_NOTES, lassoGroupOf, type LassoGroup, type LassoLook } from '../model/mixed-media';
+import { LASSO_GROUP_LABELS, LASSO_GROUPS, LASSO_NOTES, lassoGroupOf, type LassoGroup, type LassoLook } from '../model/mixed-media';
 import { isLookBrush } from '../model/looks';
 import type { BrushId } from '../model/types';
 import { colorWheel } from './color-wheel';
 import { ICONS } from './icons';
 import type { SavedBrush } from './saved-brushes';
+import { caret, heading, segment } from './dom';
+import { foldTab } from './fold-tab';
 import { movingLines, type LinesHost } from './lines-panel';
 import { buildLayersPanel, type LayersCtx } from './layers-panel';
 import { colorPair, colorSetView } from './palette-panel';
 import type { CurveHost } from './pressure-ui';
 import {
-  BRUSH_GROUP_LABELS, BRUSH_GROUPS, BRUSH_LABELS, FIRST_BRUSH, lassoTile, rememberedBrush, settingsKeyFor, SHAPE_LABELS, brushPanel, brushTile, brushesIn, groupOf, type BrushGroup, el, iconButton, isBrush, safeStorage,
+  BRUSH_GROUP_LABELS, BRUSH_GROUPS, lassoTile, rememberedBrush, settingsKeyFor, SHAPE_LABELS, brushParts, brushTile, brushesIn, groupOf, type BrushGroup, el, iconButton, isBrush, safeStorage,
   type AllSettings, type SettingsKey, type ShapeKind, type ToolId,
 } from './tools';
 
 /**
- * The studio layout: two sidebars, like a desktop paint program but kept simple.
+ * The studio layout: a panel at each side, like a desktop paint program but kept simple.
  *
- * Left: a column of tools, then the brushes of that tool (each with a sample stroke), then every setting of the
- * brush in use: size, opacity, boil, pen pressure and its curve. Right: a color wheel, the color sets, recent colors
- * and the layers. Sidebars can be dragged wider or narrower by their inner edge, or folded to a thin tab; every
- * section folds by its title. All of it is remembered.
+ * Left: a column of tools, then the brushes of that tool (each with a sample stroke), then what the brush in use does:
+ * size, opacity, its boil, moving lines, pen pressure. Right: the color and the layers. A small tab on a panel's inner
+ * edge folds it (tap) or resizes it (drag); a part folds by its name. All of it is remembered.
  */
 export interface StudioHost {
   tool(): ToolId;
@@ -66,9 +67,9 @@ export interface Studio {
   /** The color scheme changed: redraw everything drawn on a canvas (samples, pressure curve). */
   refreshTheme(): void;
   refreshLayers(): void;
-  /** How wide the panel at the left and right edge of the screen is (0: folded, or over the canvas). */
+  /** How wide the panels at the left and right edge of the screen are, folded or not (0: in a narrow window, where they open over the canvas). */
   widths(): { l: number; r: number };
-  /** Re-apply sizes and fold arrows (after left/right swap). */
+  /** Puts the panels where they belong again (after a left/right swap). */
   relayout(): void;
   dispose(): void;
 }
@@ -79,24 +80,26 @@ const MIN_W = 200, MAX_W = 440;
 const NARROW_W = 900;
 
 /** Each brush group's button wears the brush last used from it. */
-interface Saved extends Record<BrushGroup, BrushId> { left: number; right: number; leftFolded: boolean; rightFolded: boolean; closed: string[] }
-const DEFAULTS: Saved = { left: 290, right: 260, leftFolded: false, rightFolded: false, closed: [], ...FIRST_BRUSH };
+interface Saved extends Record<BrushGroup, BrushId> { left: number; right: number; leftFolded: boolean; rightFolded: boolean; closed: string[]; press: boolean }
+/** The standard width, and what it was for each side before both panels had the same. */
+const PANEL_W = 288, WAS = { left: 290, right: 260 };
 
-function load(): Saved {
-  try {
-    const s = JSON.parse(safeStorage()?.getItem(STUDIO_KEY) ?? 'null') as Partial<Saved> | null;
-    if (!s) return { ...DEFAULTS };
-    const w = (v: unknown, d: number) => (typeof v === 'number' && Number.isFinite(v) ? Math.min(MAX_W, Math.max(MIN_W, v)) : d);
-    return {
-      left: w(s.left, DEFAULTS.left), right: w(s.right, DEFAULTS.right),
-      leftFolded: s.leftFolded === true, rightFolded: s.rightFolded === true,
-      closed: Array.isArray(s.closed) ? s.closed.filter((x): x is string => typeof x === 'string') : [],
-      ...(Object.fromEntries(BRUSH_GROUPS.map((g) => [g, rememberedBrush(s[g], g)])) as Record<BrushGroup, BrushId>),
-    };
-  } catch {
-    return { ...DEFAULTS };
-  }
+/** What was saved about the panels: anything missing or odd is the standard. Pure. */
+export function readStudio(raw: string | null | undefined): Saved {
+  let s: Partial<Saved> = {};
+  try { s = (JSON.parse(raw ?? 'null') as Partial<Saved> | null) ?? {}; } catch { /* the standard */ }
+  const width = (side: 'left' | 'right') => {
+    const w = s[side];
+    return typeof w === 'number' && Number.isFinite(w) && w !== WAS[side] ? Math.min(MAX_W, Math.max(MIN_W, w)) : PANEL_W;
+  };
+  return {
+    left: width('left'), right: width('right'), leftFolded: s.leftFolded === true, rightFolded: s.rightFolded === true, press: s.press === true,
+    closed: Array.isArray(s.closed) ? s.closed.filter((x): x is string => typeof x === 'string') : [],
+    ...(Object.fromEntries(BRUSH_GROUPS.map((g) => [g, rememberedBrush(s[g], g)])) as Record<BrushGroup, BrushId>),
+  };
 }
+
+const TILE_W = 66, TILE_H = 26; // a brush's sample, three to a line
 
 type Slot = ToolId | BrushGroup;
 const TOOLS: Array<{ id: Slot; label: string }> = [
@@ -107,11 +110,11 @@ const TOOLS: Array<{ id: Slot; label: string }> = [
 ];
 
 export function buildStudio(host: StudioHost): Studio {
-  const saved = load();
+  const saved = readStudio(safeStorage()?.getItem(STUDIO_KEY));
   const persist = () => { try { safeStorage()?.setItem(STUDIO_KEY, JSON.stringify(saved)); } catch { /* ignore */ } };
 
-  // ---------- frame: sidebar, fold tab, resize grip, foldable sections ----------
-  // In a narrow window (portrait) the sidebars start folded and open over the canvas, one at a time.
+  // ---------- the two panels and their parts ----------
+  // In a narrow window (portrait) the panels start folded and open over the canvas, one at a time.
   const narrow = () => window.innerWidth < NARROW_W;
   let narrowOpen: 'left' | 'right' | null = null;
   const applyBoth = () => { L.apply(); R.apply(); };
@@ -119,88 +122,61 @@ export function buildStudio(host: StudioHost): Studio {
   const onResize = () => { if (narrow() === wasNarrow) return; wasNarrow = narrow(); narrowOpen = null; applyBoth(); host.layoutChanged(); };
   window.addEventListener('resize', onResize);
 
-  function sidebar(side: 'left' | 'right', title: string): { root: HTMLElement; body: HTMLElement; apply(): void } {
-    const root = el('aside', `bp-side bp-side-${side}`);
-    const head = el('div', 'bp-side-head');
-    head.appendChild(el('span', 'bp-side-title', title));
-    const fold = el('button', 'bp-side-fold');
-    fold.type = 'button';
-    head.appendChild(fold);
-    const body = el('div', 'bp-side-body');
-    const grip = el('div', 'bp-side-grip');
-    grip.title = 'Drag to resize';
-    const tab = el('button', 'bp-side-tab');
-    tab.type = 'button';
-    tab.title = `Show ${title.toLowerCase()}`;
-    tab.setAttribute('aria-label', `Show ${title.toLowerCase()}`);
-    root.append(head, body, grip, tab);
-    const foldedKey = side === 'left' ? 'leftFolded' : 'rightFolded';
+  function sidebar(side: 'left' | 'right', name: string): { root: HTMLElement; body: HTMLElement; apply(): void } {
+    const root = el('aside', `bp-side bp-side-${side}`), body = el('div', 'bp-side-body'), foldedKey = `${side}Folded` as const;
+    const folded = () => (narrow() ? narrowOpen !== side : saved[foldedKey]);
+    /** Left-handed swaps the panels. */
+    const onLeft = () => (side === 'left') !== !!root.parentElement?.classList.contains('bp-lefty');
     const apply = () => {
-      const folded = narrow() ? narrowOpen !== side : saved[foldedKey];
-      root.classList.toggle('over', narrow() && !folded);
-      root.classList.toggle('folded', folded);
-      root.style.width = folded ? '' : saved[side] + 'px';
-      const onLeft = (side === 'left') !== !!root.parentElement?.classList.contains('bp-lefty'); // left-handed swaps the bars
-      fold.textContent = onLeft ? '‹' : '›';
-      fold.title = `Hide ${title.toLowerCase()}`;
-      fold.setAttribute('aria-label', fold.title);
-      tab.textContent = title;
+      const f = folded(), l = onLeft();
+      root.classList.toggle('at-right', !l);
+      root.classList.toggle('over', narrow() && !f);
+      root.classList.toggle('folded', f);
+      root.style.width = f ? '' : `${saved[side]}px`;
+      tab.set(l ? 'left' : 'right', f);
     };
-    const setFolded = (v: boolean) => {
-      if (narrow()) { narrowOpen = v ? null : side; applyBoth(); host.layoutChanged(); return; }
-      saved[foldedKey] = v; persist(); apply(); host.layoutChanged();
+    const setFolded = (f: boolean) => {
+      if (narrow()) { narrowOpen = f ? null : side; applyBoth(); host.layoutChanged(); return; }
+      saved[foldedKey] = f; persist(); apply(); host.layoutChanged();
     };
-    fold.addEventListener('click', () => setFolded(true));
-    tab.addEventListener('click', () => setFolded(false));
-
-    // Drag the inner edge. Which way is "wider" depends on the side the bar is on (left-handed swaps them).
-    grip.style.touchAction = 'none';
-    let start: { x: number; w: number; dir: number } | null = null;
-    grip.addEventListener('pointerdown', (e) => {
-      e.preventDefault();
-      const r = root.getBoundingClientRect();
-      const onLeftEdge = r.left + r.width / 2 > window.innerWidth / 2; // bar on the right: grip on its left edge
-      start = { x: e.clientX, w: saved[side], dir: onLeftEdge ? -1 : 1 };
-      grip.classList.add('on');
-      try { grip.setPointerCapture(e.pointerId); } catch { /* ignore */ }
-    });
-    grip.addEventListener('pointermove', (e) => {
-      if (!start) return;
-      saved[side] = Math.round(Math.min(MAX_W, Math.max(MIN_W, start.w + (e.clientX - start.x) * start.dir)));
+    let from = 0, zoom = 1;
+    const tab = foldTab(name, () => setFolded(!folded()), (by) => {
+      if (!by) { persist(); return; }
+      if (by.start) {
+        if (folded()) setFolded(false); // pulled out from the edge
+        zoom = root.getBoundingClientRect().width / root.offsetWidth || 1; // (the buttons' size: the panel's own lengths grow with it)
+        from = saved[side];
+      }
+      saved[side] = Math.round(Math.min(MAX_W, Math.max(MIN_W, from + (by.x / zoom) * (onLeft() ? 1 : -1))));
       apply();
       host.layoutChanged();
     });
-    const end = () => { if (!start) return; start = null; grip.classList.remove('on'); persist(); };
-    grip.addEventListener('pointerup', end);
-    grip.addEventListener('pointercancel', end);
+    root.append(body, tab.root);
     return { root, body, apply };
   }
 
-  function section(id: string, title: string, content: HTMLElement, extraHead?: HTMLElement): HTMLElement {
-    const sec = el('section', 'bp-sec');
-    sec.dataset.sec = id;
-    const head = el('button', 'bp-sec-head');
+  interface Part { root: HTMLElement; name: HTMLElement; body: HTMLElement }
+  /** A part of a panel, under its name. A tap on the name folds it. `beside`: a button at the end of that line. */
+  function section(id: string, title: string, beside?: HTMLElement): Part {
+    const root = el('section', 'bp-sec'), top = el('div', 'bp-sec-top'), head = el('button', 'bp-sec-head'), name = el('span', '', title), body = el('div', 'bp-sec-body');
     head.type = 'button';
-    head.append(el('span', 'bp-sec-caret'), el('span', 'bp-sec-title', title));
-    const top = el('div', 'bp-sec-top');
-    top.appendChild(head);
-    if (extraHead) top.appendChild(extraHead);
-    const body = el('div', 'bp-sec-body');
-    body.appendChild(content);
-    sec.append(top, body);
-    const apply = () => sec.classList.toggle('closed', saved.closed.includes(id));
+    head.append(name, caret());
+    top.append(head);
+    if (beside) top.append(beside);
+    root.append(top, body);
+    const apply = () => { const c = saved.closed.includes(id); root.classList.toggle('closed', c); head.setAttribute('aria-expanded', String(!c)); };
     head.addEventListener('click', () => {
       saved.closed = saved.closed.includes(id) ? saved.closed.filter((x) => x !== id) : [...saved.closed, id];
       persist();
       apply();
     });
     apply();
-    return sec;
+    return { root, name, body };
   }
 
   // ---------- left: tools, brushes, settings ----------
-  const L = sidebar('left', 'Tools');
-  const toolCol = el('div', 'bp-side-tools');
+  const L = sidebar('left', 'the brushes');
+  const toolCol = el('div', 'bp-side-tools bp-scroll');
   const toolBtns = new Map<string, HTMLButtonElement>();
   const isGroup = (id: Slot): id is BrushGroup => (BRUSH_GROUPS as string[]).includes(id);
   for (const t of TOOLS) {
@@ -229,27 +205,24 @@ export function buildStudio(host: StudioHost): Studio {
       savedCol.appendChild(b);
     }
   }
-  const panels = el('div', 'bp-side-panels');
   const listBox = el('div', 'bp-sub-list');
-  const listTitle = el('span');
-  const subSec = section('sub', 'Brushes', listBox);
-  subSec.querySelector('.bp-sec-title')!.replaceChildren(listTitle);
-  const propBox = el('div', 'bp-prop');
-  const propTitle = el('span');
-  const propSec = section('prop', 'Settings', propBox);
-  propSec.querySelector('.bp-sec-title')!.replaceChildren(propTitle);
-  const lines = movingLines(host.lines), linesSec = section('lines', 'Moving lines', lines.root);
-  panels.append(subSec, propSec, linesSec);
-  const leftInner = el('div', 'bp-side-split');
-  leftInner.append(toolCol, panels);
-  L.body.appendChild(leftInner);
+  const save = el('button', 'bp-sec-do', '+ Save as new brush');
+  save.type = 'button';
+  save.title = 'Keep these settings as a brush of its own under the tools';
+  save.addEventListener('click', () => host.saveBrush());
+  const own = section('prop', '', save), boil = section('boil', 'Boil'), moving = section('lines', 'Moving lines'), press = el('div');
+  const lines = movingLines(host.lines);
+  moving.body.append(lines.root);
+  const panels = el('div', 'bp-side-panels bp-scroll');
+  panels.append(listBox, own.root, boil.root, moving.root, press);
+  L.body.append(toolCol, panels);
 
   /** Which brush the settings belong to: the eraser, the brush in use, or the brush that fills and shapes borrow. */
   const settingsKey = (): SettingsKey | null => settingsKeyFor(host.tool(), host.lastBrush(), host.lassoLook());
 
   // A slider in the settings may be mid-drag: never rebuild under the pen.
   let interacting = false;
-  propBox.addEventListener('pointerdown', () => { interacting = true; });
+  for (const x of [own.root, boil.root, press]) x.addEventListener('pointerdown', () => { interacting = true; });
   const stopInteract = () => { if (interacting) { interacting = false; if (pendingProp) renderProp(); } };
   window.addEventListener('pointerup', stopInteract);
   window.addEventListener('pointercancel', stopInteract);
@@ -271,70 +244,33 @@ export function buildStudio(host: StudioHost): Studio {
     listKey = key;
     listBox.replaceChildren();
     const brushRow = (br: BrushId, keepTool: boolean) => {
-      const row = brushTile(br, host.settings[br], host.color(), { curve: host.curve.curve, w: 120, h: 30, name: true, color2: host.color2() });
-      row.classList.add('bp-subrow');
+      const row = brushTile(br, host.settings[br], host.color(), { curve: host.curve.curve, w: TILE_W, h: TILE_H, name: true, color2: host.color2() });
       row.classList.toggle('on', br === b && (keepTool || isBrush(t)));
       row.addEventListener('click', () => (keepTool ? host.setBrushKeepTool(br) : host.setTool(br)));
       return row;
     };
-    const note = (text: string) => listBox.appendChild(el('p', 'bp-note bp-sub-note', text));
-    const tabs = <T extends string>(all: readonly T[], labels: Record<T, string>, on: T, pick: (v: T) => void) => {
-      const row = el('div', `bp-sub-kinds${all.length > 3 ? ' bp-sub-two' : ''}`);
-      for (const v of all) {
-        const c = el('button', 'bp-chip', labels[v]);
-        c.type = 'button';
-        c.classList.toggle('on', v === on);
-        c.addEventListener('click', () => { pick(v); listKey = ''; renderList(); });
-        row.appendChild(c);
-      }
-      listBox.appendChild(row);
-    };
-    /** A tab for each brush group, then that group's brushes. */
-    const brushList = (keepTool: boolean) => {
-      tabs(BRUSH_GROUPS, BRUSH_GROUP_LABELS, group, (g) => { viewGroup = g; });
-      for (const br of brushesIn(group)) listBox.appendChild(brushRow(br, keepTool));
-    };
+    const say = (name: string, text: string) => listBox.append(heading(name), el('p', 'bp-note', text));
+    const tabs = <T extends string>(all: readonly T[], labels: Record<T, string>, on: T, pick: (v: T) => void) =>
+      listBox.append(segment(all, labels, on, (v) => { pick(v); listKey = ''; renderList(); }, all.length > 3 ? 'small' : ''));
+    listBox.hidden = t === 'eraser';
     if (isBrush(t)) {
-      // each group has its own button in the tool column, so no tabs here
-      listTitle.textContent = BRUSH_GROUP_LABELS[groupOf(t)];
-      for (const br of brushesIn(groupOf(t))) listBox.appendChild(brushRow(br, false));
-    } else if (t === 'eraser') {
-      listTitle.textContent = 'Eraser';
-      note('Rubs out ink on the layer you are on. The pen’s side button erases with any tool.');
+      for (const br of brushesIn(groupOf(t))) listBox.appendChild(brushRow(br, false)); // each group has its own button in the tool column, so no tabs here
     } else if (t === 'shape') {
-      listTitle.textContent = 'Shapes';
-      const kinds = el('div', 'bp-sub-kinds');
-      for (const k of ['line', 'rect', 'ellipse'] as ShapeKind[]) {
-        const c = el('button', 'bp-chip', SHAPE_LABELS[k]);
-        c.type = 'button';
-        c.classList.toggle('on', k === host.shapeKind());
-        c.addEventListener('click', () => host.setShape(k));
-        kinds.appendChild(c);
-      }
-      listBox.appendChild(kinds);
-      listBox.appendChild(el('div', 'bp-row-label bp-sub-label', 'Drawn with'));
-      brushList(true);
-    } else if (t === 'fill') {
-      listTitle.textContent = 'Fill';
-      note('Tap an area to fill it with the color.');
+      listBox.append(heading('Shapes'), segment<ShapeKind>(['line', 'rect', 'ellipse'], SHAPE_LABELS, host.shapeKind(), host.setShape), el('div', 'bp-sub', 'Drawn with'));
+      tabs(BRUSH_GROUPS, BRUSH_GROUP_LABELS, group, (g) => { viewGroup = g; });
+      for (const br of brushesIn(group)) listBox.append(brushRow(br, true));
     } else if (t === 'lasso') {
-      listTitle.textContent = 'Lasso';
       tabs(Object.keys(LASSO_GROUPS) as LassoGroup[], LASSO_GROUP_LABELS, kinds, (g) => { lassoView = g; });
       for (const k of LASSO_GROUPS[kinds]) {
-        const row = lassoTile(k, host.settings, host.color(), host.color2(), 120, 34);
-        row.classList.add('bp-subrow');
+        const row = lassoTile(k, host.settings, host.color(), host.color2(), TILE_W, TILE_H);
         row.classList.toggle('on', k === lasso);
         row.addEventListener('click', () => host.setLassoLook(k));
         listBox.appendChild(row);
       }
-      if (kinds === lassoGroupOf(lasso)) note(`${LASSO_NOTES[lasso]}.`);
-    } else if (t === 'eyedropper') {
-      listTitle.textContent = 'Eyedropper';
-      note('Tap the canvas to take its color. With any brush you can also hold the pen still for a moment.');
-    } else {
-      listTitle.textContent = 'Select';
-      note('Draw a loop around ink to select it, then drag, turn or resize it. Tap a picture layer to move it.');
-    }
+      if (kinds === lassoGroupOf(lasso)) listBox.append(el('p', 'bp-note', `${LASSO_NOTES[lasso]}.`));
+    } else if (t === 'fill') say('Fill', 'Tap an area to fill it with the color.');
+    else if (t === 'eyedropper') say('Eyedropper', 'Tap the canvas to take its color. With any brush you can also hold the pen still for a moment.');
+    else if (t === 'select') say('Select', 'Draw a loop around ink to select it, then drag, turn or resize it. Tap a picture layer to move it.');
   }
 
   function renderProp(): void {
@@ -345,45 +281,39 @@ export function buildStudio(host: StudioHost): Studio {
     const k = `${key}|${loops}|${host.color()}|${host.color2()}|${host.activeSaved()}|${host.savedBrushes().map((b) => b.name).join('|')}`;
     const size = key ? host.settings[key].size : -1;
     if (k === propKey && size === propSize) return;
-    const keepOpen = !!propBox.querySelector('details.bp-press[open]') || !propBox.querySelector('details.bp-press');
     propKey = k; propSize = size;
-    if (!key) {
-      propTitle.textContent = 'Settings';
-      propBox.replaceChildren(el('p', 'bp-note', 'This tool has no settings.'));
-      return;
-    }
-    const sb = host.savedBrushes().find((b) => b.id === host.activeSaved());
-    propTitle.textContent = sb ? `${sb.name} settings` : key === 'eraser' ? 'Eraser settings' : key === 'fill' ? 'Fill & lasso settings'
-      : `${loops && isLassoBrush(key as LassoLook) ? LASSO_LABELS[key as LassoLook] : BRUSH_LABELS[key]} settings`;
-    const panel = brushPanel(key, host.settings[key], host.color(), () => {
+    const p = key && brushParts(key, host.settings[key], host.color(), () => {
       propSize = host.settings[key].size;
       host.settingsChanged();
       if (!isLookBrush(key)) { listKey = ''; renderList(); } // the sample strokes follow the settings
     }, key === 'eraser' ? undefined : host.curve, host.color2(), loops);
-    panel.classList.add('bp-nested');
-    panel.querySelector('.bp-panel-title')?.remove();
-    const press = panel.querySelector('details.bp-press') as HTMLDetailsElement | null;
-    if (press && keepOpen) press.open = true; // in the sidebar there is room: pressure starts open
-    if (sb) {
-      // a saved brush: its name, and a way to take it off the sidebar
-      const row = el('div', 'bp-saved-row');
-      const name = el('input', 'bp-saved-name');
-      name.value = sb.name; name.maxLength = 40; name.setAttribute('aria-label', 'Brush name');
-      name.addEventListener('change', () => host.renameSaved(sb.id, name.value));
-      const del = el('button', 'bp-chip bp-saved-del', 'Remove');
-      del.type = 'button';
-      del.title = `Take ${sb.name} off the sidebar`;
-      del.addEventListener('click', () => host.removeSaved(sb.id));
-      row.append(name, del);
-      panel.prepend(row);
-    } else if (key !== 'eraser' && key !== 'fill') {
-      const save = el('button', 'bp-chip bp-save-brush', '+ Save as new brush');
-      save.type = 'button';
-      save.title = 'Keep these settings as a brush of its own in the tool column';
-      save.addEventListener('click', () => host.saveBrush());
-      panel.appendChild(save);
+    const sb = host.savedBrushes().find((b) => b.id === host.activeSaved());
+    own.root.hidden = !p?.main.length;
+    own.name.textContent = sb?.name ?? p?.name ?? '';
+    save.hidden = !!sb || key === 'eraser';
+    own.body.replaceChildren(...[sb && savedRow(sb), key && key !== 'eraser' && key !== 'fill' && isLookBrush(key) && p?.sample, ...(p?.main ?? []),
+      key === 'eraser' && el('p', 'bp-note', 'Rubs out ink on the layer you are on. The pen\u2019s side button erases with any tool.')].filter((x): x is HTMLElement => !!x));
+    boil.root.hidden = !p?.boil;
+    boil.name.textContent = p?.boil?.title ?? '';
+    boil.body.replaceChildren(...(p?.boil ? [p.boil.rows] : []));
+    press.hidden = !p?.press;
+    press.replaceChildren(...(p?.press ? [p.press] : []));
+    if (p?.press) {
+      const box = p.press;
+      box.open = saved.press;
+      box.addEventListener('toggle', () => { saved.press = box.open; persist(); });
     }
-    propBox.replaceChildren(panel);
+  }
+  /** A saved brush's name, to change, and a way to take it off the panel. */
+  function savedRow(sb: SavedBrush): HTMLElement {
+    const row = el('div', 'bp-saved-row'), name = el('input', 'bp-text'), del = el('button', 'bp-btn small fill', 'Remove');
+    name.value = sb.name; name.maxLength = 40; name.setAttribute('aria-label', 'Brush name');
+    name.addEventListener('change', () => host.renameSaved(sb.id, name.value));
+    del.type = 'button';
+    del.title = `Take ${sb.name} off the panel`;
+    del.addEventListener('click', () => host.removeSaved(sb.id));
+    row.append(name, del);
+    return row;
   }
 
   function refreshTool(): void {
@@ -399,12 +329,12 @@ export function buildStudio(host: StudioHost): Studio {
     renderSaved();
     renderList();
     renderProp();
-    linesSec.hidden = !isBrush(t);
+    moving.root.hidden = !isBrush(t);
     lines.refresh();
   }
 
   // ---------- right: color wheel, color sets, recent, layers ----------
-  const R = sidebar('right', 'Color & layers');
+  const R = sidebar('right', 'color and layers');
   const wheel = colorWheel(host.editColor(), (c) => host.setColor(c));
   const sets = colorSetView((c) => host.setColor(c), host.editColor);
   const pair = colorPair(host);
@@ -429,12 +359,11 @@ export function buildStudio(host: StudioHost): Studio {
   const layers = buildLayersPanel(host.layers);
   layers.box.querySelector('.bp-panel-title')?.remove();
   layers.box.classList.add('bp-nested');
-  R.body.append(
-    section('wheel', 'Color wheel', wheelBox),
-    section('sets', 'Colors', setsBox),
-    section('layers', 'Layers', layers.box),
-  );
-  R.body.lastElementChild!.classList.add('bp-sec-fill'); // layers take the room left; their list scrolls inside
+  for (const [id, title, content] of [['wheel', 'Color wheel', wheelBox], ['sets', 'Colors', setsBox], ['layers', 'Layers', layers.box]] as const) {
+    const part = section(id, title);
+    part.body.append(content);
+    R.body.append(part.root);
+  }
 
   let lastColor = host.editColor();
   function refreshColor(): void {
@@ -459,7 +388,7 @@ export function buildStudio(host: StudioHost): Studio {
     refreshLayers: () => layers.refresh(),
     relayout: () => { L.apply(); R.apply(); },
     widths: () => {
-      const w = (side: 'left' | 'right') => (narrow() || saved[`${side}Folded`] ? 0 : saved[side]);
+      const w = (side: 'left' | 'right') => (narrow() ? 0 : saved[side]);
       const swapped = !!L.root.parentElement?.classList.contains('bp-lefty');
       return swapped ? { l: w('right'), r: w('left') } : { l: w('left'), r: w('right') };
     },

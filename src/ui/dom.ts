@@ -30,6 +30,13 @@ export const caret = (): HTMLElement => el('i', 'bp-caret');
 
 export const heading = (text: string): HTMLElement => el('h3', 'bp-h', text);
 
+type Part = HTMLElement | null | undefined | false;
+const filled = (tag: 'section' | 'div', cls: string, parts: Part[]): HTMLElement => { const e = el(tag, cls); e.append(...parts.filter((x): x is HTMLElement => !!x)); return e; };
+/** Things that belong together. */
+export const group = (...parts: Part[]): HTMLElement => filled('section', '', parts);
+/** The inside of a popover, in groups. */
+export const panel = (...groups: Part[]): HTMLElement => filled('div', 'bp-panel bp-groups', groups);
+
 /** A line of a menu: an icon and what it does. */
 export function menuItem(icon: keyof typeof ICONS, label: string, fn: () => void): HTMLButtonElement {
   const b = el('button', 'bp-mi');
@@ -40,9 +47,9 @@ export function menuItem(icon: keyof typeof ICONS, label: string, fn: () => void
   return b;
 }
 
-/** One of a few, as joined buttons. */
-export function segment<T extends string>(options: readonly T[], labels: Record<T, string>, value: T | null, onPick: (v: T) => void): HTMLElement {
-  return oneOf('bp-seg', '', options, labels, value, onPick);
+/** One of a few, as joined buttons (`small`: in small text, for four or more). */
+export function segment<T extends string>(options: readonly T[], labels: Record<T, string>, value: T | null, onPick: (v: T) => void, cls: '' | 'small' = ''): HTMLElement {
+  return oneOf(`bp-seg ${cls}`.trim(), '', options, labels, value, onPick);
 }
 
 /** A control with its name beside it. */
@@ -80,7 +87,7 @@ export function stepper(value: number, min: number, max: number, onPick: (v: num
   return box;
 }
 
-export interface Slider { row: HTMLElement; input: HTMLInputElement; out: HTMLElement }
+export interface Slider { row: HTMLElement; input: HTMLInputElement; out: HTMLElement; set(v: number): void }
 
 /** A labeled slider. `text`: what its value reads as, kept up to date (without it, the caller fills in `out`). */
 export function slider(label: string, min: number, max: number, value: number, onInput: (v: number) => void, text?: (v: number) => string): Slider {
@@ -91,10 +98,14 @@ export function slider(label: string, min: number, max: number, value: number, o
   input.min = String(min); input.max = String(max); input.value = String(value);
   row.appendChild(input);
   const out = el('span', 'bp-row-value');
-  if (text) out.textContent = text(+input.value);
-  input.addEventListener('input', () => { if (text) out.textContent = text(+input.value); onInput(+input.value); });
+  const show = () => {
+    if (text) out.textContent = text(+input.value);
+    row.dataset.at = +input.value <= min ? 'min' : +input.value >= max ? 'max' : ''; // empty and full bars have no marker
+  };
+  input.addEventListener('input', () => { show(); onInput(+input.value); });
   row.appendChild(out);
-  return { row, input, out };
+  show();
+  return { row, input, out, set: (v) => { input.value = String(v); show(); } };
 }
 
 function oneOf<T extends string>(cls: string, item: string, options: readonly T[], labels: Record<T, string>, value: T | null, onPick: (v: T) => void): HTMLElement {
@@ -116,10 +127,10 @@ export function chips<T extends string>(options: readonly T[], labels: Record<T,
   return oneOf(`bp-chips ${cls}`.trim(), 'bp-chip', options, labels, value, onPick);
 }
 
-/** A labeled row of choices: the name of the setting above them. */
+/** One of a few with the setting's name above: joined buttons, or loose ones when there are many. */
 export function choice<T extends string>(label: string, options: readonly T[], labels: Record<T, string>, value: T, onPick: (v: T) => void): HTMLElement {
   const box = el('div', 'bp-choice');
-  box.append(el('div', 'bp-row-label bp-sub', label), chips(options, labels, value, onPick));
+  box.append(el('div', 'bp-sub', label), (options.length > 4 ? chips : segment)(options, labels, value, onPick));
   return box;
 }
 

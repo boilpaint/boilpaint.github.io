@@ -55,6 +55,7 @@ import { Popover } from './popover';
 import { SelectionOverlay } from './selection';
 import { FRAME_TAGS, TAG_COLORS, buildTimeline } from './timeline';
 import { looksReady, withoutLooks } from '../render/small';
+import { group, heading, panel, segment } from './dom';
 import { linesGroup, type LinesHost } from './lines-panel';
 import { addMenu, drawingMenu, framesMenu, UI_MAX, UI_MIN, viewMenu, type FramesHost, type Layout, type Menu } from './menus';
 import { buildTopBar } from './topbar';
@@ -63,7 +64,7 @@ import { imageEraseMatrix } from '../model/image-erase';
 import { applyScheme, loadScheme, saveScheme } from './theme';
 import { alphaFactor, loadCurve, saveCurve, sizeFactor, type PressureCurve } from '../model/pressure';
 import {
-  BOIL_LABELS, BRUSHES, MAX_SIZE, SHAPE_LABELS, brushPanel, brushPicker, buildRail, chips, el, iconButton, isBrush, lassoPicker, loadSettings,
+  BOIL_LABELS, BRUSHES, MAX_SIZE, SHAPE_LABELS, brushGroups, brushPicker, buildRail, el, iconButton, isBrush, lassoPicker, loadSettings,
   safeStorage, saveSettings, settingsKeyFor, sizeToSlider, sliderToSize, strokeExtras, type BrushSettings, type PickerHost, type RailSlot, type SettingsKey, type ShapeKind, type ToolId,
 } from './tools';
 
@@ -1201,82 +1202,37 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
   chip.addEventListener('click', () => {
     if (popover.isFor(chip)) { popover.close(); return; }
     const key = sizeKey();
-    const panel = key === 'eraser' ? toolPanel('eraser') : isBrush(tool) || tool === 'fill' || tool === 'lasso' ? toolPanel(tool) : brushesPanel(lastBrush, false);
-    if (panel) popover.open(chip, panel, railSide());
+    const own = key === 'eraser' ? toolPanel('eraser') : isBrush(tool) || tool === 'fill' || tool === 'lasso' ? toolPanel(tool) : brushesPanel((b) => { lastBrush = b; setTool(tool); });
+    if (own) popover.open(chip, own, railSide());
   });
 
   const pickerHost: PickerHost = { settings, color: () => palette.color(), color2: () => palette.color2(), curve: curveHost.curve };
 
-  /** The brushes as tiles, then the settings of the chosen one. `select` makes a pick switch to that brush. */
-  function brushesPanel(current: BrushId, select = true): HTMLElement {
-    const box = el('div', 'bp-panel');
-    const holder = el('div');
-    let shown = current;
-    const render = (b: BrushId) => {
-      shown = b;
-      const panel = brushPanel(b, settings[b], palette.color(), persistSettings, curveHost, palette.color2());
-      panel.classList.add('bp-nested');
-      holder.replaceChildren(panel);
-    };
-    box.append(brushPicker(pickerHost, () => shown, (b) => {
-      if (select) setTool(b); else { lastBrush = b; setTool(tool); }
-      render(b);
-    }), holder);
-    render(current);
-    return box;
+  /** Groups that are made again when another brush or look is picked. */
+  const holderOf = (render: () => HTMLElement[]) => { const box = el('div', 'bp-groups'), refresh = () => box.replaceChildren(...render()); refresh(); return { box, refresh }; };
+  const settingsOf = (key: SettingsKey, loops = false) =>
+    brushGroups(isBrush(tool) && key === tool ? linesGroup(linesHost) : null, key, settings[key], palette.color(), persistSettings, key === 'eraser' ? undefined : curveHost, palette.color2(), loops);
+  /** Every brush, then the settings of the one in use. */
+  function brushesPanel(pick: (b: BrushId) => void, ...head: HTMLElement[]): HTMLElement {
+    const own = holderOf(() => settingsOf(lastBrush));
+    return panel(group(...head, brushPicker(pickerHost, () => lastBrush, (b) => { pick(b); own.refresh(); })), own.box);
   }
 
   function toolPanel(t: ToolId): HTMLElement | null {
-    if (isBrush(t)) {
-      const box = brushesPanel(t);
-      box.appendChild(linesGroup(linesHost));
-      return box;
+    if (isBrush(t)) return brushesPanel(setTool);
+    if (t === 'eraser') return panel(...settingsOf('eraser'));
+    if (t === 'fill') return panel(group(heading('Fill'), el('p', 'bp-note', 'Fills the area you tap, solid.')), ...settingsOf('fill'));
+    if (t === 'shape') {
+      return brushesPanel((b) => { lastBrush = b; setTool('shape'); }, heading('Shapes'),
+        segment<ShapeKind>(['line', 'rect', 'ellipse'], SHAPE_LABELS, shapeKind, (k) => { shapeKind = k; setTool('shape'); }), el('div', 'bp-sub', 'Drawn with'));
     }
-    if (t === 'eraser') return brushPanel('eraser', settings.eraser, palette.color(), persistSettings);
-    if (t === 'shape') return shapePanel();
-    if (t === 'fill') {
-      const box = el('div', 'bp-panel');
-      box.append(el('div', 'bp-panel-title', 'Fill'), el('p', 'bp-note', 'Fills the area you tap, solid.'));
-      const panel = brushPanel('fill', settings.fill, palette.color(), persistSettings);
-      panel.classList.add('bp-nested');
-      panel.querySelector('.bp-panel-title')?.remove();
-      box.appendChild(panel);
-      return box;
-    }
-    if (t === 'lasso') return lassoPanel();
-    return null;
+    return t === 'lasso' ? lassoPanel() : null;
   }
 
   /** The lasso's looks as sample tiles, then the settings the chosen look uses. */
   function lassoPanel(): HTMLElement {
-    const box = el('div', 'bp-panel');
-    const holder = el('div');
-    const render = () => {
-      const key = settingsKeyFor('lasso', lastBrush, lassoLook)!;
-      const panel = brushPanel(key, settings[key], palette.color(), persistSettings, curveHost, palette.color2(), true);
-      panel.classList.add('bp-nested');
-      holder.replaceChildren(el('p', 'bp-note', `${LASSO_NOTES[lassoLook]}.`), panel);
-    };
-    box.append(el('div', 'bp-panel-title', 'Lasso'), lassoPicker(pickerHost, () => lassoLook, (k) => { lassoLook = k; setTool('lasso'); render(); }), holder);
-    render();
-    return box;
-  }
-
-  function shapePanel(): HTMLElement {
-    const box = el('div', 'bp-panel');
-    box.appendChild(el('div', 'bp-panel-title', 'Shapes'));
-    box.appendChild(chips<ShapeKind>(['line', 'rect', 'ellipse'], SHAPE_LABELS, shapeKind, (k) => { shapeKind = k; setTool('shape'); }));
-    box.appendChild(el('div', 'bp-row-label bp-sub', 'Drawn with'));
-    const holder = el('div');
-    const renderBrush = () => {
-      const panel = brushPanel(lastBrush, settings[lastBrush], palette.color(), persistSettings, curveHost, palette.color2());
-      panel.classList.add('bp-nested');
-      panel.querySelector('.bp-panel-title')?.remove();
-      holder.replaceChildren(panel);
-    };
-    box.append(brushPicker(pickerHost, () => lastBrush, (b) => { lastBrush = b; setTool('shape'); renderBrush(); }), holder);
-    renderBrush();
-    return box;
+    const own = holderOf(() => [el('p', 'bp-note', `${LASSO_NOTES[lassoLook]}.`), ...settingsOf(settingsKeyFor('lasso', lastBrush, lassoLook)!, true)]);
+    return panel(group(heading('Lasso'), lassoPicker(pickerHost, () => lassoLook, (k) => { lassoLook = k; setTool('lasso'); own.refresh(); })), own.box);
   }
 
   // ---------- top bar ----------
@@ -1389,9 +1345,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
           if (popover.isFor(a)) { popover.close(); return; }
           const key = settingsKeyFor(tool, lastBrush, lassoLook);
           if (!key) return;
-          const box = brushPanel(key, settings[key], palette.color(), persistSettings, curveHost, palette.color2(), tool === 'lasso');
-          if (isBrush(tool)) box.appendChild(linesGroup(linesHost));
-          popover.open(a, box, railSide());
+          popover.open(a, panel(...settingsOf(key, tool === 'lasso')), railSide());
         },
       });
       shell.appendChild(compact.root);
