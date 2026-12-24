@@ -1,5 +1,6 @@
 import { animFrameAt, animOf, fitVideoFrames, frameCount, isAnimated, isVideo, MAX_ANIM_FRAMES } from './anim';
-import type { Anim, DrawingLayer, FrameTag, Item, Project } from './types';
+import { remapFx } from './looks';
+import type { Anim, DrawingLayer, FrameTag, Item, Layer, Project } from './types';
 
 /**
  * Holds: a drawing on an animated layer can last for several frames. Every frame still has its item list; a frame that
@@ -59,11 +60,12 @@ export function fitFrames(l: Animated, n: number): Animated {
 
 /** The whole project with n frames: every layer's last drawing (and any footage's last picture) holds on. */
 export function withCount(p: Project, n: number): Project {
-  const a = animOf(p);
+  const a = animOf(p), was = frameCount(p);
+  const from = Array.from({ length: n }, (_, i) => (i < was ? i : -1));
   return {
     ...p,
     anim: { ...a, count: n, ...(a.tags ? { tags: Array.from({ length: n }, (_, i) => a.tags![i] ?? null) } : {}) },
-    layers: p.layers.map((l) => (isAnimated(l) ? fitFrames(l, n) : isVideo(l) ? { ...l, frames: fitVideoFrames(l.frames, n) } : l)),
+    layers: p.layers.map((l0): Layer => { const l = remapFx(l0, from); return isAnimated(l) ? fitFrames(l, n) : isVideo(l) ? { ...l, frames: fitVideoFrames(l.frames, n) } : l; }),
   };
 }
 
@@ -184,7 +186,18 @@ export function setExposure(p: Project, ids: string[] | null, k: number): Projec
     for (const r of runs) for (let i = 0; i < k; i++) { frames.push(l.frames[r.start]); held.push(i > 0); }
     return { ...l, frames, held };
   });
-  const q = withCount({ ...p, layers }, n), old = p.anim?.tags;
+  // Looks set by hand follow the drawings they were set on (a layer without drawings goes by the first animated one).
+  const refit = (l: Animated): number[] => {
+    const from = Array.from({ length: n }, () => -1);
+    runsOf(l).forEach((r, i) => { for (let j = 0; j < k && i * k + j < n; j++) from[i * k + j] = Math.min(r.end - 1, r.start + j); });
+    return from;
+  };
+  const sized = withCount({ ...p, layers }, n), old = p.anim?.tags;
+  const q = { ...sized, layers: sized.layers.map((l, i): Layer => {
+    const was = p.layers[i];
+    if (!was.fx || (ids && !mine.includes(was as Animated))) return l;
+    return { ...l, fx: remapFx(was, refit(mine.includes(was as Animated) ? (was as Animated) : mine[0])).fx } as Layer;
+  }) };
   if (ids || !old) return { ...q, updatedAt: Date.now() };
   // Everything was retimed: each tag goes to where its drawing is now (going by the first animated layer).
   const tags: (FrameTag | null)[] = Array.from({ length: n }, () => null);

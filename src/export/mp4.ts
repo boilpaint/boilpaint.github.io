@@ -4,6 +4,7 @@ import { decodeSound, soundChunk } from '../media/sound';
 import { exportPass, SOUND_RATE } from '../model/sound';
 import { evenSize } from '../model/presets';
 import { animHold, animOf, atFrame, exportLoopFrames, frameCount } from '../model/anim';
+import { looksShow } from '../model/looks';
 import { atMoment, playMoment, smoothRate, videoAssetsAt } from '../model/video';
 import { boilFrameAt, roundExportLength, slowestBoil } from '../model/timing';
 import { VIDEO_FPS, type Project } from '../model/types';
@@ -52,7 +53,8 @@ export function planExport(p: Project, seconds: number, to: ExportTarget = 'norm
   const v = Math.max(least, roundExportLength(seconds, loop).frames), s = v / VIDEO_FPS;
   const fps = Math.max(VIDEO_FPS, Math.min(30, Math.round(smoothRate(p)))), frames = Math.round(s * fps);
   const [width, height] = insta ? instagramSize(p.width, p.height) : evenSize(p.width, p.height);
-  const quality = insta ? INSTAGRAM_BITRATE : Math.min(12e6, Math.max(2e6, width * height * fps * 0.12));
+  const fine = looksShow(p) ? 2 : 1; // halftone dots and copier grain turn to mush at the usual bitrate
+  const quality = insta ? INSTAGRAM_BITRATE : Math.min(fine > 1 ? 18e6 : 12e6, Math.max(2e6, width * height * fps * 0.12 * fine));
   // The whole file sits in memory (BufferTarget, then the Blob): long videos get softer instead of crashing the tab.
   const bitrate = Math.round(Math.max(MIN_BITRATE, Math.min(quality, (MAX_FILE_BYTES * 8) / s))); // encoders want whole bits/s
   return { fps, loops: v / loop, frames, seconds: s, width, height, bitrate };

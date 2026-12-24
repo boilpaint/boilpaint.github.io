@@ -1,11 +1,11 @@
 import { PENCIL_ALPHA, applyPencilGrain, drawItem, pressurePath, type AssetCache } from '../render/brushes';
 import { applyCharcoalGrain, drawTapeStrip, live, tapeRuns } from '../render/mixed';
-import { polylineLength, strokeSpill } from '../model/mixed-media';
+import { isMaterial, polylineLength, strokeSpill } from '../model/mixed-media';
 import type { BrushId, Mat2D, StrokeItem } from '../model/types';
 
 type Ctx = OffscreenCanvasRenderingContext2D;
 /** One thing between where the pen went down and where it is now: cheap, so redrawn whole each frame. */
-const WHOLE = new Set<BrushId>(['staple', 'coffee', 'masking']);
+const WHOLE = new Set<BrushId>(['staple', 'coffee', 'masking', 'washi']);
 /** Scattered marks: each piece gets its own seed so the pieces don't repeat the same pattern. */
 const RESEED = new Set<BrushId>(['spray', 'glitter', 'photocopy', 'linocut']);
 /** See-through brushes drawn at full strength piece by piece and faded once at blit time, so the joins don't bead. */
@@ -32,6 +32,7 @@ export class LiveStroke {
   private segments = 0;
   private lenDrawn = 0; // drawing px along the stroke up to the last point in the prefix
   private tapeDone = 0; // tape strips already in the prefix
+  private tail: { from: number; ahead: number[] } = { from: 0, ahead: [] }; // materials: what the last frame drew that may still change
   private viewKey = '';
   private box = [Infinity, Infinity, -Infinity, -Infinity]; // screen-space bounds of what's in the prefix
 
@@ -63,6 +64,7 @@ export class LiveStroke {
       return;
     }
     if (this.look.brush === 'tape') { this.renderTape(out, vm, predicted); return; }
+    if (isMaterial(this.look.brush)) { this.renderMaterial(out, vm, predicted); return; }
     if (n > this.drawn) {
       const from = Math.max(0, this.drawn - 1);
       this.drawSegment(pts.slice(from * 2), from, vm);
@@ -120,6 +122,47 @@ export class LiveStroke {
     out.restore();
   }
 
+  /**
+   * Craft materials: a piece or a dab of paint depends on what is around it, so nothing can be added on top. But only
+   * the last bit of the stroke still changes: that part of the screen is drawn again each frame, the rest is kept.
+   */
+  private renderMaterial(out: Ctx, vm: Mat2D, predicted: number[]): void {
+    const L = this.look, pts = L.points, n = pts.length / 2;
+    if (!n) return;
+    let from = n - 1;
+    for (let len = 0; from > 0 && len < L.size * 1.8; from--) len += Math.hypot(pts[from * 2] - pts[from * 2 - 2], pts[from * 2 + 1] - pts[from * 2 - 1]);
+    const moving = pts.slice(Math.min(from, this.tail.from) * 2).concat(this.tail.ahead, predicted);
+    this.tail = { from, ahead: predicted.slice() };
+    const pad = (L.size / 2 + strokeSpill(L.brush, L.size, pts)) * Math.hypot(vm[0], vm[1]) + 3;
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (let i = 0; i < moving.length; i += 2) {
+      const x = vm[0] * moving[i] + vm[2] * moving[i + 1] + vm[4], y = vm[1] * moving[i] + vm[3] * moving[i + 1] + vm[5];
+      x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y);
+    }
+    x0 = Math.max(0, Math.floor(x0 - pad)); y0 = Math.max(0, Math.floor(y0 - pad));
+    x1 = Math.min(this.prefix.width, Math.ceil(x1 + pad)); y1 = Math.min(this.prefix.height, Math.ceil(y1 + pad));
+    if (x1 > x0 && y1 > y0) {
+      const g = this.pctx;
+      g.save();
+      g.setTransform(1, 0, 0, 1, 0, 0);
+      g.clearRect(x0, y0, x1 - x0, y1 - y0);
+      g.beginPath();
+      g.rect(x0, y0, x1 - x0, y1 - y0);
+      g.clip();
+      live.on = true; live.from = 0; live.area = [x0, y0, x1, y1];
+      try { drawItem(g, { ...L, points: pts.concat(predicted), transform: vm }, this.assets); } finally { live.on = false; live.area = null; }
+      g.restore();
+      const b = this.box;
+      b[0] = Math.min(b[0], x0); b[1] = Math.min(b[1], y0); b[2] = Math.max(b[2], x1); b[3] = Math.max(b[3], y1);
+    }
+    out.save();
+    out.setTransform(1, 0, 0, 1, 0, 0);
+    out.globalAlpha = 1;
+    out.globalCompositeOperation = 'source-over';
+    this.blit(out);
+    out.restore();
+  }
+
   /** Widens the screen box of what is in the prefix to cover these points, padded by `pad` drawing px. */
   private grow(points: number[], vm: Mat2D, pad: number): void {
     const scale = Math.hypot(vm[0], vm[1]);
@@ -145,6 +188,7 @@ export class LiveStroke {
     this.drawn = 0;
     this.lenDrawn = 0;
     this.tapeDone = 0;
+    this.tail = { from: 0, ahead: [] };
     this.box = [Infinity, Infinity, -Infinity, -Infinity];
   }
 

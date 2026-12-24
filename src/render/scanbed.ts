@@ -29,12 +29,13 @@ export function dustCanvas(seed: number, w: number, h: number): OffscreenCanvas 
   return c;
 }
 
-/** Tape across the sheet's corners: pale, a little see-through, with a faint edge. */
-export function tapeCanvas(seed: number, w: number, h: number): OffscreenCanvas {
-  const s = Math.min(1, BED_MAX / Math.max(w, h));
-  const c = new OffscreenCanvas(Math.max(1, Math.round(w * s)), Math.max(1, Math.round(h * s)));
+/** Tape across the sheet's corners: pale, a little see-through, with a faint edge. `margin`: how much of what sticks out past the sheet is in the picture too (canvas px on every side). */
+export function tapeCanvas(seed: number, w: number, h: number, margin = 0): OffscreenCanvas {
+  const W = w + margin * 2, H = h + margin * 2, s = Math.min(1, BED_MAX / Math.max(W, H));
+  const c = new OffscreenCanvas(Math.max(1, Math.round(W * s)), Math.max(1, Math.round(H * s)));
   const g = c.getContext('2d')!;
   g.scale(s, s);
+  g.translate(margin, margin);
   for (const piece of tapePieces(seed, w, h)) {
     const q = piece.pts;
     g.beginPath();

@@ -15,40 +15,47 @@ export function getGL(canvas: HTMLCanvasElement | OffscreenCanvas): GL {
   return gl;
 }
 
-function compile(gl: GL, type: number, src: string): WebGLShader {
-  const sh = gl.createShader(type)!;
-  gl.shaderSource(sh, src);
-  gl.compileShader(sh);
-  if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
-    const log = gl.getShaderInfoLog(sh);
-    gl.deleteShader(sh);
-    throw new Error('Shader compile failed: ' + log);
-  }
-  return sh;
-}
-
 export interface Program {
   prog: WebGLProgram;
   u: Record<string, WebGLUniformLocation | null>;
 }
 
-export function createProgram(gl: GL, vs: string, fs: string, uniforms: string[]): Program {
-  const v = compile(gl, gl.VERTEX_SHADER, vs);
-  const f = compile(gl, gl.FRAGMENT_SHADER, fs);
-  const prog = gl.createProgram()!;
+/** A program being made: nothing has waited for the driver yet. */
+export interface PendingProgram { prog: WebGLProgram; v: WebGLShader; f: WebGLShader }
+
+/** Hands a program to the driver without waiting for it: most compile it in the background. finishProgram waits. */
+export function startProgram(gl: GL, vs: string, fs: string): PendingProgram {
+  const make = (type: number, src: string) => {
+    const sh = gl.createShader(type)!;
+    gl.shaderSource(sh, src);
+    gl.compileShader(sh);
+    return sh;
+  };
+  const v = make(gl.VERTEX_SHADER, vs), f = make(gl.FRAGMENT_SHADER, fs), prog = gl.createProgram()!;
   gl.attachShader(prog, v);
   gl.attachShader(prog, f);
   gl.linkProgram(prog);
+  return { prog, v, f };
+}
+
+export function finishProgram(gl: GL, { prog, v, f }: PendingProgram, uniforms: string[]): Program {
+  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+    const bad = [v, f].find((sh) => !gl.getShaderParameter(sh, gl.COMPILE_STATUS));
+    const why = bad ? 'Shader compile failed: ' + gl.getShaderInfoLog(bad) : 'Program link failed: ' + gl.getProgramInfoLog(prog);
+    gl.deleteShader(v);
+    gl.deleteShader(f);
+    gl.deleteProgram(prog);
+    throw new Error(why);
+  }
   gl.deleteShader(v);
   gl.deleteShader(f);
-  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
-    const log = gl.getProgramInfoLog(prog);
-    gl.deleteProgram(prog);
-    throw new Error('Program link failed: ' + log);
-  }
   const u: Record<string, WebGLUniformLocation | null> = {};
   for (const name of uniforms) u[name] = gl.getUniformLocation(prog, name);
   return { prog, u };
+}
+
+export function createProgram(gl: GL, vs: string, fs: string, uniforms: string[]): Program {
+  return finishProgram(gl, startProgram(gl, vs, fs), uniforms);
 }
 
 function setSampling(gl: GL, filter: number): void {
@@ -91,6 +98,13 @@ export function uploadImage(gl: GL, tex: WebGLTexture, src: OffscreenCanvas | HT
   gl.bindTexture(gl.TEXTURE_2D, tex);
   setUnpack(gl);
   gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, src);
+}
+
+/** Upload how see-through a canvas of white is, as a one-channel texture. */
+export function uploadMask(gl: GL, tex: WebGLTexture, src: OffscreenCanvas): void {
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  setUnpack(gl); // premultiplied white: its red is its alpha
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, gl.RED, gl.UNSIGNED_BYTE, src);
 }
 
 /** Refill a texture made by createCanvasTexture with a same-size canvas (texSubImage2D, no reallocation). */

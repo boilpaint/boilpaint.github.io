@@ -1,6 +1,7 @@
 import { zipSync, strToU8 } from 'fflate';
 import { expect, test } from 'vitest';
 import { createProject } from '../../src/model/project';
+import type { DrawingLayer } from '../../src/model/types';
 import { openBoilFile, saveBoilFile } from '../../src/storage/file';
 
 const png = (n: number) => new Blob([new Uint8Array([137, 80, 78, 71, n])], { type: 'image/png' });
@@ -62,6 +63,8 @@ test('sanitizeProject keeps a valid scan and clamps strength', async () => {
   const { sanitizeProject } = await import('../../src/storage/file');
   const p = createProject({ name: 'S', width: 100, height: 100, background: '#fff' });
   expect(sanitizeProject({ ...p, scan: { strength: 150, edge: true } })!.scan).toEqual({ strength: 100, edge: true });
+  expect(sanitizeProject({ ...p, scan: { strength: 40, edge: true, fill: true } })!.scan).toEqual({ strength: 40, edge: true, fill: true });
+  expect(sanitizeProject({ ...p, scan: { strength: 40, edge: false, fill: 'yes' } })!.scan).toEqual({ strength: 40, edge: false });
   expect(sanitizeProject({ ...p, scan: 'yes' })!.scan).toBeUndefined();
 });
 
@@ -83,4 +86,16 @@ test('saveBoilFile skips unreferenced assets', async () => {
   const p = addImageLayer(p0, imageLayerFor(p0, 10, 10, 'keep'));
   const zip = unzipSync(new Uint8Array(await (await saveBoilFile(p, new Map([['keep', png(1)], ['old', png(2)]]))).arrayBuffer()));
   expect(Object.keys(zip).filter((k) => k.startsWith('assets/'))).toEqual(['assets/keep.png']);
+});
+
+test('modifiers and materials come back as they were saved', async () => {
+  const p0 = base();
+  const look = { id: 'l', kind: 'stroke', brush: 'look-lift', color: '#112233', size: 80, opacity: 1, points: [1, 1, 50, 1, 50, 50], closed: true, seed: 3, boil: { type: 'boil', strength: 40 },
+    transform: [1, 0, 0, 1, 20, 0], from: [1, 0, 0, 1, 5, 0], edge: 'white', look: { kind: 'lift', amount: 30, size: 12 } };
+  const gems = { id: 'g', kind: 'stroke', brush: 'gems', color: '#112233', color2: '#445566', size: 60, opacity: 1, points: [1, 1, 50, 1], seed: 3, boil: { type: 'reshuffle', strength: 40 },
+    transform: [1, 0, 0, 1, 0, 0], bits: { amount: 50, colors: 'two', style: 'hearts' } };
+  const items = [look, gems, { ...look, id: 'bad', from: [1, 0, 'x'] }];
+  const back = (await openBoilFile(wrap({ ...p0, layers: [{ ...p0.layers[0], items }] }))).project.layers[0] as DrawingLayer;
+  expect(back.items.slice(0, 2)).toEqual([look, gems]);
+  expect('from' in back.items[2]).toBe(false); // not a place: it is cut from where it lies
 });

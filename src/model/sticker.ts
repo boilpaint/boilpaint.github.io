@@ -1,7 +1,8 @@
-import { mul } from './geometry';
+import { mul, scaleOf } from './geometry';
 import type { AnimFps, DrawingLayer, ImageLayer, Item, Layer, Mat2D, Project, StickerLayer, StickerPart, StickerPath } from './types';
 import { animFrameAt, animHold, animSteps } from './anim';
 import { referencedAssets } from './assets';
+import { joinFx, looksMove, remapFx, scaledFx } from './looks';
 
 /** A sticker in the library: a drawing's visible strokes and pictures (no paper), with its frames and speed. */
 export interface Sticker {
@@ -24,7 +25,8 @@ const gcd = (a: number, b: number): number => (b ? gcd(b, a % b) : a);
  */
 export function makeSticker(p: Project, id: string, rev: number): Sticker | null {
   const own = p.layers.filter((l) => !(l.kind === 'sticker' && l.stickerId === id));
-  const ownAnim = p.anim && own.some((l) => l.kind === 'drawing' && l.frames) ? Math.max(1, p.anim.count) : 1;
+  const moves = looksMove({ ...p, layers: own }); // looks alone can make it an animation
+  const ownAnim = p.anim && (moves || own.some((l) => l.kind === 'drawing' && l.frames)) ? Math.max(1, p.anim.count) : 1;
   const nested = own.filter((l): l is StickerLayer => l.kind === 'sticker' && l.visible && l.count > 1);
   const fps: AnimFps = p.anim?.fps ?? (nested.length ? (Math.max(...nested.map((l) => l.fps)) as AnimFps) : 8);
   let n = ownAnim;
@@ -39,13 +41,16 @@ export function makeSticker(p: Project, id: string, rev: number): Sticker | null
   });
   const base = views[0];
   if (base.length > MAX_STICKER_PARTS) return null;
-  const layers = base.map((l, i): StickerPart => {
+  // Its looks go by the sticker's own frames from now on (the drawing's, as often as they fit).
+  const own1 = Array.from({ length: n }, (_, f) => f % ownAnim);
+  const layers = base.map(({ at: _a, outer, ...l0 }: StickerPart, i): StickerPart => {
+    const fx = joinFx(l0.fx, outer), l = (fx ? remapFx({ ...l0, fx } as StickerPart, own1) : l0) as StickerPart;
     if (l.kind !== 'drawing') return l;
     const per = views.map((v) => (v[i] as DrawingLayer).items);
     const { frames: _f, ...rest } = l;
     return per.every((x) => x === per[0]) ? { ...rest, items: per[0] } : { ...rest, items: [], frames: per };
   });
-  const count = layers.some((l) => l.kind === 'drawing' && l.frames) ? n : 1;
+  const count = moves || layers.some((l) => l.kind === 'drawing' && l.frames) ? n : 1;
   return { id, name: p.name, rev, width: p.width, height: p.height, fps, count, layers, updatedAt: Date.now(), sourceId: p.id };
 }
 
@@ -80,22 +85,32 @@ export function stickerFrame(l: StickerLayer, t: number): number {
   return ((Math.floor(t * l.fps + 1e-6) % n) + n) % n;
 }
 
+/** An item moved along with the whole picture it is in (a cut-out then still shows what it was cut from). */
+const moveWhole = (it: Item, m: Mat2D): Item => ({
+  ...it, transform: mul(m, it.transform), ...(it.kind === 'stroke' && it.brush === 'look-lift' ? { from: mul(m, it.from ?? [1, 0, 0, 1, 0, 0]) } : {}),
+}) as Item;
+
 /** Transformed copies per sticker layer object (layers are immutable, so a changed sticker is a new key). */
 const cache = new WeakMap<StickerLayer, Layer[][]>();
 
 function partsAt(l: StickerLayer): Layer[][] {
   let hit = cache.get(l);
   if (hit) return hit;
-  const moveAll = (items: Item[]): Item[] => items.map((it) => ({ ...it, transform: mul(l.transform, it.transform) }));
+  const moveAll = (items: Item[]): Item[] => items.map((it) => moveWhole(it, l.transform)), k = scaleOf(l.transform);
   const per: Layer[][] = []; // per[f] = the parts on sticker frame f
-  const moved = l.layers.map((part): { still?: Layer; frames?: Item[][]; base?: DrawingLayer } => {
+  const moved = l.layers.map((part0): { still?: Layer; frames?: Item[][]; base?: DrawingLayer } => {
+    const part: StickerPart = part0.fx ? { ...part0, fx: scaledFx(part0.fx, k) } : part0;
     const id = `${l.id}:${part.id}`, visible = l.visible && part.visible, opacity = l.opacity * part.opacity;
     if (part.kind === 'image') return { still: { ...(part as ImageLayer), id, visible, opacity, transform: mul(l.transform, part.transform) } };
     if (part.frames) return { frames: part.frames.map(moveAll), base: { ...part, id, visible, opacity } };
     return { still: { ...part, id, visible, opacity, items: moveAll(part.items) } };
   });
-  for (let f = 0; f < Math.max(1, l.count); f++) {
-    per.push(moved.map((m) => m.still ?? { ...m.base!, frames: m.frames!, items: m.frames![Math.min(f, m.frames!.length - 1)] ?? [] }));
+  const n = Math.max(1, l.count);
+  for (let f = 0; f < n; f++) {
+    per.push(moved.map((m) => {
+      const part = m.still ?? { ...m.base!, frames: m.frames!, items: m.frames![Math.min(f, m.frames!.length - 1)] ?? [] };
+      return l.fx || (part.fx && n > 1) ? { ...part, ...(n > 1 ? { at: [f, n] } : {}), ...(l.fx ? { outer: l.fx } : {}) } as Layer : part;
+    }));
   }
   hit = per;
   cache.set(l, hit);
@@ -153,7 +168,7 @@ function cached<K extends object, V>(map: WeakMap<K, Map<string, V>>, k: K, key:
   return hit;
 }
 const moveItems = (items: Item[], dx: number, dy: number): Item[] =>
-  cached(movedItems, items, `${dx},${dy}`, () => items.map((it) => ({ ...it, transform: shift(it.transform, dx, dy) })));
+  cached(movedItems, items, `${dx},${dy}`, () => items.map((it) => moveWhole(it, [1, 0, 0, 1, dx, dy])));
 function moveParts(parts: Layer[], dx: number, dy: number, onGpu: boolean): Layer[] {
   return cached(movedParts, parts, `${dx},${dy},${onGpu ? 1 : 0}`, () => parts.map((l): Layer => {
     if (l.kind === 'image') return { ...l, transform: shift(l.transform, dx, dy) };

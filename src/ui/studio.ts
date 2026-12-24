@@ -1,4 +1,5 @@
-import { LASSO_LOOKS, LASSO_NOTES, type LassoLook } from '../model/mixed-media';
+import { isLassoBrush, LASSO_GROUP_LABELS, LASSO_GROUPS, LASSO_LABELS, LASSO_NOTES, lassoGroupOf, type LassoGroup, type LassoLook } from '../model/mixed-media';
+import { isLookBrush } from '../model/looks';
 import type { BrushId } from '../model/types';
 import { colorWheel } from './color-wheel';
 import { ICONS } from './icons';
@@ -7,7 +8,7 @@ import { buildLayersPanel, type LayersCtx } from './layers-panel';
 import { colorPair, colorSetView } from './palette-panel';
 import type { CurveHost } from './pressure-ui';
 import {
-  BRUSH_GROUP_LABELS, BRUSH_LABELS, lassoTile, rememberedBrush, settingsKeyFor, SHAPE_LABELS, brushPanel, brushTile, brushesIn, groupOf, type BrushGroup, el, iconButton, isBrush, safeStorage,
+  BRUSH_GROUP_LABELS, BRUSH_GROUPS, BRUSH_LABELS, FIRST_BRUSH, lassoTile, rememberedBrush, settingsKeyFor, SHAPE_LABELS, brushPanel, brushTile, brushesIn, groupOf, type BrushGroup, el, iconButton, isBrush, safeStorage,
   type AllSettings, type SettingsKey, type ShapeKind, type ToolId,
 } from './tools';
 
@@ -73,8 +74,9 @@ const MIN_W = 200, MAX_W = 440;
 /** Below this window width two open sidebars would leave no room for the canvas. */
 const NARROW_W = 900;
 
-interface Saved { left: number; right: number; leftFolded: boolean; rightFolded: boolean; closed: string[]; drawing: BrushId; mixed: BrushId }
-const DEFAULTS: Saved = { left: 290, right: 260, leftFolded: false, rightFolded: false, closed: [], drawing: 'pen', mixed: 'halftone' };
+/** Each brush group's button wears the brush last used from it. */
+interface Saved extends Record<BrushGroup, BrushId> { left: number; right: number; leftFolded: boolean; rightFolded: boolean; closed: string[] }
+const DEFAULTS: Saved = { left: 290, right: 260, leftFolded: false, rightFolded: false, closed: [], ...FIRST_BRUSH };
 
 function load(): Saved {
   try {
@@ -85,7 +87,7 @@ function load(): Saved {
       left: w(s.left, DEFAULTS.left), right: w(s.right, DEFAULTS.right),
       leftFolded: s.leftFolded === true, rightFolded: s.rightFolded === true,
       closed: Array.isArray(s.closed) ? s.closed.filter((x): x is string => typeof x === 'string') : [],
-      drawing: rememberedBrush(s.drawing, 'drawing'), mixed: rememberedBrush(s.mixed, 'mixed'),
+      ...(Object.fromEntries(BRUSH_GROUPS.map((g) => [g, rememberedBrush(s[g], g)])) as Record<BrushGroup, BrushId>),
     };
   } catch {
     return { ...DEFAULTS };
@@ -94,7 +96,8 @@ function load(): Saved {
 
 type Slot = ToolId | BrushGroup;
 const TOOLS: Array<{ id: Slot; label: string }> = [
-  { id: 'drawing', label: 'Drawing brushes' }, { id: 'mixed', label: 'Mixed media' }, { id: 'eraser', label: 'Eraser' }, { id: 'fill', label: 'Fill' },
+  { id: 'drawing', label: 'Drawing brushes' }, { id: 'mixed', label: 'Mixed media' }, { id: 'material', label: 'Materials: paint, sequins, candy' },
+  { id: 'modify', label: 'Modify what is under the brush' }, { id: 'eraser', label: 'Eraser' }, { id: 'fill', label: 'Fill' },
   { id: 'lasso', label: 'Lasso' }, { id: 'eyedropper', label: 'Eyedropper' }, { id: 'shape', label: 'Shapes' },
   { id: 'select', label: 'Select' },
 ];
@@ -195,7 +198,7 @@ export function buildStudio(host: StudioHost): Studio {
   const L = sidebar('left', 'Tools');
   const toolCol = el('div', 'bp-side-tools');
   const toolBtns = new Map<string, HTMLButtonElement>();
-  const isGroup = (id: Slot): id is BrushGroup => id === 'drawing' || id === 'mixed';
+  const isGroup = (id: Slot): id is BrushGroup => (BRUSH_GROUPS as string[]).includes(id);
   for (const t of TOOLS) {
     const b = iconButton(isGroup(t.id) ? saved[t.id] : t.id, t.label, 'bp-stool');
     b.dataset.tool = t.id;
@@ -250,33 +253,40 @@ export function buildStudio(host: StudioHost): Studio {
 
   let viewGroup: BrushGroup | null = null; // the brush list's tab, when picked by hand
   let groupFor = '';
+  let lassoView: LassoGroup | null = null, lassoFor = ''; // and the lasso's
   function renderList(): void {
     const t = host.tool(), b = host.lastBrush();
     if (groupFor !== b) { groupFor = b; viewGroup = null; } // a new brush shows its own group
     const group = viewGroup ?? groupOf(b);
-    const key = `${t}|${b}|${host.shapeKind()}|${host.color()}|${host.color2()}|${group}|${host.lassoLook()}`;
+    const lasso = host.lassoLook();
+    if (lassoFor !== lasso) { lassoFor = lasso; lassoView = null; }
+    const kinds = lassoView ?? lassoGroupOf(lasso);
+    const key = `${t}|${b}|${host.shapeKind()}|${host.color()}|${host.color2()}|${group}|${lasso}|${kinds}`;
     if (key === listKey) return;
     listKey = key;
     listBox.replaceChildren();
     const brushRow = (br: BrushId, keepTool: boolean) => {
-      const row = brushTile(br, host.settings[br], host.color(), { curve: host.curve.curve, w: 120, h: 30, name: true });
+      const row = brushTile(br, host.settings[br], host.color(), { curve: host.curve.curve, w: 120, h: 30, name: true, color2: host.color2() });
       row.classList.add('bp-subrow');
       row.classList.toggle('on', br === b && (keepTool || isBrush(t)));
       row.addEventListener('click', () => (keepTool ? host.setBrushKeepTool(br) : host.setTool(br)));
       return row;
     };
     const note = (text: string) => listBox.appendChild(el('p', 'bp-note bp-sub-note', text));
-    /** Drawing / Mixed media tabs, then that group's brushes. */
-    const brushList = (keepTool: boolean) => {
-      const tabs = el('div', 'bp-sub-kinds');
-      for (const g of ['drawing', 'mixed'] as BrushGroup[]) {
-        const c = el('button', 'bp-chip', BRUSH_GROUP_LABELS[g]);
+    const tabs = <T extends string>(all: readonly T[], labels: Record<T, string>, on: T, pick: (v: T) => void) => {
+      const row = el('div', `bp-sub-kinds${all.length > 3 ? ' bp-sub-two' : ''}`);
+      for (const v of all) {
+        const c = el('button', 'bp-chip', labels[v]);
         c.type = 'button';
-        c.classList.toggle('on', g === group);
-        c.addEventListener('click', () => { viewGroup = g; listKey = ''; renderList(); });
-        tabs.appendChild(c);
+        c.classList.toggle('on', v === on);
+        c.addEventListener('click', () => { pick(v); listKey = ''; renderList(); });
+        row.appendChild(c);
       }
-      listBox.appendChild(tabs);
+      listBox.appendChild(row);
+    };
+    /** A tab for each brush group, then that group's brushes. */
+    const brushList = (keepTool: boolean) => {
+      tabs(BRUSH_GROUPS, BRUSH_GROUP_LABELS, group, (g) => { viewGroup = g; });
       for (const br of brushesIn(group)) listBox.appendChild(brushRow(br, keepTool));
     };
     if (isBrush(t)) {
@@ -304,14 +314,15 @@ export function buildStudio(host: StudioHost): Studio {
       note('Tap an area to fill it with the color.');
     } else if (t === 'lasso') {
       listTitle.textContent = 'Lasso';
-      for (const k of LASSO_LOOKS) {
+      tabs(Object.keys(LASSO_GROUPS) as LassoGroup[], LASSO_GROUP_LABELS, kinds, (g) => { lassoView = g; });
+      for (const k of LASSO_GROUPS[kinds]) {
         const row = lassoTile(k, host.settings, host.color(), host.color2(), 120, 34);
         row.classList.add('bp-subrow');
-        row.classList.toggle('on', k === host.lassoLook());
+        row.classList.toggle('on', k === lasso);
         row.addEventListener('click', () => host.setLassoLook(k));
         listBox.appendChild(row);
       }
-      note(`${LASSO_NOTES[host.lassoLook()]}.`);
+      if (kinds === lassoGroupOf(lasso)) note(`${LASSO_NOTES[lasso]}.`);
     } else if (t === 'eyedropper') {
       listTitle.textContent = 'Eyedropper';
       note('Tap the canvas to take its color. With any brush you can also hold the pen still for a moment.');
@@ -325,7 +336,8 @@ export function buildStudio(host: StudioHost): Studio {
     const key = settingsKey();
     if (interacting) { pendingProp = true; return; }
     pendingProp = false;
-    const k = `${key}|${host.color()}|${host.color2()}|${host.activeSaved()}|${host.savedBrushes().map((b) => b.name).join('|')}`;
+    const loops = host.tool() === 'lasso';
+    const k = `${key}|${loops}|${host.color()}|${host.color2()}|${host.activeSaved()}|${host.savedBrushes().map((b) => b.name).join('|')}`;
     const size = key ? host.settings[key].size : -1;
     if (k === propKey && size === propSize) return;
     const keepOpen = !!propBox.querySelector('details.bp-press[open]') || !propBox.querySelector('details.bp-press');
@@ -336,12 +348,13 @@ export function buildStudio(host: StudioHost): Studio {
       return;
     }
     const sb = host.savedBrushes().find((b) => b.id === host.activeSaved());
-    propTitle.textContent = sb ? `${sb.name} settings` : key === 'eraser' ? 'Eraser settings' : key === 'fill' ? 'Fill & lasso settings' : `${BRUSH_LABELS[key]} settings`;
+    propTitle.textContent = sb ? `${sb.name} settings` : key === 'eraser' ? 'Eraser settings' : key === 'fill' ? 'Fill & lasso settings'
+      : `${loops && isLassoBrush(key as LassoLook) ? LASSO_LABELS[key as LassoLook] : BRUSH_LABELS[key]} settings`;
     const panel = brushPanel(key, host.settings[key], host.color(), () => {
       propSize = host.settings[key].size;
       host.settingsChanged();
-      listKey = ''; renderList(); // the sample strokes follow the settings
-    }, key === 'eraser' ? undefined : host.curve, host.color2());
+      if (!isLookBrush(key)) { listKey = ''; renderList(); } // the sample strokes follow the settings
+    }, key === 'eraser' ? undefined : host.curve, host.color2(), loops);
     panel.classList.add('bp-nested');
     panel.querySelector('.bp-panel-title')?.remove();
     const press = panel.querySelector('details.bp-press') as HTMLDetailsElement | null;
@@ -372,7 +385,7 @@ export function buildStudio(host: StudioHost): Studio {
     const t = host.tool(), lb = host.lastBrush();
     const g = groupOf(lb);
     if (saved[g] !== lb) { saved[g] = lb; persist(); }
-    for (const grp of ['drawing', 'mixed'] as BrushGroup[]) {
+    for (const grp of BRUSH_GROUPS) {
       const btn = toolBtns.get(grp)!;
       if (btn.dataset.icon !== saved[grp]) { btn.innerHTML = ICONS[saved[grp]]; btn.dataset.icon = saved[grp]; }
     }

@@ -1,5 +1,11 @@
 import { distToSegment, itemBounds, itemPolylines, mul, scaleOf, pointInPolygon, segmentsIntersect } from './geometry';
-import type { DrawingLayer, Mat2D } from './types';
+import { isLookItem } from './looks';
+import type { DrawingLayer, Item, Mat2D } from './types';
+
+/** Lasso pieces that are only a line around their loop: a tap in the middle misses them. */
+const HOLLOW = new Set<string>(['torn', 'yarn', 'pearls']);
+/** A piece that covers the inside of its loop. */
+const covers = (it: Item): boolean => it.kind === 'stroke' && !!it.closed && !HOLLOW.has(it.brush);
 
 function polyArea(poly: number[]): number {
   const n = Math.floor(poly.length / 2);
@@ -17,6 +23,7 @@ export function lassoSelect(layer: DrawingLayer, poly: number[], tapRadius = 12)
     let tx = 0, ty = 0;
     for (let i = 0; i < n; i++) { tx += poly[i * 2]; ty += poly[i * 2 + 1]; }
     tx /= n; ty /= n;
+    let changed: string | null = null; // a modifier's area: what is drawn in it goes first
     for (let k = layer.items.length - 1; k >= 0; k--) {
       const it = layer.items[k];
       if (it.kind === 'erase') continue;
@@ -27,13 +34,17 @@ export function lassoSelect(layer: DrawingLayer, poly: number[], tapRadius = 12)
       }
       const reach = tapRadius + (it.size / 2) * scaleOf(it.transform);
       for (const pl of itemPolylines(it)) {
+        if (covers(it) && pointInPolygon(tx, ty, pl)) {
+          if (!isLookItem(it) || it.look?.kind === 'lift') return [it.id];
+          changed ??= it.id;
+        }
         if (pl.length === 2 && Math.hypot(tx - pl[0], ty - pl[1]) <= reach) return [it.id];
         for (let i = 0; i + 3 < pl.length; i += 2) {
           if (distToSegment(tx, ty, pl[i], pl[i + 1], pl[i + 2], pl[i + 3]) <= reach) return [it.id];
         }
       }
     }
-    return [];
+    return changed ? [changed] : [];
   }
 
   const ids: string[] = [];

@@ -1,21 +1,26 @@
 import { layerBoilFrame, slowestBoil } from '../model/timing';
-import { apply, invert, itemBounds } from '../model/geometry';
+import { invert, itemBounds, mul } from '../model/geometry';
+import { MAX_LAYS, layAt } from '../model/lays';
+import { cutFrom, fxAreas, fxMoves, hasFx, layerLooksAt, lookBeat, needBox, spreadBox, strokeArea, zoomAnchor, type LookArea, type PlacedLook } from '../model/looks';
 import { splitRuns, type Run } from '../model/runs';
 import type { InsideBlend } from '../model/types';
-import type { BoilSetting, BoilType, Layer, PictureLayer, Mat2D, Project } from '../model/types';
+import type { BoilSetting, BoilType, Layer, LookKind, PictureLayer, Mat2D, Project } from '../model/types';
 import { isPicture, type Item } from '../model/types';
 import { bakeCap, planBake } from './bake';
 import type { AssetCache } from './brushes';
 import { drawOp, itemSpill, opItems } from './torn';
 import {
   createCanvasTexture, createImageTexture, createProgram, createTarget, cssColorPremultiplied, deleteTarget, getGL,
-  uploadBitmap, uploadRegion, uploadSub, type GL, type Program, type Target,
+  uploadBitmap, uploadImage, uploadMask, uploadRegion, uploadSub, type GL, type Program, type Target,
 } from './gl';
+import { drawLookMask, lookRim, type Sheet } from './look-mask';
+import { LookPainter, needsMips } from './looks';
 import { RunRaster, runCacheKey, type Box } from './raster';
-import { BOIL, BOIL_TYPES, FULLSCREEN_VS, LAYER_FS, MAX_STRENGTH, QUAD_FS, QUAD_VS, boilFragment, effectPad } from './shaders';
+import { BOIL, BOIL_TYPES, FULLSCREEN_VS, LAYER_FS, MAX_STRENGTH, QUAD_FS, QUAD_VS, boilFragment, effectPad, uniformsIn } from './shaders';
+import { cutsTo, imageBounds } from './under';
 import type { View } from './view';
 import { PAPER_TILE, paperOffset, paperScale, paperTile } from './paper';
-import { idSeed, scanGrainOffset, scanOn, sheetPose, sheetSeed } from '../model/scan';
+import { idSeed, maxGap, scanGrainOffset, scanOn, sheetPose, sheetSeed } from '../model/scan';
 import { dustCanvas, tapeCanvas } from './scanbed';
 
 /** Grain strength Print & scan uses when the drawing's paper is Plain. */
@@ -58,13 +63,6 @@ export function runBounds(run: Run, w: number, h: number): Box | null {
   return clampBox(x0 - pad, y0 - pad, x1 + pad, y1 + pad, w, h);
 }
 
-function imageBounds(l: PictureLayer, w: number, h: number): Box | null {
-  const pts = [apply(l.transform, 0, 0), apply(l.transform, l.w, 0), apply(l.transform, 0, l.h), apply(l.transform, l.w, l.h)];
-  const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
-  const pad = effectPad(l.boil);
-  return clampBox(Math.min(...xs) - pad, Math.min(...ys) - pad, Math.max(...xs) + pad, Math.max(...ys) + pad, w, h);
-}
-
 /** A run or image is still (no effect pass needed) when its type is 'none' or its strength is 0. */
 function effectiveType(b: BoilSetting): BoilType {
   // An unknown type (a file from a newer version) draws still rather than failing.
@@ -73,7 +71,10 @@ function effectiveType(b: BoilSetting): BoilType {
 
 /** A live run's GPU copy, keyed by its raster canvas; `key` is the run cache key it was last uploaded at. */
 interface RunTex { tex: WebGLTexture; key: string }
-interface LayerRun { run: Run; key: string; hash: number; bounds: Box | null; added?: { from: string; box: Box | null } }
+/** `area`: a modifier's run: where it shows and what it reads; `anchor`, `back`: what Zoom in and Cut-out need (see LookDraw). */
+interface LayerRun { run: Run; key: string; hash: number; bounds: Box | null; added?: { from: string; box: Box | null }; area?: LookArea; anchor?: [number, number]; back?: Mat2D }
+/** A run on the GPU that covers only `box` of the canvas: a modifier's mask or rim, or an older run cut down to what it paints. */
+interface Patch { tex: WebGLTexture; box: Box; kind: 'mask' | 'rim' | 'crop' }
 /**
  * The bottom-most `keys.length` runs of a layer, pre-rendered with their effects once per boil frame
  * (targets[f] holds boil frame f). Their own rasters and textures are freed.
@@ -83,6 +84,8 @@ interface LayerState {
   raster: RunRaster;
   /** By the run's canvas (or, once its canvas is dropped, by a token of its own). */
   textures: Map<object, RunTex>;
+  /** By run cache key. */
+  patches: Map<string, Patch>;
   /** Every run of the layer, bottom first; the first `bake.keys.length` are drawn from the bake. */
   runs: LayerRun[];
   bake: Bake | null;
@@ -102,21 +105,28 @@ const meet = (a: Box, b: Box | null): Box | null => {
   const c: Box = [Math.max(a[0], b[0]), Math.max(a[1], b[1]), Math.min(a[2], b[2]), Math.min(a[3], b[3])];
   return c[2] > c[0] && c[3] > c[1] ? c : null;
 };
+const sizeOf = (b: Box): number => (b[2] - b[0]) * (b[3] - b[1]);
+const movedBox = (b: Box, dx: number, dy: number): Box => (dx || dy ? [Math.floor(b[0] + dx), Math.floor(b[1] + dy), Math.ceil(b[2] + dx), Math.ceil(b[3] + dy)] : b);
+const movedArea = (a: LookArea, dx: number, dy: number): LookArea => (dx || dy ? { box: movedBox(a.box, dx, dy), reach: a.reach, ...(a.from ? { from: movedBox(a.from, dx, dy) } : {}) } : a);
 /** What a change touches: nothing (null), a box of the canvas, or all of it. */
 export type Change = Box | null | 'all';
 const joined = (a: Change, b: Change): Change => (a === 'all' || b === 'all' ? 'all' : unionBox(a, b));
+/** A change seen through looks lying over it. */
+const carried = (c: Change, looks: readonly LookArea[]): Change => (!c || c === 'all' || !looks.length ? c : spreadBox(c, looks));
 
 /**
  * Where a layer looks different after its runs went from `prev` to `next`: runs are compared place by place, and one
- * that differs touches the bounds of both. `added` gives the smaller box of a run that only gained strokes. Pure.
+ * that differs touches the bounds of both. `added` gives the smaller box of a run that only gained strokes. `from`: what
+ * changed under the layer. A modifier's run (`area`) carries what changed under it as far as it reads. Pure.
  */
-export function changedBox(prev: readonly { key: string; bounds: Box | null }[], next: readonly { key: string; bounds: Box | null; added?: { from: string; box: Box | null } }[]): Box | null {
-  let box: Box | null = null;
+export function changedBox(prev: readonly { key: string; bounds: Box | null }[],
+  next: readonly { key: string; bounds: Box | null; added?: { from: string; box: Box | null }; area?: LookArea }[], from: Change = null): Change {
+  let box = from;
   for (let i = 0; i < Math.max(prev.length, next.length); i++) {
     const a = prev[i], b = next[i];
-    if (a && b && a.key === b.key) continue;
-    if (a && b?.added && b.added.from === a.key) box = unionBox(box, b.added.box);
-    else box = unionBox(box, unionBox(a?.bounds ?? null, b?.bounds ?? null));
+    if (a && b?.added && b.added.from === a.key) box = joined(box, b.added.box);
+    else if (!a || !b || a.key !== b.key) box = joined(box, unionBox(a?.bounds ?? null, b?.bounds ?? null));
+    if (b?.area) box = carried(box, [b.area]);
   }
   return box;
 }
@@ -137,6 +147,20 @@ interface Slot { target: Target; frame: number; mips: boolean; stale: Box | null
 
 const IDENT3 = new Float32Array([1, 0, 0, 0, 1, 0, 0, 0, 1]);
 const NO_BOIL: BoilSetting = { type: 'none', strength: 0 };
+
+/** Canvas px -> px of a picture that covers `box` of a layer moved by dx, dy. */
+const intoBox = (b: Box, dx: number, dy: number): Float32Array => new Float32Array([1, 0, 0, 0, 1, 0, -b[0] - dx, -b[1] - dy, 1]);
+
+/** In a layer with modifiers: how many of its newest runs keep a whole canvas (the others are cut down to what they paint). */
+const KEEP_WHOLE = MAX_LAYS;
+
+/**
+ * The looks in one boil step's picture. `areas`: every one, bottom to top. `fx`: by layer index, what is put on that whole
+ * layer. `behind`: the layers before which the picture is kept for Scissors to show, and `shows` which of those a run shows.
+ */
+interface LookPlan { areas: LookArea[]; fx: Map<number, PlacedLook[]>; behind: Map<number, number>; shows: Map<LayerRun, number> }
+/** What of a drawing layer shows in this step, and where. */
+interface Shown { runs: LayerRun[]; baked: Bake | null; whole: Map<string, WebGLTexture>; patches: Map<string, Patch>; dx: number; dy: number; at: (b: Box | null) => Box | null; union: Box }
 
 function mat3Of(m: Mat2D): Float32Array {
   return new Float32Array([m[0], m[1], 0, m[2], m[3], 0, m[4], m[5], 1]);
@@ -173,13 +197,42 @@ export class Compositor {
   private celUse = new Map<string, number>(); // layer state key -> last use (higher = newer), for animation frames
   private useClock = 0;
   private disposed = false;
+  private painter: LookPainter;
+  private work = new Map<string, Target>(); // canvas-sized targets looks are worked out on, by name
+  private cel = 0; // the animation frame last rendered
 
   constructor(canvas: HTMLCanvasElement | OffscreenCanvas) {
     const gl = (this.gl = getGL(canvas));
     for (const t of BOIL_TYPES) this.boilProgs.set(t, createProgram(gl, FULLSCREEN_VS, boilFragment(t), BOIL_UNIFORMS));
     this.layerProg = createProgram(gl, FULLSCREEN_VS, LAYER_FS, ['uTex', 'uOpacity']);
-    this.quadProg = createProgram(gl, QUAD_VS, QUAD_FS, ['uTex', 'uCanvasSize', 'uToClip', 'uPaper', 'uPaperK', 'uPaperOff', 'uPaperSize', 'uScanK', 'uSheet', 'uSheetOn', 'uEdge', 'uBed', 'uDust', 'uDustOn', 'uTape', 'uTapeOn']);
+    this.quadProg = createProgram(gl, QUAD_VS, QUAD_FS, uniformsIn(QUAD_VS, QUAD_FS));
     this.vao = gl.createVertexArray()!;
+    this.painter = new LookPainter(gl);
+  }
+
+  /** Gets a look ready in the background, before its first stroke. */
+  warmLook(kind: LookKind): void { if (!this.disposed && !this.isLost()) this.painter.warm(kind); }
+
+  /**
+   * Whether a look that isn't ready yet is left out of the picture instead of waited for (making one takes up to a few
+   * seconds). For the editor, which asks `looksArrived` on each frame; exports wait.
+   */
+  lazyLooks = false;
+  private missed = new Set<LookKind>(); // looks left out of the pictures made so far
+  private waits(kind: LookKind): boolean {
+    if (!this.lazyLooks || this.painter.ready(kind)) return false;
+    this.missed.add(kind);
+    return true;
+  }
+  /** Whether the picture on show goes without this look for now. */
+  missing(kind: LookKind): boolean { return this.missed.has(kind); }
+  /** True once more of the looks that were left out are ready: the pictures are then made again, on the next render. */
+  looksArrived(): boolean {
+    if (!this.missed.size || this.disposed || this.isLost()) return false;
+    let more = false;
+    for (const k of [...this.missed]) if (this.painter.ready(k)) { this.missed.delete(k); more = true; }
+    if (more) for (const s of this.slots) { s.frame = -1; s.stale = null; }
+    return more;
   }
 
   /** Number of composites currently cached (for diagnostics/tests). */
@@ -232,16 +285,18 @@ export class Compositor {
       liveLayers.add(key);
       if (layer.frames) { animated.set(layer.id, layer.frames.length); this.celUse.set(key, ++this.useClock); }
       let st = this.layers.get(key);
-      if (!st) { st = { raster: new RunRaster(p.width, p.height), textures: new Map(), runs: [], bake: null }; this.layers.set(key, st); }
+      if (!st) { st = Compositor.newState(p); this.layers.set(key, st); }
       if (!wasKeys.has(key)) change = 'all'; // another frame's drawing
-      if (!Compositor.upToDate(st, layer.items, frames)) change = joined(change, this.updateLayer(st, layer.items, frames, assets));
+      if (Compositor.upToDate(st, layer.items, frames)) change = carried(change, Compositor.areasOf(layer, st));
+      else if (layer.shift) change = this.updateLayer(st, layer.items, frames, assets) ? 'all' : carried(change, Compositor.areasOf(layer, st));
+      else change = this.updateLayer(st, layer.items, frames, assets, change);
+      if (hasFx(layer)) change = carried(change, fxAreas(layer, p.width, p.height));
     }
     for (const s of this.slots) {
-      if (change === 'all') { s.frame = -1; s.stale = null; } else if (s.frame >= 0) s.stale = unionBox(s.stale, change);
+      if (change === 'all') { s.frame = -1; s.stale = null; } else if (s.frame >= 0 && change) s.stale = unionBox(s.stale, clampBox(...change, p.width, p.height));
     }
     // Other frames of animated layers stay cached (most recently shown first), as GPU textures only, while they fit
     // CEL_CACHE_BYTES (at least 2).
-    const texBytes = p.width * p.height * 4;
     const spare: string[] = [];
     for (const key of this.layers.keys()) {
       if (liveLayers.has(key)) continue;
@@ -253,7 +308,7 @@ export class Compositor {
     let bytes = 0;
     for (const key of spare) {
       const st = this.layers.get(key)!;
-      bytes += Math.max(1, st.textures.size + (st.bake?.targets.length ?? 0)) * texBytes;
+      bytes += Compositor.bytesOf(st, p);
       if (keep.size >= 2 && bytes > CEL_CACHE_BYTES) break;
       keep.add(key);
       if (!st.slim) {
@@ -289,7 +344,7 @@ export class Compositor {
         const key = Compositor.stateKey(layer);
         this.celUse.set(key, ++this.useClock);
         let st = this.layers.get(key);
-        if (!st) { st = { raster: new RunRaster(p.width, p.height), textures: new Map(), runs: [], bake: null }; this.layers.set(key, st); }
+        if (!st) { st = Compositor.newState(p); this.layers.set(key, st); }
         if (!Compositor.upToDate(st, layer.items, frames) && this.updateLayer(st, layer.items, frames, assets) && onShow.has(key)) for (const s of this.slots) s.frame = -1;
       }
     } finally {
@@ -316,6 +371,11 @@ export class Compositor {
     const p = this.project;
     if (!p || this.disposed) return;
     const gl = this.gl;
+    const cel = opts.cel ?? 0;
+    if (cel !== this.cel) {
+      this.cel = cel;
+      if (this.looksByFrame(p)) for (const s of this.slots) { s.frame = -1; s.stale = null; }
+    }
     const fi = this.frameIndex(boilFrame);
     const slot = this.ensureComposed(fi);
     this.lastFrame = fi;
@@ -369,6 +429,7 @@ export class Compositor {
       const pose = sheetOn ? sheetPose(seed, scan.strength, p.width, p.height) : { dx: 0, dy: 0, rot: 0 };
       gl.uniform4f(q.u.uSheet, Math.cos(pose.rot), Math.sin(pose.rot), pose.dx, pose.dy);
       gl.uniform1f(q.u.uEdge, scan.edge ? 0.004 * Math.max(p.width, p.height) : 0);
+      gl.uniform1f(q.u.uFill, scan.fill ? 1 : 0);
       const bg = cssColorPremultiplied(p.background);
       gl.uniform3f(q.u.uBed, bg[0] * 0.88, bg[1] * 0.88, bg[2] * 0.88);
     }
@@ -376,6 +437,7 @@ export class Compositor {
     const dust = scan?.dust ? this.bedTexture('dust', p) : null, tape = scan?.tape ? this.bedTexture('tape', p) : null;
     gl.uniform1f(q.u.uDustOn, dust ? 1 : 0);
     gl.uniform1f(q.u.uTapeOn, tape ? 1 : 0);
+    gl.uniform1f(q.u.uTapeM, tape && scan?.fill ? maxGap(p.width, p.height) : 0);
     const blank = !dust || !tape ? this.blank() : null; // made first: making it binds on the active unit (0, rebound below)
     gl.activeTexture(gl.TEXTURE2);
     gl.bindTexture(gl.TEXTURE_2D, dust ?? blank);
@@ -425,6 +487,7 @@ export class Compositor {
     this.releaseAll();
     for (const prog of this.boilProgs.values()) gl.deleteProgram(prog.prog);
     this.boilProgs.clear();
+    this.painter.dispose();
     if (this.paper) { gl.deleteTexture(this.paper.tex); this.paper = null; }
     if (this.blankTex) { gl.deleteTexture(this.blankTex); this.blankTex = null; }
     gl.deleteProgram(this.layerProg.prog);
@@ -451,13 +514,14 @@ export class Compositor {
   }
   /** The dust-and-hair or tape picture for this drawing, made on first use. */
   private bedTexture(kind: 'dust' | 'tape', p: Project): WebGLTexture | null {
-    const key = `${p.id}|${p.width}x${p.height}`;
+    const past = kind === 'tape' && p.scan?.fill ? maxGap(p.width, p.height) : 0; // tape goes on past a filled-in edge
+    const key = `${p.id}|${p.width}x${p.height}|${past}`;
     const hit = this.bedTex.get(kind);
     if (hit?.key === key) return hit.tex;
     const gl = this.gl;
     if (hit) { gl.deleteTexture(hit.tex); this.bedTex.delete(kind); }
     let pic: OffscreenCanvas;
-    try { pic = (kind === 'dust' ? dustCanvas : tapeCanvas)(idSeed(p.id), p.width, p.height); } catch { return null; }
+    try { pic = kind === 'dust' ? dustCanvas(idSeed(p.id), p.width, p.height) : tapeCanvas(idSeed(p.id), p.width, p.height, past); } catch { return null; }
     const tex = gl.createTexture()!;
     gl.bindTexture(gl.TEXTURE_2D, tex);
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
@@ -488,6 +552,30 @@ export class Compositor {
     gl.generateMipmap(gl.TEXTURE_2D);
     this.paper = { type, tex };
     return tex;
+  }
+
+  private static newState(p: Project): LayerState {
+    return { raster: new RunRaster(p.width, p.height), textures: new Map(), patches: new Map(), runs: [], bake: null };
+  }
+
+  /** The areas of a drawing layer's modifiers, where they are on the canvas, bottom to top. */
+  private static areasOf(layer: Layer, st: LayerState): LookArea[] {
+    const [dx, dy] = (layer.kind === 'drawing' && layer.shift) || [0, 0];
+    return st.runs.flatMap((r) => (r.area ? [movedArea(r.area, dx, dy)] : []));
+  }
+
+  /** GPU memory a layer's frame holds (an empty one counts as a texture, so there are never too many of them). */
+  private static bytesOf(st: LayerState, p: Project): number {
+    const whole = p.width * p.height * 4;
+    let n = (st.textures.size + (st.bake?.targets.length ?? 0)) * whole;
+    for (const pt of st.patches.values()) n += sizeOf(pt.box) * (pt.kind === 'mask' ? 1 : 4);
+    return Math.max(whole, n);
+  }
+
+  /** Whether a look on show has another pattern or other settings on each animation frame. */
+  private looksByFrame(p: Project): boolean {
+    return p.layers.some((l) => l.visible && (fxMoves(l.fx) || ('outer' in l && fxMoves(l.outer))
+      || (l.kind === 'drawing' && !!this.layers.get(Compositor.stateKey(l))?.runs.some((r) => r.run.look?.change === 'frame'))));
   }
 
   /** Cache key of a drawing layer's render state: animated layers have one per frame (found by its item list). */
@@ -540,7 +628,7 @@ export class Compositor {
 
   private resize(w: number, h: number): void {
     const gl = this.gl;
-    const max = gl.getParameter(gl.MAX_TEXTURE_SIZE) as number;
+    const max = this.maxTexture = gl.getParameter(gl.MAX_TEXTURE_SIZE) as number;
     if (w > max || h > max) throw new Error(`Canvas ${w}x${h} exceeds this GPU's texture limit (${max})`);
     // Composites, rasters, run textures and bakes are canvas-sized: drop them all (image textures are not).
     const images = this.images;
@@ -565,11 +653,15 @@ export class Compositor {
     this.slots = [];
     deleteTarget(gl, this.layerTarget);
     this.layerTarget = null;
+    for (const t of this.work.values()) deleteTarget(gl, t);
+    this.work.clear();
   }
 
   private freeLayer(st: LayerState, hard = false): void {
     for (const rt of st.textures.values()) { if (hard) this.gl.deleteTexture(rt.tex); else this.freeTexture(rt.tex); }
     st.textures.clear();
+    for (const pt of st.patches.values()) this.gl.deleteTexture(pt.tex);
+    st.patches.clear();
     st.raster.clear();
     this.dropBake(st);
     st.runs = [];
@@ -589,16 +681,18 @@ export class Compositor {
   /**
    * Rasterizes and uploads a drawing layer's live runs, and bakes its oldest runs when it is over the run budget.
    * A run unchanged since a slimmed build keeps its texture as is (its canvas was dropped; nothing is redrawn).
-   * Returns where the layer looks different now.
+   * Returns where the picture looks different now, given what changed under the layer (`from`).
    */
-  private updateLayer(st: LayerState, items: Item[], frames: number, assets: AssetCache): Change {
+  private updateLayer(st: LayerState, items: Item[], frames: number, assets: AssetCache, from: Change = null): Change {
     const gl = this.gl;
     const p = this.project!;
     const before = st.runs, bakedBefore = st.bake?.keys.length ?? 0, fresh = !st.items;
     const prevRuns = new Map(st.runs.map((r) => [r.key, r]));
-    const keyed = splitRuns(items).map((run) => ({ run, key: runCacheKey(run, assets) }));
-    const firstBlend = keyed.findIndex((r) => r.run.blend);
-    const plan = planBake(st.bake, keyed.map((r) => r.key), frames, undefined, bakeCap(keyed.length, firstBlend));
+    const keyed = splitRuns(items, frames).map((run) => ({ run, key: runCacheKey(run, assets) }));
+    const firstBlend = keyed.findIndex((r) => r.run.blend), firstLook = keyed.findIndex((r) => r.run.look);
+    const plan = planBake(st.bake, keyed.map((r) => r.key), frames, undefined, bakeCap(keyed.length, firstBlend, firstLook));
+    const wanted = new Set(keyed.slice(plan.count).map((r) => r.key));
+    const unused = [...st.patches].filter(([k]) => !wanted.has(k));
 
     const liveKeys = new Set<string>();
     const liveCanvases = new Set<object>();
@@ -608,9 +702,29 @@ export class Compositor {
     for (let i = 0; i < keyed.length; i++) {
       const { run, key } = keyed[i];
       const prev = prevRuns.get(key);
-      const hash = runHash(run.ops[0].id);
+      const first = run.ops[0], hash = runHash(first.kind === 'look' ? `s${first.members[0].seed}` : first.id); // (a modifier's pattern goes with its seed: the pieces of a moving line match)
       if (i < plan.count) { // baked: no raster or texture of its own
         next.push({ run, key, hash, bounds: prev ? prev.bounds : runBounds(run, p.width, p.height) });
+        continue;
+      }
+      const patch = st.patches.get(key);
+      if (patch && prev) { next.push({ run, key, hash, bounds: prev.bounds, area: prev.area, anchor: prev.anchor, back: prev.back }); continue; }
+      const op = run.ops[0];
+      if (op.kind === 'look') { // a modifier's mask or rim: on a sheet just big enough for it
+        const room = Math.max(0, Math.min(40, Math.floor((this.maxTexture - Math.max(p.width, p.height)) / 2))); // a wobble at the canvas edge finds it there too
+        const sheet = (op.part === 'mask' ? drawLookMask : lookRim)(op, p.width, p.height, assets, room);
+        const old = unused.findIndex(([, u]) => u.kind === op.part);
+        if (sheet) st.patches.set(key, this.toPatch(sheet, op.part, old < 0 ? undefined : unused.splice(old, 1)[0], st));
+        const pad = effectPad(run.boil), b = sheet?.box;
+        const bounds = b ? clampBox(b[0] - pad, b[1] - pad, b[2] + pad, b[3] + pad, p.width, p.height) : null;
+        const made: LayerRun = { run, key, hash, bounds };
+        if (run.look && bounds) {
+          const it = op.members[0];
+          made.area = strokeArea(it, run.look, bounds);
+          if (run.look.kind === 'zoom') made.anchor = zoomAnchor(it);
+          if (run.look.kind === 'lift') made.back = cutFrom(it);
+        }
+        next.push(made);
         continue;
       }
       const keep = prev ? kept.get(key) : undefined;
@@ -644,6 +758,7 @@ export class Compositor {
     if (plan.count === 0) this.dropBake(st);
     else if (!st.bake || plan.from < plan.count) this.bake(st, next.slice(0, plan.count), plan.from, frames, assets);
     const rebaked = plan.count !== bakedBefore || (plan.count > 0 && plan.from < plan.count);
+    if (firstLook >= 0) this.cutDown(st, next.slice(plan.count), liveKeys, liveCanvases);
 
     st.runs = next;
     st.items = items;
@@ -652,7 +767,43 @@ export class Compositor {
     st.missing = keyed.some((r) => r.run.ops.some((o) => o.kind === 'fill' && !assets.get(o.mask)));
     st.raster.prune(liveKeys);
     for (const [canvas, rt] of st.textures) if (!liveCanvases.has(canvas)) { this.freeTexture(rt.tex); st.textures.delete(canvas); }
-    return fresh || rebaked ? 'all' : changedBox(before, next);
+    for (const [k, pt] of st.patches) if (!wanted.has(k)) { gl.deleteTexture(pt.tex); st.patches.delete(k); }
+    return fresh || rebaked ? 'all' : changedBox(before, next, from);
+  }
+
+  private maxTexture = 0;
+
+  /** Puts a sheet on the GPU, in the texture of one no longer wanted when there is one (a live modifier makes a new sheet on every move). */
+  private toPatch(sheet: Sheet, kind: 'mask' | 'rim', old: [string, Patch] | undefined, st: LayerState): Patch {
+    const gl = this.gl;
+    if (old) st.patches.delete(old[0]);
+    const tex = old?.[1].tex ?? createImageTexture(gl);
+    (kind === 'mask' ? uploadMask : uploadImage)(gl, tex, sheet.canvas);
+    return { tex, box: sheet.box, kind };
+  }
+
+  /**
+   * In a layer with modifiers nothing from the first one up can bake (they read the picture under them), so its older
+   * runs are cut down to the part of the canvas they paint, and their canvases go. Drawing on one again redraws it.
+   */
+  private cutDown(st: LayerState, live: LayerRun[], liveKeys: Set<string>, liveCanvases: Set<object>): void {
+    const gl = this.gl;
+    const whole = new Map([...st.textures].map(([c, rt]) => [rt.key, [c, rt] as const]));
+    let fbo: WebGLFramebuffer | null = null;
+    for (const r of live.filter((x) => x.run.ops[0].kind !== 'look').slice(0, -KEEP_WHOLE)) {
+      const hit = whole.get(r.key);
+      if (!hit || !r.bounds) continue;
+      const [x0, y0, x1, y1] = r.bounds;
+      fbo ??= gl.createFramebuffer()!;
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, hit[1].tex, 0);
+      const tex = createCanvasTexture(gl, x1 - x0, y1 - y0);
+      gl.copyTexSubImage2D(gl.TEXTURE_2D, 0, 0, 0, x0, y0, x1 - x0, y1 - y0);
+      st.patches.set(r.key, { tex, box: r.bounds, kind: 'crop' });
+      liveKeys.delete(r.key);
+      liveCanvases.delete(hit[0]);
+    }
+    if (fbo) { gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.deleteFramebuffer(fbo); }
   }
 
   /**
@@ -688,7 +839,8 @@ export class Compositor {
       const r = runs[i];
       bk.keys.push(r.key);
       if (!r.bounds) continue;
-      let tex = liveTex.get(r.key);
+      const cropped = st.patches.get(r.key);
+      let tex = cropped?.tex ?? liveTex.get(r.key);
       if (!tex) {
         scratch ??= new OffscreenCanvas(p.width, p.height);
         const ctx = scratch.getContext('2d')!;
@@ -701,10 +853,12 @@ export class Compositor {
         uploadSub(gl, scratchTex, scratch);
         tex = scratchTex;
       }
+      const c = cropped?.box, inv = c ? intoBox(c, 0, 0) : IDENT3, sw = c ? c[2] - c[0] : p.width, sh = c ? c[3] - c[1] : p.height;
       for (let f = 0; f < frames; f++) {
+        if (r.run.lay && layAt(f, r.run.lay.n, frames) !== r.run.lay.i) continue; // another laying's turn
         gl.bindFramebuffer(gl.FRAMEBUFFER, bk.targets[f].fbo);
         this.scissor(r.bounds);
-        this.boilPass(tex, r.run.boil, f, frames, r.hash, 1, IDENT3, p.width, p.height, 0, r.run.blend);
+        this.boilPass(tex, r.run.boil, f, frames, r.hash, 1, inv, sw, sh, 0, r.run.blend);
       }
       bk.bounds = unionBox(bk.bounds, r.bounds);
     }
@@ -727,14 +881,23 @@ export class Compositor {
   private compose(fi: number, slot: Slot, only: Box | null): void {
     const p = this.project!;
     const gl = this.gl;
-    const comp = slot.target;
     const frames = Math.max(1, Math.floor(p.timing.frames));
+    const all: Box = [0, 0, p.width, p.height];
+    const plan = this.planLooks(fi, frames);
+    let comp = slot.target, clip = only;
+    if (plan && only) {
+      // Looks read around the part that changed, so more than that is drawn; it goes on a sheet of its own, since only
+      // the changed part comes out right to its edges.
+      const need = meet(needBox(only, plan.areas), all) ?? only;
+      if (sizeOf(need) > sizeOf(all) * 0.7) clip = null;
+      else if (sizeOf(need) > sizeOf(only)) { clip = need; comp = this.target('work'); }
+    }
 
     gl.bindVertexArray(this.vao);
     gl.bindFramebuffer(gl.FRAMEBUFFER, comp.fbo);
     gl.viewport(0, 0, comp.w, comp.h);
-    this.clip = only;
-    if (only) this.scissor(only); else gl.disable(gl.SCISSOR_TEST);
+    this.clip = clip;
+    if (clip) this.scissor(clip); else gl.disable(gl.SCISSOR_TEST);
     const bg = cssColorPremultiplied(p.background);
     gl.clearColor(bg[0], bg[1], bg[2], bg[3]);
     gl.clear(gl.COLOR_BUFFER_BIT);
@@ -742,16 +905,82 @@ export class Compositor {
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     gl.activeTexture(gl.TEXTURE0);
 
-    for (const layer of p.layers) { // bottom to top
-      if (!layer.visible || layer.opacity <= 0) continue;
-      this.drawLayer(layer, fi, frames, comp);
-    }
+    p.layers.forEach((layer, i) => { // bottom to top
+      const keep = plan?.behind.get(i);
+      if (keep !== undefined) this.copyTo(comp, this.target(`behind${keep}`), clip ?? all);
+      if (!layer.visible || layer.opacity <= 0) return;
+      this.drawLayer(layer, i, fi, frames, comp, plan);
+    });
     gl.disable(gl.SCISSOR_TEST);
+    if (comp !== slot.target && only) {
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, comp.fbo);
+      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, slot.target.fbo);
+      gl.blitFramebuffer(...only, ...only, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+    }
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     this.clip = null;
     slot.frame = fi;
     slot.stale = null;
     slot.mips = false;
+  }
+
+  /** A canvas-sized target to work on, made on first use; with `mips` its texture reads blurred versions of itself. */
+  private target(name: string, mips = false): Target {
+    let t = this.work.get(name);
+    if (!t) {
+      const p = this.project!, gl = this.gl;
+      const bound = gl.getParameter(gl.FRAMEBUFFER_BINDING) as WebGLFramebuffer | null;
+      t = createTarget(gl, p.width, p.height, mips);
+      if (mips) gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, bound);
+      this.work.set(name, t);
+    }
+    return t;
+  }
+
+  /** Copies box b of one target into another; `from` is the bound framebuffer afterwards. */
+  private copyTo(from: Target, to: Target, b: Box): void {
+    const gl = this.gl;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, from.fbo);
+    gl.bindTexture(gl.TEXTURE_2D, to.tex);
+    gl.copyTexSubImage2D(gl.TEXTURE_2D, 0, b[0], b[1], b[0], b[1], b[2] - b[0], b[3] - b[1]);
+  }
+
+  /** Draws a canvas-sized texture into the bound target as it is, in the scissored part. */
+  private copyPass(tex: WebGLTexture, opacity: number): void {
+    const gl = this.gl, lp = this.layerProg;
+    gl.useProgram(lp.prog);
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.uniform1i(lp.u.uTex, 0);
+    gl.uniform1f(lp.u.uOpacity, opacity);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  }
+
+  /** The looks in boil step `step`, or null when nothing changes the picture under it. */
+  private planLooks(step: number, frames: number): LookPlan | null {
+    const p = this.project!;
+    const plan: LookPlan = { areas: [], fx: new Map(), behind: new Map(), shows: new Map() };
+    p.layers.forEach((layer, i) => {
+      if (!layer.visible || layer.opacity <= 0) return;
+      const st = layer.kind === 'drawing' ? this.layers.get(Compositor.stateKey(layer)) : undefined;
+      if (st && layer.kind === 'drawing') {
+        const [dx, dy] = layer.shift ?? [0, 0];
+        for (const r of st.runs) {
+          if (!r.area) continue;
+          const area = movedArea(r.area, dx, dy);
+          plan.areas.push(area);
+          if (r.run.look!.kind !== 'reveal') continue;
+          const at = cutsTo(p.layers, i, area.box, p.width, p.height);
+          if (!plan.behind.has(at)) plan.behind.set(at, plan.behind.size);
+          plan.shows.set(r, plan.behind.get(at)!);
+        }
+      }
+      if (!hasFx(layer)) return;
+      const beat = { cel: this.cel, count: p.anim?.count ?? 1, step: layer.kind === 'drawing' ? layerBoilFrame(step, layer.boilSpeed, frames) : step % frames, steps: frames };
+      const list = layerLooksAt(layer, beat);
+      if (list.length) { plan.fx.set(i, list); plan.areas.push(...fxAreas(layer, p.width, p.height)); }
+    });
+    return plan.areas.length ? plan : null;
   }
 
   /** While part of a composite is redrawn: the part. */
@@ -762,20 +991,58 @@ export class Compositor {
     this.gl.scissor(b[0], b[1], b[2] - b[0], b[3] - b[1]);
   }
 
-  private drawLayer(layer: Layer, step: number, frames: number, comp: Target): void {
+  private drawLayer(layer: Layer, i: number, step: number, frames: number, comp: Target, plan: LookPlan | null): void {
     const gl = this.gl;
-    const p = this.project!;
-    let fi = layer.kind === 'drawing' ? layerBoilFrame(step, layer.boilSpeed, frames) : step % frames;
-    if (isPicture(layer)) {
-      const tex = this.images.get(layer.asset) ?? (layer.kind === 'video' ? this.images.get(this.shownFrame.get(layer.id) ?? '') : undefined);
-      const full = imageBounds(layer, p.width, p.height), b = full && meet(full, this.clip);
-      if (!tex || !b) return;
-      this.scissor(b);
-      this.boilPass(tex, layer.boil, fi, frames, runHash(layer.id), layer.opacity, mat3Of(invert(layer.transform)), layer.w, layer.h, layer.posterize);
+    const fi = layer.kind === 'drawing' ? layerBoilFrame(step, layer.boilSpeed, frames) : step % frames;
+    const fx = plan?.fx.get(i);
+    if (fx) { this.drawWithFx(layer, fi, frames, comp, plan!, fx); return; }
+    if (isPicture(layer)) { this.drawPicture(layer, fi, frames, layer.opacity); return; }
+    const v = this.shownRuns(layer, fi, frames);
+    if (!v) return;
+    if (v.runs.some((r) => r.run.look)) {
+      // Modifiers change the picture they are drawn into, so the layer goes straight in; when it is see-through, the
+      // picture from before it is then faded back over it.
+      const faded = layer.opacity < 1;
+      if (faded) this.copyTo(comp, this.target('before'), v.union);
+      this.drawRuns(v, fi, frames, 1, comp, comp, plan);
+      if (faded) {
+        this.scissor(v.union);
+        gl.blendColor(0, 0, 0, 1 - layer.opacity);
+        gl.blendFunc(gl.CONSTANT_ALPHA, gl.ONE_MINUS_CONSTANT_ALPHA);
+        this.copyPass(this.target('before').tex, 1);
+        gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+      }
       return;
     }
+    // "Over" is associative, so an opaque layer (or a single pass) can go straight into the composite.
+    if (layer.opacity >= 1 || v.runs.length + (v.baked ? 1 : 0) === 1) { this.drawRuns(v, fi, frames, layer.opacity, comp, comp, plan); return; }
+    this.layerTarget ??= createTarget(gl, comp.w, comp.h);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.layerTarget.fbo);
+    this.scissor(v.union);
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    this.drawRuns(v, fi, frames, 1, this.layerTarget, comp, plan);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, comp.fbo);
+    this.scissor(v.union);
+    this.copyPass(this.layerTarget.tex, layer.opacity);
+  }
+
+  /** Draws a picture or a video's frame into the bound target; returns where. */
+  private drawPicture(layer: PictureLayer, fi: number, frames: number, opacity: number): Box | null {
+    const p = this.project!;
+    const tex = this.images.get(layer.asset) ?? (layer.kind === 'video' ? this.images.get(this.shownFrame.get(layer.id) ?? '') : undefined);
+    const full = imageBounds(layer, p.width, p.height), b = full && meet(full, this.clip);
+    if (!tex || !b) return null;
+    this.scissor(b);
+    this.boilPass(tex, layer.boil, fi, frames, runHash(layer.id), opacity, mat3Of(invert(layer.transform)), layer.w, layer.h, layer.posterize);
+    return b;
+  }
+
+  /** What of a drawing layer shows in boil step fi (inside the part being drawn), or null when nothing does. */
+  private shownRuns(layer: Layer, fi: number, frames: number): Shown | null {
+    const p = this.project!;
     const st = this.layers.get(Compositor.stateKey(layer));
-    if (!st) return;
+    if (!st) return null;
     // A sticker piece on a path is drawn moved (its textures stay as drawn, so a new step costs no redraw).
     const [dx, dy] = layer.kind === 'drawing' && layer.shift ? layer.shift : [0, 0];
     const moved = dx !== 0 || dy !== 0;
@@ -783,53 +1050,114 @@ export class Compositor {
       const m = !b || !moved ? b : clampBox(b[0] + dx, b[1] + dy, b[2] + dx, b[3] + dy, p.width, p.height);
       return m && meet(m, this.clip);
     };
-    const inv = moved ? new Float32Array([1, 0, 0, 0, 1, 0, -dx, -dy, 1]) : IDENT3;
     const baked = st.bake && at(st.bake.bounds) ? st.bake : null;
-    const texByKey = new Map<string, WebGLTexture>();
-    for (const rt of st.textures.values()) texByKey.set(rt.key, rt.tex);
-    const runs = st.runs.slice(st.bake ? st.bake.keys.length : 0).filter((r) => at(r.bounds) && texByKey.has(r.key));
-    const passes = runs.length + (baked ? 1 : 0);
-    if (passes === 0) return;
-    // "Over" is associative, so an opaque layer (or a single pass) can go straight into the composite.
-    const direct = layer.opacity >= 1 || passes === 1;
-    let union: Box | null = null;
-    if (!direct) {
-      this.layerTarget ??= createTarget(gl, comp.w, comp.h);
-      union = runs.reduce<Box | null>((u, r) => unionBox(u, at(r.bounds)), baked ? at(baked.bounds) : null);
-      gl.bindFramebuffer(gl.FRAMEBUFFER, this.layerTarget.fbo);
-      this.scissor(union!);
+    const whole = new Map<string, WebGLTexture>();
+    for (const rt of st.textures.values()) whole.set(rt.key, rt.tex);
+    const runs = st.runs.slice(st.bake ? st.bake.keys.length : 0).filter((r) => at(r.bounds) && (whole.has(r.key) || st.patches.has(r.key))
+      && (!r.run.lay || layAt(fi, r.run.lay.n, frames) === r.run.lay.i));
+    const union = runs.reduce<Box | null>((u, r) => unionBox(u, at(r.bounds)), baked ? at(baked.bounds) : null);
+    return union && { runs, baked, whole, patches: st.patches, dx, dy, at, union };
+  }
+
+  /** Draws a layer's runs, bottom first, into `into` (bound). `comp`: the picture under the layer (often `into` itself). */
+  private drawRuns(v: Shown, fi: number, frames: number, opacity: number, into: Target, comp: Target, plan: LookPlan | null): void {
+    const p = this.project!, { dx, dy } = v;
+    const inv = dx || dy ? new Float32Array([1, 0, 0, 0, 1, 0, -dx, -dy, 1]) : IDENT3;
+    if (v.baked) {
+      // The baked runs, already boiled for this frame: a straight copy, under the live runs.
+      this.scissor(v.at(v.baked.bounds)!);
+      const tex = v.baked.targets[fi % v.baked.targets.length].tex;
+      if (inv !== IDENT3) this.boilPass(tex, NO_BOIL, fi, frames, 0, opacity, inv, p.width, p.height, 0);
+      else this.copyPass(tex, opacity);
+    }
+    for (const r of v.runs) {
+      const b = v.at(r.bounds)!, pt = v.patches.get(r.key);
+      if (r.run.look) { this.lookPass(r, pt!, b, v, fi, frames, into, comp, plan!); continue; }
+      this.scissor(b);
+      if (!pt) { this.boilPass(v.whole.get(r.key)!, r.run.boil, fi, frames, r.hash, opacity, inv, p.width, p.height, 0, r.run.blend); continue; }
+      const op = r.run.ops[0], own = op.kind === 'look' ? op.members[0].opacity : 1; // a rim is as see-through as what it frames
+      this.boilPass(pt.tex, r.run.boil, fi, frames, r.hash, opacity * own, intoBox(pt.box, dx, dy), pt.box[2] - pt.box[0], pt.box[3] - pt.box[1], 0, r.run.blend);
+    }
+  }
+
+  /** Puts a modifier's look into `into`, over what is there: `comp` and, when that is another target, the layer so far. */
+  private lookPass(r: LayerRun, mask: Patch, b: Box, v: Shown, fi: number, frames: number, into: Target, comp: Target, plan: LookPlan): void {
+    const gl = this.gl, p = this.project!, look = r.run.look!, { dx, dy } = v;
+    if (this.waits(look.kind)) return;
+    let under: Target;
+    if (look.kind === 'reveal') under = this.target(`behind${plan.shows.get(r) ?? 0}`);
+    else {
+      under = this.target('under', true);
+      const area = movedArea(r.area!, dx, dy), n = area.reach;
+      const read = meet(area.from ?? [Math.floor(b[0] - n), Math.floor(b[1] - n), Math.ceil(b[2] + n), Math.ceil(b[3] + n)], [0, 0, p.width, p.height]);
+      if (read) {
+        this.copyTo(comp, under, read);
+        if (into !== comp) {
+          gl.bindFramebuffer(gl.FRAMEBUFFER, under.fbo);
+          this.scissor(read);
+          this.copyPass(into.tex, 1);
+        }
+      }
+      this.mips(under, look.kind);
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, into.fbo);
+    this.scissor(b);
+    const back = r.back && (dx || dy ? mul([1, 0, 0, 1, dx, dy], mul(r.back, [1, 0, 0, 1, -dx, -dy])) : r.back);
+    this.painter.draw({
+      look, lay: lookBeat(look.change, { cel: this.cel, count: p.anim?.count ?? 1, step: fi, steps: frames }) + Math.floor(r.hash * 100),
+      w: p.width, h: p.height, k: Math.max(p.width, p.height) / 1920, under: under.tex,
+      mask: { tex: mask.tex, box: mask.box, boil: r.run.boil, seed: fi * BOIL.seedStep + r.hash, move: [dx, dy] },
+      opacity: r.run.opacity ?? 1, anchor: r.anchor && [r.anchor[0] + dx, r.anchor[1] + dy], back,
+    });
+  }
+
+  /** Makes a target's blurred versions, for the looks that read them. */
+  private mips(t: Target, kind: LookKind): void {
+    this.gl.bindTexture(this.gl.TEXTURE_2D, t.tex);
+    if (needsMips(kind)) this.gl.generateMipmap(this.gl.TEXTURE_2D);
+  }
+
+  /** Draws a layer with looks on all of it: worked out on its own, one look after the other, then laid into the picture. */
+  private drawWithFx(layer: Layer, fi: number, frames: number, comp: Target, plan: LookPlan, fx: PlacedLook[]): void {
+    const gl = this.gl, p = this.project!;
+    const all: Box = [0, 0, p.width, p.height];
+    let cur = this.target('fx0', true), next = this.target('fx1', true);
+    const blank = (t: Target) => {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbo);
+      gl.disable(gl.SCISSOR_TEST);
       gl.clearColor(0, 0, 0, 0);
       gl.clear(gl.COLOR_BUFFER_BIT);
+    };
+    blank(cur);
+    let painted: Box | null;
+    if (isPicture(layer)) painted = this.drawPicture(layer, fi, frames, 1);
+    else {
+      const v = this.shownRuns(layer, fi, frames);
+      if (v) this.drawRuns(v, fi, frames, 1, cur, comp, plan);
+      painted = v?.union ?? null;
     }
-    const runOpacity = direct ? layer.opacity : 1;
-    if (baked) {
-      // The baked runs, already boiled for this frame: a straight copy, under the live runs.
-      this.scissor(at(baked.bounds)!);
-      const bakeTex = baked.targets[fi % baked.targets.length].tex;
-      if (moved) this.boilPass(bakeTex, NO_BOIL, fi, frames, 0, runOpacity, inv, p.width, p.height, 0);
-      else {
-        const lp = this.layerProg;
-        gl.useProgram(lp.prog);
-        gl.bindTexture(gl.TEXTURE_2D, bakeTex);
-        gl.uniform1i(lp.u.uTex, 0);
-        gl.uniform1f(lp.u.uOpacity, runOpacity);
-        gl.drawArrays(gl.TRIANGLES, 0, 3);
+    // What the looks can paint: some reach past the layer's own edges.
+    const areas = fxAreas(layer, p.width, p.height);
+    const far = areas.some((a) => a.from) ? Infinity : areas.reduce((n, a) => n + a.reach, 0);
+    const grown = painted && (far === Infinity ? all : clampBox(painted[0] - far, painted[1] - far, painted[2] + far, painted[3] + far, p.width, p.height));
+    const region = grown && meet(grown, this.clip);
+    if (region) {
+      const area = isPicture(layer) ? imageBounds(layer, p.width, p.height) ?? all : all;
+      for (const f of fx) {
+        if (this.waits(f.look.kind)) continue;
+        this.mips(cur, f.look.kind);
+        blank(next);
+        this.scissor(region);
+        gl.disable(gl.BLEND);
+        this.painter.draw({ look: f.look, lay: f.seed, w: p.width, h: p.height, k: Math.max(p.width, p.height) / 1920, under: cur.tex, mix: f.mix, area });
+        gl.enable(gl.BLEND);
+        [cur, next] = [next, cur];
       }
     }
-    for (const r of runs) {
-      this.scissor(at(r.bounds)!);
-      this.boilPass(texByKey.get(r.key)!, r.run.boil, fi, frames, r.hash, runOpacity, inv, p.width, p.height, 0, r.run.blend);
-    }
-    if (!direct) {
-      gl.bindFramebuffer(gl.FRAMEBUFFER, comp.fbo);
-      this.scissor(union!);
-      const lp = this.layerProg;
-      gl.useProgram(lp.prog);
-      gl.bindTexture(gl.TEXTURE_2D, this.layerTarget!.tex);
-      gl.uniform1i(lp.u.uTex, 0);
-      gl.uniform1f(lp.u.uOpacity, layer.opacity);
-      gl.drawArrays(gl.TRIANGLES, 0, 3);
-    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, comp.fbo);
+    if (!region) return;
+    this.scissor(region);
+    this.copyPass(cur.tex, layer.opacity);
   }
 
   private boilPass(tex: WebGLTexture, boil: BoilSetting, fi: number, frames: number, hash: number, opacity: number,

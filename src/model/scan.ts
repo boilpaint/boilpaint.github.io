@@ -11,6 +11,18 @@ export function setScan(p: Project, scan: Scan | undefined): Project {
   return { ...p, scan, updatedAt: Date.now() };
 }
 
+/** The most a sheet can leave bare along one side (canvas px): its shift plus the lift of a tilted corner. Pure. */
+export const maxGap = (w: number, h: number): number => Math.ceil(Math.max(w, h) * (MAX_SHIFT + Math.sin(MAX_TILT) / 2)) + 1;
+
+export type SheetEdge = 'fill' | 'plain' | 'shadow';
+/** What shows where a shifted sheet leaves a gap: the picture going on, the bare scanner bed, or the bed with the sheet's shadow. */
+export const sheetEdge = (s: Scan): SheetEdge => (s.fill ? 'fill' : s.edge ? 'shadow' : 'plain');
+export function withEdge({ fill: _, ...s }: Scan, edge: SheetEdge): Scan {
+  return edge === 'fill' ? { ...s, fill: true } : { ...s, edge: edge === 'shadow' };
+}
+/** Print & scan as it starts out. */
+export const NEW_SCAN: Scan = { strength: 60, edge: true, fill: true };
+
 /** Which "sheet" a frame is: one per animation frame; a still drawing gets a new sheet each boil frame instead. */
 export const sheetSeed = (cel: number, boilFrame: number, count: number): number => (count > 1 ? cel : boilFrame);
 

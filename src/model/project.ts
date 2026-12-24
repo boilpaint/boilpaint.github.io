@@ -1,6 +1,6 @@
 import { fitImageSize } from './presets';
 import { DEFAULT_TIMING } from './timing';
-import type { DrawingLayer, ImageLayer, Item, Layer, Project } from './types';
+import { MAX_VIDEOS, type DrawingLayer, type ImageLayer, type Item, type Layer, type Project } from './types';
 
 export function newId(): string {
   return crypto.randomUUID();
@@ -71,7 +71,7 @@ export function duplicateLayer(p: Project, id: string): Project {
   const idx = p.layers.findIndex((l) => l.id === id);
   if (idx < 0) return p;
   const src = p.layers[idx];
-  if (src.kind === 'video') return p; // one video per drawing
+  if (src.kind === 'video' && p.layers.filter((l) => l.kind === 'video').length >= MAX_VIDEOS) return p;
   const copy: Layer = { ...src, id: newId(), name: `${src.name} copy` };
   const layers = [...p.layers.slice(0, idx + 1), copy, ...p.layers.slice(idx + 1)];
   return touch({ ...p, layers, activeLayerId: copy.id });
@@ -87,6 +87,7 @@ export function mergeDownBlocker(p: Project, id: string): string | null {
   if (upper.opacity < 1 || lower.opacity < 1) return "Can't merge: a see-through layer";
   if (upper.frames || lower.frames) return "Can't merge: an animated layer";
   if ((upper.boilSpeed ?? 'same') !== (lower.boilSpeed ?? 'same')) return "Can't merge: the layers boil at different speeds";
+  if (upper.fx || lower.fx) return "Can't merge: a layer with effects";
   // Its eraser strokes would cut the layer below too.
   if (upper.items.some((it) => it.kind === 'erase')) return "Can't merge: layer has erased parts";
   return null;
@@ -112,6 +113,18 @@ function editItems(p: Project, layerId: string, fn: (items: Item[]) => Item[]): 
   if (!layer || layer.kind !== 'drawing') return p;
   const next: DrawingLayer = { ...layer, items: fn(layer.items) };
   return touch({ ...p, layers: p.layers.map((l) => (l === layer ? next : l)) });
+}
+
+/**
+ * A frame view whose drawing on a layer is `items` for the moment (something being drawn or moved, not saved): every
+ * frame showing that drawing goes along, so what was rendered for it is found again. Pure.
+ */
+export function viewItems(p: Project, layerId: string, items: Item[]): Project {
+  return {
+    ...p,
+    layers: p.layers.map((l) => (l.id !== layerId || l.kind !== 'drawing' ? l
+      : { ...l, items, ...(l.frames ? { frames: l.frames.map((f) => (f === l.items ? items : f)) } : {}) })),
+  };
 }
 
 export function appendItem(p: Project, layerId: string, item: Item): Project {

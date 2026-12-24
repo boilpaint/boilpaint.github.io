@@ -1,13 +1,14 @@
-import { LASSO_LABELS, LASSO_LOOKS } from '../model/mixed-media';
+import { isLookBrush } from '../model/looks';
+import { isLassoBrush, isMaterial, LASSO_GROUP_LABELS, LASSO_GROUPS, LASSO_LABELS, lassoGroupOf, type LassoGroup, type LassoLook } from '../model/mixed-media';
 import type { BoilType, BrushId } from '../model/types';
 import { colorPair, colorSetView } from './palette-panel';
 import { ICONS } from './icons';
 import type { StudioHost } from './studio';
 import { cssVar } from './theme';
 import {
-  BOIL_LABELS, BOIL_TYPES, BRUSHES, BRUSH_LABELS, DRAWING_BRUSHES, MAX_STRENGTH, MIXED_BRUSHES, NO_PRESSURE_BRUSHES, SHAPE_LABELS,
-  RepaintGate, brushTile, clampSize, el, groupOf, iconButton, isBrush,
-  settingsKeyFor, sizeToSlider, sliderToSize, toolLabel, type SettingsKey, type ShapeKind, type ToolId,
+  BOIL_LABELS, BRUSH_GROUP_LABELS, BRUSH_GROUPS, BRUSH_LABELS, DRAWING_BRUSHES, FIRST_BRUSH, MAX_STRENGTH, NO_PRESSURE_BRUSHES, SHAPE_LABELS,
+  RepaintGate, boilsFor, brushesIn, brushTile, clampSize, el, evenOpacity, groupOf, iconButton, isBrush, lassoTile,
+  settingsKeyFor, sizeToSlider, sliderToSize, toolLabel, type BrushGroup, type SettingsKey, type ShapeKind, type ToolId,
 } from './tools';
 
 /**
@@ -21,6 +22,8 @@ export interface CompactHost extends StudioHost {
   openLayers(anchor: HTMLElement): void;
   openWheel(anchor: HTMLElement): void;
   openCurve(anchor: HTMLElement): void;
+  /** Every setting of the tool in use (styles, colors, edges...). */
+  openMore(anchor: HTMLElement): void;
 }
 
 export interface Compact {
@@ -29,43 +32,75 @@ export interface Compact {
   refreshColor(): void;
 }
 
-/** The grid: the drawing brushes, one slot for the mixed-media brushes (wearing the last one used), then the tools. */
-const GRID: Array<ToolId | 'mixed'> = [...DRAWING_BRUSHES, 'mixed', 'eraser', 'fill', 'lasso', 'eyedropper', 'shape', 'select'];
+type Slot = ToolId | Exclude<BrushGroup, 'drawing'>;
+/** The brush groups with one slot each, wearing the brush last used from it. */
+const WORN = BRUSH_GROUPS.filter((g): g is Exclude<BrushGroup, 'drawing'> => g !== 'drawing');
+/** The grid: the drawing brushes, a slot for each other group, then the tools. */
+const GRID: Slot[] = [...DRAWING_BRUSHES, ...WORN, 'eraser', 'fill', 'lasso', 'eyedropper', 'shape', 'select'];
+const isWorn = (s: string): s is Exclude<BrushGroup, 'drawing'> => (WORN as string[]).includes(s);
 
 export function buildCompact(host: CompactHost): Compact {
   const root = el('aside', 'bp-compact');
 
   // ---- tools ----
   const grid = el('div', 'bp-c-tools');
-  const toolBtns = new Map<ToolId | 'mixed', HTMLButtonElement>();
-  let lastMixed: BrushId = groupOf(host.lastBrush()) === 'mixed' ? host.lastBrush() : 'halftone';
+  const toolBtns = new Map<Slot, HTMLButtonElement>();
+  const worn = { ...FIRST_BRUSH, [groupOf(host.lastBrush())]: host.lastBrush() } as Record<BrushGroup, BrushId>;
   for (const t of GRID) {
-    const b = t === 'mixed' ? iconButton(lastMixed, 'Mixed media brushes', 'bp-c-tool') : iconButton(t, toolLabel(t), 'bp-c-tool');
-    b.addEventListener('click', () => host.setTool(t === 'mixed' ? lastMixed : t));
+    const b = isWorn(t) ? iconButton(worn[t], BRUSH_GROUP_LABELS[t], 'bp-c-tool') : iconButton(t, toolLabel(t), 'bp-c-tool');
+    b.addEventListener('click', () => host.setTool(isWorn(t) ? worn[t] : t));
     toolBtns.set(t, b);
     grid.appendChild(b);
   }
-  // Which mixed-media brush: shown while one is in use.
-  const mixedRow = el('div', 'bp-c-kinds bp-c-brushes');
-  /** Tiny sample strokes (no names: the tooltip has them); redrawn when the color or theme changes. */
-  const mini = (b: BrushId) => {
-    const c = brushTile(b, host.settings[b], host.color(), { curve: host.curve.curve, w: 40, h: 18, name: false });
-    c.classList.add('bp-c-mini');
-    return c;
+  /** Tiny samples (no names: the tooltip has them), made when first shown and redrawn when a color or the theme changes. */
+  const strip = <T extends string>(all: readonly T[], make: (t: T) => HTMLButtonElement, pick: (t: T) => void) => {
+    const row = el('div', 'bp-c-kinds bp-c-brushes'), gate = new RepaintGate();
+    let btns: [T, HTMLButtonElement][] = [];
+    row.hidden = true;
+    return {
+      row,
+      show(on: T | null, paint: string): void {
+        row.hidden = false;
+        if (gate.changed(paint)) {
+          const fresh = all.map((t): [T, HTMLButtonElement] => {
+            const c = make(t);
+            c.classList.add('bp-c-mini');
+            c.addEventListener('click', () => pick(t));
+            return [t, c];
+          });
+          btns = fresh;
+          row.replaceChildren(...fresh.map(([, c]) => c));
+        }
+        for (const [t, c] of btns) c.classList.toggle('active', t === on);
+      },
+      hide(): void { row.hidden = true; },
+    };
   };
-  const repaint = (c: HTMLButtonElement) => {
-    const b = c.dataset.brush as BrushId;
-    c.replaceChildren(...brushTile(b, host.settings[b], host.color(), { curve: host.curve.curve, w: 40, h: 18, name: false }).childNodes);
-  };
-  const mixedBtns = MIXED_BRUSHES.map((b) => {
-    const c = mini(b);
-    c.addEventListener('click', () => host.setTool(b));
-    mixedRow.appendChild(c);
-    return [b, c] as const;
-  });
+  const tall = (b: string) => (isMaterial(b) ? 27 : 18); // sequins and candy need room to be told apart
+  const mini = (b: BrushId) => brushTile(b, host.settings[b], host.color(), { curve: host.curve.curve, w: 40, h: tall(b), name: false, color2: host.color2() });
+  // Which brush of the group: shown while one is in use, and for shapes under a tab for each group.
+  const groupStrips = Object.fromEntries(BRUSH_GROUPS.map((g) => [g, strip<BrushId>(brushesIn(g), mini, (b) => (isBrush(host.tool()) ? host.setTool(b) : host.setBrushKeepTool(b)))])) as unknown as
+    Record<BrushGroup, ReturnType<typeof strip<BrushId>>>;
 
   // ---- settings rows ----
   const title = el('div', 'bp-c-title');
+  const more = el('button', 'bp-chip bp-c-curve', 'More');
+  more.type = 'button';
+  more.title = 'Every setting of this brush';
+  more.addEventListener('click', () => host.openMore(more));
+  const titleRow = el('div', 'bp-c-head');
+  titleRow.append(title, more);
+  const tabRow = <T extends string>(all: readonly T[], labels: Record<T, string>, pick: (t: T) => void) => {
+    const row = el('div', 'bp-c-kinds');
+    const btns = all.map((t): [T, HTMLButtonElement] => {
+      const c = el('button', 'bp-chip', labels[t]);
+      c.type = 'button';
+      c.addEventListener('click', () => { pick(t); show(); });
+      row.appendChild(c);
+      return [t, c];
+    });
+    return { row, mark: (on: T) => { for (const [t, c] of btns) c.classList.toggle('on', t === on); } };
+  };
   const shapeRow = el('div', 'bp-c-kinds');
   const shapeBtns = (['line', 'rect', 'ellipse'] as ShapeKind[]).map((k) => {
     const c = el('button', 'bp-chip', SHAPE_LABELS[k]);
@@ -74,21 +109,23 @@ export function buildCompact(host: CompactHost): Compact {
     shapeRow.appendChild(c);
     return [k, c] as const;
   });
+  let lassoView: LassoGroup | null = null, lassoFor = '', brushView: BrushGroup | null = null, brushFor = ''; // tabs picked by hand
+  const lassoTabs = tabRow(Object.keys(LASSO_GROUPS) as LassoGroup[], LASSO_GROUP_LABELS, (g) => { lassoView = g; });
+  const brushTabs = tabRow(BRUSH_GROUPS, BRUSH_GROUP_LABELS, (g) => { brushView = g; });
   const lassoRow = el('div', 'bp-c-kinds');
-  const lassoBtns = LASSO_LOOKS.map((k) => {
+  const lassoBtns = LASSO_GROUPS.paper.map((k) => {
     const c = el('button', 'bp-chip', LASSO_LABELS[k]);
     c.type = 'button';
     c.addEventListener('click', () => host.setLassoLook(k));
     lassoRow.appendChild(c);
     return [k, c] as const;
   });
-  const brushRow = el('div', 'bp-c-kinds bp-c-brushes'); // which brush fills and shapes borrow
-  const brushBtns = BRUSHES.map((b) => {
-    const c = mini(b);
-    c.addEventListener('click', () => host.setBrushKeepTool(b));
-    brushRow.appendChild(c);
-    return [b, c] as const;
-  });
+  const loopMini = (k: LassoLook) => {
+    const c = lassoTile(k, host.settings, host.color(), host.color2(), 40, tall(k));
+    c.querySelector('.bp-btile-name')?.remove();
+    return c;
+  };
+  const lassoStrips = { modify: strip<LassoLook>(LASSO_GROUPS.modify, loopMini, host.setLassoLook), material: strip<LassoLook>(LASSO_GROUPS.material, loopMini, host.setLassoLook) };
 
   const range = (label: string, min: number, max: number) => {
     const row = el('label', 'bp-c-row');
@@ -102,7 +139,14 @@ export function buildCompact(host: CompactHost): Compact {
   const opacity = range('Opacity', 1, 100);
   const boilRow = el('label', 'bp-c-row');
   const boilSel = el('select', 'bp-c-select');
-  for (const t of BOIL_TYPES) { const o = el('option', '', BOIL_LABELS[t]); o.value = t; boilSel.appendChild(o); }
+  let boils = '';
+  /** The boils this brush can have. */
+  const fillBoils = (k: SettingsKey) => {
+    const types = boilsFor(k);
+    if (boils === types.join()) return;
+    boils = types.join();
+    boilSel.replaceChildren(...types.map((t) => { const o = el('option', '', BOIL_LABELS[t]); o.value = t; return o; }));
+  };
   boilRow.append(el('span', 'bp-c-label', 'Boil'), boilSel);
   const strength = range('Strength', 0, MAX_STRENGTH);
   const pressHead = el('div', 'bp-c-sub');
@@ -116,7 +160,7 @@ export function buildCompact(host: CompactHost): Compact {
   const note = el('p', 'bp-note bp-c-note');
 
   const settingsBox = el('div', 'bp-c-settings');
-  settingsBox.append(title, mixedRow, shapeRow, lassoRow, brushRow, size.row, opacity.row, boilRow, strength.row, pressHead, pSize.row, pOpacity.row, note);
+  settingsBox.append(titleRow, shapeRow, lassoTabs.row, lassoRow, lassoStrips.modify.row, lassoStrips.material.row, brushTabs.row, ...BRUSH_GROUPS.map((g) => groupStrips[g].row), size.row, opacity.row, boilRow, strength.row, pressHead, pSize.row, pOpacity.row, note);
 
   // ---- colors ----
   const colorHead = el('div', 'bp-c-colorhead');
@@ -160,33 +204,40 @@ export function buildCompact(host: CompactHost): Compact {
   /** Puts the current values in the rows (without rebuilding them, so a slider mid-drag keeps working). */
   function show(): void {
     const t = host.tool(), k = key();
-    const lb = host.lastBrush();
-    if (groupOf(lb) === 'mixed' && lb !== lastMixed) {
-      lastMixed = lb;
-      const mb = toolBtns.get('mixed')!;
-      mb.innerHTML = ICONS[lb];
-      mb.title = `${BRUSH_LABELS[lb]} (mixed media)`;
+    const lb = host.lastBrush(), g = groupOf(lb), look = host.lassoLook();
+    if (isWorn(g) && lb !== worn[g]) {
+      worn[g] = lb;
+      const btn = toolBtns.get(g)!;
+      btn.innerHTML = ICONS[lb];
+      btn.title = `${BRUSH_LABELS[lb]} (${BRUSH_GROUP_LABELS[g]})`;
     }
-    const mixedOn = isBrush(t) && groupOf(t) === 'mixed';
-    for (const [id, b] of toolBtns) b.classList.toggle('active', id === 'mixed' ? mixedOn : id === t);
-    mixedRow.hidden = !mixedOn;
-    for (const [b, c] of mixedBtns) c.classList.toggle('active', b === t);
-    const borrows = t === 'shape'; // shapes are drawn with a brush; fills and lassos have their own boil
+    const inUse = isBrush(t) ? groupOf(t) : null;
+    for (const [id, b] of toolBtns) b.classList.toggle('active', isWorn(id) ? id === inUse : id === t);
+    if (brushFor !== lb) { brushFor = lb; brushView = null; }
+    if (lassoFor !== look) { lassoFor = look; lassoView = null; }
+    // Shapes are drawn with a brush of any group; fills and paper lassos have their own boil.
+    const strips: BrushGroup | null = t === 'shape' ? brushView ?? g : inUse === 'drawing' ? null : inUse;
+    const paint = `${host.color()}|${host.color2()}|${cssVar('--bp-panel', '')}`;
+    for (const x of BRUSH_GROUPS) { if (x === strips) groupStrips[x].show(lb, paint); else groupStrips[x].hide(); }
+    brushTabs.row.hidden = t !== 'shape';
+    if (t === 'shape') brushTabs.mark(strips!);
     shapeRow.hidden = t !== 'shape';
     for (const [s, c] of shapeBtns) c.classList.toggle('on', s === host.shapeKind());
-    lassoRow.hidden = t !== 'lasso';
-    for (const [s, c] of lassoBtns) c.classList.toggle('on', s === host.lassoLook());
-    brushRow.hidden = !borrows;
-    for (const [b, c] of brushBtns) c.classList.toggle('active', b === host.lastBrush());
-    paintRows();
+    const loops: LassoGroup | null = t === 'lasso' ? lassoView ?? lassoGroupOf(look) : null;
+    lassoTabs.row.hidden = !loops;
+    if (loops) lassoTabs.mark(loops);
+    lassoRow.hidden = loops !== 'paper';
+    for (const [s, c] of lassoBtns) c.classList.toggle('on', s === look);
+    for (const x of ['modify', 'material'] as const) { if (x === loops) lassoStrips[x].show(look, paint); else lassoStrips[x].hide(); }
     const st = k ? host.settings[k] : null;
     const isEraser = k === 'eraser';
-    title.textContent = !k ? toolLabel(t) : isEraser ? 'Eraser' : k === 'fill' ? toolLabel(t) : t === 'shape' || t === 'lasso' ? `${toolLabel(t)} · ${BRUSH_LABELS[k as BrushId]}` : BRUSH_LABELS[k as BrushId];
-    size.row.hidden = !st || k === 'fill';
+    title.textContent = !k ? toolLabel(t) : isEraser ? 'Eraser' : k === 'fill' ? toolLabel(t) : t === 'shape' || t === 'lasso' ? `${toolLabel(t)} · ${t === 'lasso' && isLassoBrush(k as LassoLook) ? LASSO_LABELS[k as LassoLook] : BRUSH_LABELS[k as BrushId]}` : BRUSH_LABELS[k as BrushId];
+    more.hidden = !k || !(isLookBrush(k) || isMaterial(k) || k === 'torn2');
+    size.row.hidden = !st || k === 'fill' || (t === 'lasso' && isLookBrush(k as string));
     opacity.row.hidden = !st || isEraser || k === 'fill';
     boilRow.hidden = strength.row.hidden = !st || isEraser;
     pressHead.hidden = pSize.row.hidden = !st || isEraser || NO_PRESSURE_BRUSHES.includes(k as BrushId) || k === 'fill' || t === 'lasso';
-    pOpacity.row.hidden = pSize.row.hidden || k === 'pixel';
+    pOpacity.row.hidden = pSize.row.hidden || !k || evenOpacity(k);
     note.hidden = !!st;
     note.textContent = t === 'eyedropper' ? 'Tap the canvas to take a color.' : t === 'select' ? 'Loop around ink to select it.' : '';
     if (!st) return;
@@ -194,6 +245,7 @@ export function buildCompact(host: CompactHost): Compact {
     size.out.textContent = String(clampSize(st.size));
     opacity.input.value = String(Math.round(st.opacity * 100));
     opacity.out.textContent = Math.round(st.opacity * 100) + '%';
+    fillBoils(k!);
     boilSel.value = st.boil.type;
     strength.input.value = String(st.boil.strength);
     strength.out.textContent = String(st.boil.strength);
@@ -205,17 +257,10 @@ export function buildCompact(host: CompactHost): Compact {
   }
 
   const refreshTool = show;
-  /** Redraw a row's samples only when it is showing and the color or scheme changed since its last paint. */
-  const mixedGate = new RepaintGate(), brushGate = new RepaintGate();
-  function paintRows(): void {
-    const k = `${host.color()}|${cssVar('--bp-panel', '')}`;
-    if (!mixedRow.hidden && mixedGate.changed(k)) for (const [, c] of mixedBtns) repaint(c);
-    if (!brushRow.hidden && brushGate.changed(k)) for (const [, c] of brushBtns) repaint(c);
-  }
   function refreshColor(): void {
     current.style.background = host.editColor();
     pair.refresh();
-    paintRows();
+    show(); // the samples are drawn in the colors
     sets.mark();
   }
   refreshTool();

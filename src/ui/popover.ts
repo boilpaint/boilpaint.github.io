@@ -5,6 +5,7 @@ export class Popover {
   private onClose: (() => void) | null = null;
   /** performance.now() of the last close caused by a press outside; that press shouldn't also act. */
   dismissedAt = -Infinity;
+  private grown = new ResizeObserver(() => this.keepIn());
 
   constructor(private host: HTMLElement) {
     document.addEventListener('pointerdown', this.onDocDown, true);
@@ -21,10 +22,12 @@ export class Popover {
     this.host.appendChild(box);
     this.box = box; this.anchor = anchor; this.onClose = onClose ?? null;
     this.place(side);
+    this.grown.observe(box);
   }
 
   close(): void {
     if (!this.box) return;
+    this.grown.disconnect();
     this.box.remove();
     const cb = this.onClose;
     this.box = null; this.anchor = null; this.onClose = null;
@@ -55,6 +58,16 @@ export class Popover {
     y = Math.max(pad, Math.min(h.height - bh - pad, y));
     box.style.left = x + 'px';
     box.style.top = y + 'px';
+  }
+
+  /** What is in it got bigger: it moves no further than it takes to stay inside the window. */
+  private keepIn(): void {
+    if (!this.box) return;
+    const b = this.box.getBoundingClientRect(), h = this.host.getBoundingClientRect(), pad = 8;
+    const x = b.left - h.left, y = b.top - h.top;
+    const nx = Math.max(pad, Math.min(h.width - b.width - pad, x)), ny = Math.max(pad, Math.min(h.height - b.height - pad, y));
+    if (Math.abs(nx - x) > 0.5) this.box.style.left = nx + 'px';
+    if (Math.abs(ny - y) > 0.5) this.box.style.top = ny + 'px';
   }
 
   private onDocDown = (e: PointerEvent): void => {
