@@ -4,12 +4,12 @@ import {
 } from '../model/looks';
 import { getLayer, newId } from '../model/project';
 import type { Layer, LayerFx, LayerLook, Look, LookKind, LookOver, LookVals, Project } from '../model/types';
-import { choice, el, slider } from './dom';
+import { caret, choice, el, iconButton, slider, wordButton } from './dom';
 import { frameBars } from './frame-bars';
 import { lookPicture, mixPicture } from './look-sample';
 import { lookRows, type Inks } from './modify-panel';
 
-// A layer's effects, in the Layers panel: a card for each, with its settings and what they do over the frames.
+// A layer's effects, under Effect in the Layers panel: a line for each, that opens to its settings and what they do over the frames.
 
 export interface EffectsCtx {
   project(): Project;
@@ -23,7 +23,6 @@ export interface EffectsCtx {
   inks: Inks;
 }
 
-const CARET = '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5 6 7.5 9 4.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 /** Lengths go from tiny to huge: small ones still show as a bar. */
 const share = (k: LookKind, what: keyof LookVals, v: LookVals): number => {
   if (what !== 'size') return v[what] / 100;
@@ -39,13 +38,13 @@ const fromShare = (k: LookKind, what: keyof LookVals, s: number): number => {
 // The effect whose settings are open, and which of them is seen over the frames: still so when the panel opens again.
 let open: string | null = null, what: keyof LookVals = 'amount';
 
-/** The list of effects of one layer at a time. `eye`: the show/hide button, as on the layers. */
-export function effectsList(ctx: EffectsCtx, eye: (on: boolean, label: string) => HTMLButtonElement): { root: HTMLElement; show(l: Layer | undefined): void } {
+/** The list of effects of one layer at a time. */
+export function effectsList(ctx: EffectsCtx): { root: HTMLElement; show(l: Layer | undefined): void } {
   const root = el('div', 'bp-fx-list');
   let layer = '', adding = false;
 
-  const button = (text: string, label = text, cls = 'bp-lay-btn') => {
-    const b = el('button', cls, text);
+  const button = (text: string, label = text) => {
+    const b = el('button', 'bp-btn small fill', text);
     b.type = 'button';
     b.title = label;
     b.setAttribute('aria-label', label);
@@ -56,23 +55,23 @@ export function effectsList(ctx: EffectsCtx, eye: (on: boolean, label: string) =
 
   function show(l: Layer | undefined): void {
     root.replaceChildren();
-    root.hidden = !l;
     if (!l) return;
     if (l.id !== layer) { layer = l.id; adding = false; }
     const fx = fxOf(), full = fx.list.length >= MAX_LAYER_LOOKS;
     if (full) adding = false;
-    const head = el('div', 'bp-fx-head'), add = button(adding ? 'Close' : '+ Effect', adding ? 'Close' : full ? `At most ${MAX_LAYER_LOOKS} effects` : 'Change how this whole layer looks');
-    add.disabled = full;
-    add.classList.toggle('on', adding);
-    add.addEventListener('click', () => { adding = !adding; show(l); });
-    head.append(el('div', 'bp-row-label bp-sub', 'Effects'), add);
-    root.append(head);
-    if (adding) root.append(picker(fx));
-    fx.list.forEach((x, i) => root.append(card(l, fx, x, i)));
+    root.append(...fx.list.map((x, i) => line(l, fx, x, i)));
     if (fx.list.length > 1) {
       root.append(choice<'all' | 'turns' | 'shuffle'>(frameCount(ctx.project()) > 1 ? 'On each frame' : 'With each boil', ['all', 'turns', 'shuffle'],
         { all: 'All of them', turns: 'One, in turn', shuffle: 'One, shuffled' }, fx.turns ?? 'all', (v) => put({ list: fx.list, ...(v === 'all' ? {} : { turns: v }) })));
     }
+    if (fx.list.length) {
+      const add = wordButton('plus', 'Effect', full ? `At most ${MAX_LAYER_LOOKS} effects` : adding ? 'Close the effects to pick from' : 'Add another effect', 'small bp-fx-add');
+      add.disabled = full;
+      add.classList.toggle('open', adding);
+      add.addEventListener('click', () => { adding = !adding; show(l); });
+      root.append(add);
+    }
+    if (adding || !fx.list.length) root.append(picker(fx)); // nothing yet: something to pick from at once
   }
 
   function picker(fx: LayerFx): HTMLElement {
@@ -88,7 +87,7 @@ export function effectsList(ctx: EffectsCtx, eye: (on: boolean, label: string) =
         b.addEventListener('click', () => { adding = false; pick(t); });
         g.append(b);
       }
-      box.append(el('div', 'bp-row-label bp-sub', title), g);
+      box.append(el('div', 'bp-sub', title), g);
     };
     const { color, color2 } = ctx.inks();
     const kinds = LAYER_LOOKS.filter((k) => k !== 'plain' || fx.list.length); // "As it is" is for taking turns
@@ -102,22 +101,19 @@ export function effectsList(ctx: EffectsCtx, eye: (on: boolean, label: string) =
     return box;
   }
 
-  function card(l: Layer, fx: LayerFx, x: LayerLook, i: number): HTMLElement {
+  function line(l: Layer, fx: LayerFx, x: LayerLook, i: number): HTMLElement {
     const on = open === x.id && x.kind !== 'plain';
-    const box = el('div', 'bp-fx' + (on ? ' open' : '') + (x.off ? ' off' : '')), top = el('div', 'bp-fx-top');
-    const name = el('button', 'bp-fx-name');
+    const box = el('div', 'bp-fx' + (on ? ' open' : '') + (x.off ? ' off' : '')), top = el('div', 'bp-fx-top'), name = el('button', 'bp-fx-name');
     name.type = 'button';
     name.setAttribute('aria-expanded', String(on));
     name.append(lookPicture(x.kind, 'all', 60, 26), el('span', '', LOOKS[x.kind].label));
     if (x.kind !== 'plain') {
-      const caret = el('span', 'bp-fx-caret');
-      caret.innerHTML = CARET;
-      name.append(caret);
+      name.append(caret());
       name.addEventListener('click', () => { open = on ? null : x.id; show(l); });
     }
-    const see = eye(!x.off, x.off ? 'Show this effect' : 'Hide this effect');
+    const see = iconButton(x.off ? 'eyeoff' : 'eye', x.off ? 'Show this effect' : 'Hide this effect', 'bp-btn small');
     see.addEventListener('click', () => ctx.commit(patchLook(ctx.project(), layer, x.id, { off: x.off ? undefined : true })));
-    const drop = button('✕', 'Remove this effect', 'bp-lay-eye bp-fx-drop');
+    const drop = iconButton('trash', 'Remove this effect', 'bp-btn small');
     drop.addEventListener('click', () => put({ ...fx, list: fx.list.filter((y) => y.id !== x.id) }));
     top.append(name, see, drop);
     box.append(top);
@@ -150,16 +146,16 @@ export function effectsList(ctx: EffectsCtx, eye: (on: boolean, label: string) =
     }));
     if (over !== 'same') rows.append(bars(x, n));
 
-    const acts = el('div', 'bp-lay-actions');
     if (fx.list.length > 1) {
-      for (const [text, label, d] of [['↑', 'Earlier', -1], ['↓', 'Later', 1]] as const) {
+      const acts = el('div', 'bp-lay-ways');
+      for (const [text, label, d] of [['↑ Earlier', 'Before the effect above it', -1], ['↓ Later', 'After the effect below it', 1]] as const) {
         const b = button(text, label);
         b.disabled = i + d < 0 || i + d >= fx.list.length;
         b.addEventListener('click', () => { const list = [...fx.list]; list.splice(i, 1); list.splice(i + d, 0, x); put({ ...fx, list }); });
         acts.append(b);
       }
+      rows.append(acts);
     }
-    if (acts.childElementCount) rows.append(acts);
     return rows;
   }
 
@@ -187,7 +183,7 @@ export function effectsList(ctx: EffectsCtx, eye: (on: boolean, label: string) =
     if (x.over === 'hand' && n > 1) {
       // Frame by frame: what is set here counts until the next frame that has settings of its own.
       const f = ctx.frame(), row = el('div', 'bp-fx-frames');
-      const back = button('‹', 'Previous frame', 'bp-lay-eye'), next = button('›', 'Next frame', 'bp-lay-eye'), clear = button('Clear', 'Take the settings of this frame away');
+      const back = button('‹', 'Previous frame'), next = button('›', 'Next frame'), clear = button('Clear', 'Take the settings of this frame away');
       back.addEventListener('click', () => ctx.go(f - 1));
       next.addEventListener('click', () => ctx.go(f + 1));
       clear.disabled = !x.keys?.[f];

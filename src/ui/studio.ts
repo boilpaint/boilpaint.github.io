@@ -79,8 +79,11 @@ const MIN_W = 200, MAX_W = 440;
 /** Below this window width two open sidebars would leave no room for the canvas. */
 const NARROW_W = 900;
 
+/** What the color is picked with; tapping the one that is open folds it. */
+const COLOR_VIEWS = ['wheel', 'swatches'] as const;
+type ColorView = (typeof COLOR_VIEWS)[number];
 /** Each brush group's button wears the brush last used from it. */
-interface Saved extends Record<BrushGroup, BrushId> { left: number; right: number; leftFolded: boolean; rightFolded: boolean; closed: string[]; press: boolean }
+interface Saved extends Record<BrushGroup, BrushId> { left: number; right: number; leftFolded: boolean; rightFolded: boolean; closed: string[]; press: boolean; colors: ColorView | 'none' }
 /** The standard width, and what it was for each side before both panels had the same. */
 const PANEL_W = 288, WAS = { left: 290, right: 260 };
 
@@ -92,9 +95,11 @@ export function readStudio(raw: string | null | undefined): Saved {
     const w = s[side];
     return typeof w === 'number' && Number.isFinite(w) && w !== WAS[side] ? Math.min(MAX_W, Math.max(MIN_W, w)) : PANEL_W;
   };
+  const closed = Array.isArray(s.closed) ? s.closed.filter((x): x is string => typeof x === 'string') : [];
   return {
-    left: width('left'), right: width('right'), leftFolded: s.leftFolded === true, rightFolded: s.rightFolded === true, press: s.press === true,
-    closed: Array.isArray(s.closed) ? s.closed.filter((x): x is string => typeof x === 'string') : [],
+    left: width('left'), right: width('right'), leftFolded: s.leftFolded === true, rightFolded: s.rightFolded === true, press: s.press === true, closed,
+    // the wheel and the swatches were two parts, to fold one by one
+    colors: s.colors === 'none' || COLOR_VIEWS.some((v) => v === s.colors) ? s.colors! : !closed.includes('wheel') ? 'wheel' : closed.includes('sets') ? 'none' : 'swatches',
     ...(Object.fromEntries(BRUSH_GROUPS.map((g) => [g, rememberedBrush(s[g], g)])) as Record<BrushGroup, BrushId>),
   };
 }
@@ -333,43 +338,48 @@ export function buildStudio(host: StudioHost): Studio {
     lines.refresh();
   }
 
-  // ---------- right: color wheel, color sets, recent, layers ----------
+  // ---------- right: the color, the layers ----------
   const R = sidebar('right', 'color and layers');
-  const wheel = colorWheel(host.editColor(), (c) => host.setColor(c));
+  R.body.classList.add('bp-scroll');
+  const pair = colorPair(host), over = el('div'), under = el('div'), latest = el('div', 'bp-latest');
+  const wheel = colorWheel(host.editColor(), (c) => host.setColor(c), { over, under });
   const sets = colorSetView((c) => host.setColor(c), host.editColor);
-  const pair = colorPair(host);
-  const wheelBox = el('div', 'bp-wheelbox');
-  wheelBox.append(pair.root, wheel.root);
-  const recentGrid = el('div', 'bp-swatch-grid bp-recent');
+  const setTop = el('div', 'bp-set-top'), setList = el('div', 'bp-set-list bp-scroll'), setLatest = el('div');
+  setTop.append(sets.head);
+  setLatest.append(el('div', 'bp-sub', 'Latest'));
+  setList.append(sets.grid, setLatest);
+  const views = segment<ColorView>(COLOR_VIEWS, { wheel: 'Wheel', swatches: 'Swatches' }, null, (v) => { saved.colors = v === saved.colors ? 'none' : v; persist(); showColors(); });
+  views.title = 'Tap the one that is open to fold it';
+  /** The two colors and the latest ones stand beside the wheel, or with the swatches. */
+  function showColors(): void {
+    const v = saved.colors;
+    COLOR_VIEWS.forEach((x, i) => views.children[i].classList.toggle('on', x === v));
+    wheel.root.hidden = v !== 'wheel';
+    setTop.hidden = setList.hidden = v !== 'swatches';
+    if (v === 'swatches') { setTop.prepend(pair.root); setLatest.append(latest); } else { over.append(pair.root); under.append(latest); }
+  }
   const renderRecent = () => {
-    recentGrid.replaceChildren();
     const list = host.recent();
-    if (!list.length) recentGrid.appendChild(el('p', 'bp-note', 'Colors you draw with show up here.'));
-    for (const c of list) {
+    latest.replaceChildren(...list.map((c) => {
       const b = el('button', 'bp-swatch');
       b.type = 'button';
-      b.style.background = c; b.dataset.color = c; b.title = c;
+      b.style.background = c; b.title = c;
       b.classList.toggle('on', c === host.editColor());
       b.addEventListener('click', () => host.setColor(c));
-      recentGrid.appendChild(b);
-    }
+      return b;
+    }));
+    if (!list.length) latest.append(el('p', 'bp-note', 'Colors you draw with show up here.'));
   };
-  const setsBox = el('div', 'bp-setsbox');
-  setsBox.append(sets.root, el('div', 'bp-side-label', 'Recent'), recentGrid);
-  const layers = buildLayersPanel(host.layers);
-  layers.box.querySelector('.bp-panel-title')?.remove();
-  layers.box.classList.add('bp-nested');
-  for (const [id, title, content] of [['wheel', 'Color wheel', wheelBox], ['sets', 'Colors', setsBox], ['layers', 'Layers', layers.box]] as const) {
-    const part = section(id, title);
-    part.body.append(content);
-    R.body.append(part.root);
-  }
+  const layers = buildLayersPanel(host.layers), layerPart = section('layers', 'Layers', layers.acts);
+  layerPart.body.append(...layers.parts);
+  R.body.append(views, wheel.root, setTop, setList, layerPart.root);
+  showColors();
 
-  let lastColor = host.editColor();
+  let lastColor = host.editColor(), lastOf = host.editing();
   function refreshColor(): void {
     pair.refresh();
-    const c = host.editColor();
-    if (c !== lastColor) { lastColor = c; wheel.set(c); }
+    const c = host.editColor(), of = host.editing();
+    if (c !== lastColor || of !== lastOf) { wheel.set(c, of !== lastOf); lastColor = c; lastOf = of; }
     sets.mark();
     renderRecent();
     listKey = ''; renderList(); // samples are drawn in the color

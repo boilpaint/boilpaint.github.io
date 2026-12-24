@@ -11,7 +11,7 @@ import { IDENTITY, type FillItem, type StrokeItem } from '../model/types';
 import { drawItem, type AssetCache } from '../render/brushes';
 import { ICONS } from './icons';
 import { alphaFactor, sizeFactor, type PressureCurve } from '../model/pressure';
-import { caret, chips, el, group, heading, iconButton, segment, slider, switchRow } from './dom';
+import { chips, el, fold, group, heading, iconButton, segment, slider, switchRow } from './dom';
 import { drawLookSample, lookPicture } from './look-sample';
 import { bitsRows, edgeRow, lookRows } from './modify-panel';
 import { curveEditor, type CurveHost } from './pressure-ui';
@@ -587,16 +587,12 @@ export function pressureWords(brush: SettingsKey, s: Pick<BrushSettings, 'pSize'
 
 /** Pen pressure: one line that says what it does. It opens to how much it changes size and opacity (each brush) and the curve (shared). */
 function pressureSection(brush: BrushId, s: BrushSettings, host: CurveHost, changed: () => void): HTMLDetailsElement {
-  const sec = el('details', 'bp-press'), line = el('summary'), words = el('span', 'bp-press-words'), body = el('div', 'bp-press-body');
-  const say = () => { words.textContent = pressureWords(brush, s); };
-  const bar = (label: string, of: 'pSize' | 'pOpacity') => slider(label, 0, 100, s[of], (v) => { s[of] = v; say(); changed(); }, (v) => (v ? `${v}%` : 'Off')).row;
-  line.append(el('span', '', 'Pressure'), words, caret());
-  body.append(bar('Size', 'pSize'));
-  if (!evenOpacity(brush)) body.append(bar('Opacity', 'pOpacity'));
-  body.append(el('div', 'bp-sub', 'Curve, for all brushes'), curveEditor(host, changed));
-  sec.append(line, body);
-  say();
-  return sec;
+  const f = fold('Pressure', pressureWords(brush, s));
+  const bar = (label: string, of: 'pSize' | 'pOpacity') => slider(label, 0, 100, s[of], (v) => { s[of] = v; f.say(pressureWords(brush, s)); changed(); }, (v) => (v ? `${v}%` : 'Off')).row;
+  f.body.append(bar('Size', 'pSize'));
+  if (!evenOpacity(brush)) f.body.append(bar('Opacity', 'pOpacity'));
+  f.body.append(el('div', 'bp-sub', 'Curve, for all brushes'), curveEditor(host, changed));
+  return f.root;
 }
 
 export const SHAPE_LABELS: Record<ShapeKind, string> = { line: 'Line', rect: 'Rect', ellipse: 'Ellipse' };

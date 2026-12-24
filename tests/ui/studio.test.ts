@@ -19,6 +19,17 @@ describe('what Studio remembers about its panels', () => {
     expect(read({ closed: [] }).press).toBe(false);
     expect(read({ press: true }).press).toBe(true);
   });
+  test('colors open on the wheel, or on the swatches once those were picked', () => {
+    expect(read({}).colors).toBe('wheel');
+    expect(read({ colors: 'swatches' }).colors).toBe('swatches');
+    expect(read({ colors: 'rainbow' }).colors).toBe('wheel');
+  });
+  test('someone who had folded the wheel, the swatches or both finds it that way', () => {
+    expect(read({ closed: ['sets'] }).colors).toBe('wheel');
+    expect(read({ closed: ['wheel'] }).colors).toBe('swatches');
+    expect(read({ closed: ['wheel', 'sets'] }).colors).toBe('none');
+    expect(read({ closed: ['wheel', 'sets'], colors: 'wheel' }).colors).toBe('wheel'); // changed since
+  });
   test('each group of brushes keeps the brush last used from it', () => {
     expect(read({ drawing: 'crayon', mixed: 'crayon' })).toMatchObject({ drawing: 'crayon', mixed: 'halftone' });
   });

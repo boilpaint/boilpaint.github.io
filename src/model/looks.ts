@@ -131,6 +131,12 @@ export const LOOKS: Record<LookKind, LookMeta> = {
 };
 
 export const LOOK_KINDS = Object.keys(LOOKS) as LookKind[];
+/** What a layer wears, in a word or two: "Halftone", "Halftone +2". */
+export function fxWords(fx: LayerFx | undefined): string {
+  const on = (fx?.list ?? []).filter((x) => x.kind !== 'plain' && !x.off);
+  if (!on.length) return fx?.list.some((x) => x.off) ? 'Hidden' : 'None';
+  return LOOKS[on[0].kind].label + (on.length > 1 ? ` +${on.length - 1}` : '');
+}
 /** What a layer can have, in menu order. */
 export const LAYER_LOOKS: LookKind[] = LOOK_KINDS.filter((k) => k !== 'reveal' && k !== 'lift');
 /** The Modify brushes, in menu order: cutting through first, then every look. */

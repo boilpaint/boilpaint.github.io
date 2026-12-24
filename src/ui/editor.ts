@@ -1278,7 +1278,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     frame: () => cur, go: goFrame,
     inks: () => { const color = palette.color(), color2 = palette.color2(); return { color, color2, more: [...new Set([color, color2, ...palette.recent()])] }; },
     activate: (id) => { if (id !== p.activeLayerId) { endSelection(true); full = { ...full, activeLayerId: id }; p = atFrame(full, cur); changed(); } },
-    setAnimated: (id, on) => commitFull(setAnimated(full, id, on, cur)),
+    setAnimated: (id, on) => { commitFull(setAnimated(full, id, on, cur)); if (!on) say('Every frame shows this drawing now'); },
     drawPath: (id) => { pathFor = id; popover.close(); say('Draw the path on the canvas'); },
   };
 

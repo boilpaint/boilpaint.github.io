@@ -1,7 +1,7 @@
 import { COLOR_SETS, COLOR_SET_KEY, colorSetIndex } from '../model/color-sets';
 import { colorWheel } from './color-wheel';
 import type { Popover } from './popover';
-import { el, safeStorage, SECOND_COLOR_EVENT } from './tools';
+import { el, iconButton, safeStorage, SECOND_COLOR_EVENT } from './tools';
 
 export const COLORS_KEY = 'boilpaint.colors.v1';
 const RECENT_MAX = 8;
@@ -220,25 +220,22 @@ export interface ColorPairHost {
   swapColors(): void;
 }
 
-/** The drawing color in front, the second color behind it, and a swap arrow. Tapping one makes it the one edited. */
+/** The drawing color, the second color and a button that swaps them. Tapping one makes it the one edited. */
 export function colorPair(host: ColorPairHost): { root: HTMLElement; refresh(): void } {
   const root = el('div', 'bp-pair');
   const mk = (which: 'main' | 'second', label: string) => {
-    const b = el('button', `bp-pair-sw bp-pair-${which}`);
+    const b = el('button', 'bp-pair-sw');
     b.type = 'button';
     b.title = label;
     b.setAttribute('aria-label', label);
     b.addEventListener('click', () => host.setEditing(which));
     return b;
   };
-  const second = mk('second', 'Second color (torn two-tone middles): tap to change it');
   const main = mk('main', 'Drawing color: tap to change it');
-  const swap = el('button', 'bp-pair-swap', '⇄');
-  swap.type = 'button';
-  swap.title = 'Swap the two colors';
-  swap.setAttribute('aria-label', 'Swap the two colors');
+  const second = mk('second', 'Second color (torn two-tone middles): tap to change it');
+  const swap = iconButton('swap', 'Swap the two colors', 'bp-btn small bp-pair-swap');
   swap.addEventListener('click', () => host.swapColors());
-  root.append(second, main, swap);
+  root.append(main, second, swap);
   const refresh = () => {
     main.style.background = host.color();
     second.style.background = host.color2();
@@ -252,7 +249,7 @@ export function colorPair(host: ColorPairHost): { root: HTMLElement; refresh(): 
 // ---------- color sets ----------
 
 /** The swatches of one color set, with ‹ name › to switch sets (the choice is remembered). */
-export function colorSetView(onPick: (c: string) => void, current: () => string): { root: HTMLElement; mark(): void } {
+export function colorSetView(onPick: (c: string) => void, current: () => string): { root: HTMLElement; head: HTMLElement; grid: HTMLElement; mark(): void } {
   const root = el('div', 'bp-sets');
   const head = el('div', 'bp-sets-head');
   const prev = el('button', 'bp-sets-arrow', '‹');
@@ -295,5 +292,5 @@ export function colorSetView(onPick: (c: string) => void, current: () => string)
   next.addEventListener('click', () => go(idx + 1));
   name.addEventListener('change', () => go(colorSetIndex(name.value)));
   render();
-  return { root, mark };
+  return { root, head, grid, mark };
 }

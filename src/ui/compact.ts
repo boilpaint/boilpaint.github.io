@@ -177,7 +177,7 @@ export function buildCompact(host: CompactHost): Compact {
   const colors = el('div', 'bp-c-colors');
   colors.append(colorHead, sets.root);
   // the set switcher sits next to the current color, the swatches below
-  colorHead.appendChild(sets.root.querySelector('.bp-sets-head')!);
+  colorHead.appendChild(sets.head);
 
   // ---- actions ----
   const actions = el('div', 'bp-c-actions');

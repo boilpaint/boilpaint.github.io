@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { drawnVals, LAYER_LOOKS, layerLook, layerLooksAt, LOOKS, MAX_LAYER_LOOKS, MIXES, mixFx, patchLook, setFx, swapLook, validFx, valsAt } from '../../src/model/looks';
+import { drawnVals, fxWords, LAYER_LOOKS, layerLook, layerLooksAt, LOOKS, MAX_LAYER_LOOKS, MIXES, mixFx, patchLook, setFx, swapLook, validFx, valsAt } from '../../src/model/looks';
 import { createProject } from '../../src/model/project';
 import type { LayerLook, Project } from '../../src/model/types';
 
@@ -62,5 +62,19 @@ describe('ready-made mixes', () => {
     for (const s of seen) expect(s).toHaveLength(1);
     const names = seen.map((s) => `${s[0].look.kind}${s[0].look.style}`);
     names.forEach((n, f) => expect(n).not.toBe(names[(f + 1) % 12]));
+  });
+});
+
+describe('what a layer wears, in a word or two', () => {
+  const wears = (...kinds: [LayerLook['kind'], off?: true][]) => fxWords({ list: kinds.map(([k, off], i) => ({ ...layerLook(k, `${i}`, 1080, 1920, '#000000', '#ffffff'), ...(off ? { off } : {}) })) });
+  test('nothing, one by its name, and how many more', () => {
+    expect([fxWords(undefined), wears()]).toEqual(['None', 'None']);
+    expect(wears(['halftone'])).toBe('Halftone');
+    expect(wears(['negative'], ['halftone'], ['crumple'])).toBe('Negative +2');
+  });
+  test('hidden ones and "As it is" do not count', () => {
+    expect(wears(['halftone', true], ['negative'])).toBe('Negative');
+    expect(wears(['plain'], ['halftone'])).toBe('Halftone');
+    expect(wears(['halftone', true])).toBe('Hidden');
   });
 });

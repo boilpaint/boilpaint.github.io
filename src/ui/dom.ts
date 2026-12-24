@@ -52,6 +52,29 @@ export function segment<T extends string>(options: readonly T[], labels: Record<
   return oneOf(`bp-seg ${cls}`.trim(), '', options, labels, value, onPick);
 }
 
+export interface Fold { root: HTMLDetailsElement; body: HTMLElement; say(words: string): void }
+/** One line that says how something is set, and opens to its settings. */
+export function fold(label: string, words: string, cls: '' | 'fill' = ''): Fold {
+  const root = el('details', `bp-fold ${cls}`.trim()), line = el('summary'), out = el('span', 'bp-fold-words', words), body = el('div', 'bp-fold-body');
+  line.append(el('span', '', label), out, caret());
+  root.append(line, body);
+  return { root, body, say: (w) => { out.textContent = w; } };
+}
+
+/** A small menu under a button, inside `holder`: a second tap on the button or a tap anywhere else closes it. */
+export function dropMenu(holder: HTMLElement, button: HTMLElement, fill: (menu: HTMLElement, close: () => void) => void): void {
+  const open = holder.querySelector(':scope > .bp-menu');
+  if (open) { open.dispatchEvent(new Event('bp-close')); return; }
+  const menu = el('div', 'bp-menu');
+  const off = (e: Event) => { const t = e.target as Node; if (!menu.contains(t) && !button.contains(t)) close(); };
+  const close = () => { menu.remove(); button.classList.remove('open'); document.removeEventListener('pointerdown', off, true); };
+  menu.addEventListener('bp-close', close);
+  document.addEventListener('pointerdown', off, true);
+  button.classList.add('open');
+  fill(menu, close);
+  holder.append(menu);
+}
+
 /** A control with its name beside it. */
 export function labelled(label: string, content: HTMLElement): HTMLElement {
   const box = el('div', 'bp-lab');

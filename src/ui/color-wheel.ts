@@ -3,45 +3,48 @@ import { el } from './tools';
 
 export interface ColorWheel {
   root: HTMLElement;
-  /** Show a color picked somewhere else (keeps the hue when the color is gray). */
-  set(c: string): void;
+  /** Show a color picked somewhere else (keeps the hue when the color is gray). `fresh`: it is about another color now, with nothing to go back to. */
+  set(c: string, fresh?: boolean): void;
 }
 
 /**
  * A hue ring around a saturation/brightness square. Drag on the ring to change the hue, in the square for how vivid
- * and how light. Below: the color before this pick (tap to go back) and the hex code. Sizes itself to its box.
+ * and how light. Below, or beside it between two other things: the color's code, with the color before it at its start
+ * (tap to go back). Sizes itself to its box.
  */
-export function colorWheel(initial: string, onPick: (c: string) => void): ColorWheel {
+export function colorWheel(initial: string, onPick: (c: string) => void, beside?: { over: HTMLElement; under: HTMLElement }): ColorWheel {
   let [h, s, v] = rgbToHsv(...hexToRgb(initial));
   let shown = rgbToHex(...hsvToRgb(h, s, v));
-  let before = shown; // the color when this drag started
+  let before = shown; // the color until the last pick
 
-  const root = el('div', 'bp-wheel');
+  const root = el('div', 'bp-wheel' + (beside ? ' beside' : ''));
   const box = el('div', 'bp-wheel-box');
   const cv = el('canvas', 'bp-wheel-canvas');
   const ringKnob = el('div', 'bp-knob bp-wheel-ringknob');
   const svKnob = el('div', 'bp-knob');
   box.append(cv, ringKnob, svKnob);
-  const row = el('div', 'bp-wheel-row');
-  const chips = el('div', 'bp-wheel-chips');
-  const nowChip = el('div', 'bp-wheel-now');
-  const prevChip = el('button', 'bp-wheel-prev');
-  prevChip.type = 'button';
-  prevChip.title = 'Back to the color before';
-  chips.append(prevChip, nowChip);
+  const code = el('div', 'bp-code'), was = el('button', 'bp-was');
+  was.type = 'button';
+  was.title = 'Back to the color before';
+  was.setAttribute('aria-label', was.title);
   const hex = el('input', 'bp-hex');
   hex.type = 'text'; hex.maxLength = 7; hex.spellcheck = false; hex.autocomplete = 'off';
   hex.setAttribute('aria-label', 'Color code');
-  row.append(chips, hex);
-  root.append(box, row);
+  code.append(hex, was);
+  if (beside) {
+    const col = el('div', 'bp-wheel-col');
+    col.append(beside.over, code, beside.under);
+    root.append(box, col);
+  } else root.append(box, code);
 
   let size = 0, ringW = 0, sq = 0;
   let svCache: { hue: number; img: OffscreenCanvas } | null = null;
   let ringCache: OffscreenCanvas | null = null;
 
   const layout = () => {
+    if (!box.clientWidth) return; // not on the page now
     const dpr = window.devicePixelRatio || 1;
-    const css = Math.max(120, Math.floor(box.clientWidth || 200));
+    const css = Math.max(120, Math.floor(box.clientWidth));
     box.style.height = css + 'px';
     const px = Math.round(css * dpr);
     if (px !== size) {
@@ -55,6 +58,9 @@ export function colorWheel(initial: string, onPick: (c: string) => void): ColorW
   };
 
   const paint = () => {
+    was.style.background = before;
+    was.hidden = before === shown;
+    if (document.activeElement !== hex) hex.value = shown;
     if (!size) return;
     const g = cv.getContext('2d')!;
     g.clearRect(0, 0, size, size);
@@ -93,9 +99,6 @@ export function colorWheel(initial: string, onPick: (c: string) => void): ColorW
     svKnob.style.left = ((o + s * sq) / size) * 100 + '%';
     svKnob.style.top = ((o + (1 - v) * sq) / size) * 100 + '%';
     svKnob.style.background = shown;
-    nowChip.style.background = shown;
-    prevChip.style.background = before;
-    if (document.activeElement !== hex) hex.value = shown;
   };
 
   const emit = () => {
@@ -130,7 +133,7 @@ export function colorWheel(initial: string, onPick: (c: string) => void): ColorW
   const end = () => { mode = null; };
   box.addEventListener('pointerup', end);
   box.addEventListener('pointercancel', end);
-  prevChip.addEventListener('click', () => { const b = before; before = shown; set(b); onPick(shown); });
+  was.addEventListener('click', () => { set(before); onPick(shown); });
   hex.addEventListener('input', () => {
     const t = hex.value.trim();
     if (!isHex(t)) return;
@@ -139,12 +142,13 @@ export function colorWheel(initial: string, onPick: (c: string) => void): ColorW
   });
   hex.addEventListener('blur', paint);
 
-  function set(c: string): void {
-    const [r, g, b] = hexToRgb(c);
+  function set(c: string, fresh = false): void {
+    const [r, g, b] = hexToRgb(c), last = shown;
     const [nh, ns, nv] = rgbToHsv(r, g, b);
     if (ns > 0 && nv > 0) h = nh; // grays keep the hue the ring is on
     s = ns; v = nv;
     shown = rgbToHex(r, g, b);
+    if (fresh) before = shown; else if (last !== shown) before = last;
     paint();
   }
 
