@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { besideNumber, cellWidth, frameAtX, grabAt, HEAD, MIN_H, readHeight, rowSizes } from '../../src/ui/timeline';
+import { besideNumber, cellWidth, frameAtX, grabAt, HEAD, heightFor, MIN_H, readHeight, rowSizes } from '../../src/ui/timeline';
 
 describe('timeline height', () => {
   test('sizing itself, nothing changes from before', () => {
@@ -15,6 +15,19 @@ describe('timeline height', () => {
     }
   });
   test('taller means bigger pictures', () => { expect(rowSizes(300, 150, 2).pic).toBeGreaterThan(rowSizes(150, 150, 2).pic); });
+  test('by itself it is as tall as what is in it, up to what a drag could reach', () => {
+    const own = 166; // three layers
+    expect(heightFor(null, own, 800, 1, 36)).toBeNull(); // a tablet: its own height
+    expect(heightFor(null, own, 740, 1 / 1.5, 156)).toBe(97); // a phone with the biggest buttons
+    expect(heightFor(null, own, 360, 1, 36)).toBe(MIN_H); // a phone on its side: a layer always shows
+    expect(heightFor(null, own, 0, 1, 36)).toBeNull(); // not on the page yet
+  });
+  test('a chosen height is kept as far as the screen has room for it', () => {
+    expect(heightFor(200, 166, 800, 1, 36)).toBe(200);
+    expect(heightFor(2000, 166, 800, 1, 36)).toBe(404); // 800 less the 360 kept free, less the buttons
+    expect(heightFor(5, 166, 800, 1, 36)).toBe(MIN_H);
+    expect(heightFor(200, 166, 0, 1, 36)).toBe(200);
+  });
   test('what is saved: junk means the usual height, unlocked', () => {
     expect(readHeight('{"h":200,"locked":true}')).toEqual({ h: 200, locked: true });
     for (const raw of [null, '', 'x', '7', '{"h":"9"}', '{"h":-4,"locked":true}', '{"locked":true}']) expect(readHeight(raw)).toEqual({ h: null, locked: false });

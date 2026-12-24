@@ -1,5 +1,5 @@
 import 'fake-indexeddb/auto';
-import { expect, test } from 'vitest';
+import { expect, test, vi } from 'vitest';
 import { createProject } from '../../src/model/project';
 import { deleteProject, getAssets, listProjects, loadProject, putAsset, saveProject } from '../../src/storage/db';
 
@@ -35,4 +35,15 @@ test('deleteAssetsExcept removes only unkept assets of that project', async () =
   expect(await deleteAssetsExcept(a.id, new Set(['k']))).toBe(1);
   expect([...(await getAssets(a.id)).keys()]).toEqual(['k']);
   expect([...(await getAssets(b.id)).keys()]).toEqual(['x']);
+});
+
+test('a browser that refuses storage at once is an error to catch, and it is asked again the next time', async () => {
+  const { openDb, resetDb } = await import('../../src/storage/db');
+  resetDb();
+  const refuse = vi.spyOn(indexedDB, 'open').mockImplementation(() => { throw new DOMException('refused', 'SecurityError'); });
+  let asked: Promise<unknown> | null = null;
+  expect(() => { asked = openDb(); }).not.toThrow();
+  await expect(asked).rejects.toThrow('refused');
+  refuse.mockRestore();
+  await expect(openDb()).resolves.toBeDefined();
 });

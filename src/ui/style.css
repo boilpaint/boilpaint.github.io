@@ -662,7 +662,7 @@ label.bp-line { cursor: pointer; }
 /* ---- the timeline: a row of buttons, then the frames and the layers ---- */
 .bp-timeline { display: none; }
 .bp-animview .bp-timeline {
-  --bp-tl-cell: 40px; --bp-tl-cellh: 46px; --bp-tl-gutter: 112px; --bp-tl-lh: 32px; --bp-tl-rows: 1;
+  --bp-tl-cell: 40px; --bp-tl-cellh: 46px; --bp-tl-gutter: 112px; --bp-tl-lh: 32px;
   --bp-tl-fill: color-mix(in srgb, var(--bp-accent) 6%, var(--bp-accent-soft)); /* a keyframe, and the lines between layers */
   position: absolute; left: 8px; right: 8px; bottom: 8px; display: flex; flex-direction: column; box-sizing: border-box; padding: 6px;
   border: 2px solid var(--bp-line2); border-radius: var(--bp-r); background: var(--bp-panel); zoom: var(--bp-ui, 1);
@@ -698,10 +698,7 @@ label.bp-line { cursor: pointer; }
 .bp-tl-bar.tiny .bp-tl-readout { min-width: 48px; }
 .bp-tl-bar.tiny :is(.bp-sep, .bp-tl-ones, .bp-tl-zoom) { display: none; }
 /* what scrolls: the ruler and the frames stay on top, the layers' names at the left */
-.bp-tl-scroll { position: relative; flex: 1 1 auto; min-height: 0; overflow: auto; scrollbar-width: none !important; user-select: none; -webkit-user-select: none; max-height: calc(24px + var(--bp-tl-cellh) + min(var(--bp-tl-rows), 3.5) * var(--bp-tl-lh)); }
-@media (min-height: 1000px) {
-  .bp-tl-scroll { max-height: calc(24px + var(--bp-tl-cellh) + min(var(--bp-tl-rows), 6.5) * var(--bp-tl-lh)); }
-}
+.bp-tl-scroll { position: relative; flex: 1 1 auto; min-height: 0; overflow: auto; scrollbar-width: none !important; user-select: none; -webkit-user-select: none; }
 .bp-tl-inner { position: relative; }
 /* The 1 px around the sticky parts covers the sliver of what scrolls behind them, on screens where a pixel isn't whole. */
 .bp-tl-head { position: sticky; top: 0; z-index: 4; display: flex; background: var(--bp-panel); box-shadow: 0 -1px var(--bp-panel); }

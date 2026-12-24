@@ -54,6 +54,17 @@ const HEIGHT_KEY = 'boilpaint.timeline.height.v1';
 /** The least room for the frames: the ruler, small pictures and a layer. The most: a share of the screen that still leaves a canvas to draw on (screen px, with the top bar). */
 export const MIN_H = HEAD + 22 + ROW;
 const MAX_SHARE = 0.6, KEEP_FREE = 360;
+/** When it sizes itself it shows this many layers before they scroll (the second: in a window at least that tall). */
+const LAYERS = 3.5, LAYERS_TALL = 6.5, TALL = 1000;
+/**
+ * The height for the frames: the one the person chose, or null for their `own`, as far as the screen has room for it
+ * (`scale`: own px in one on the screen; `buttons`: how tall the row of buttons is, in own px). Pure.
+ */
+export function heightFor(chosen: number | null, own: number, screen: number, scale: number, buttons: number): number | null {
+  const most = screen > 0 ? Math.max(MIN_H, Math.min(screen * MAX_SHARE, screen - KEEP_FREE) * scale - buttons) : Infinity;
+  if (chosen === null) return own > most ? Math.round(most) : null;
+  return Math.round(Math.max(MIN_H, Math.min(most, chosen)));
+}
 /** What was saved about the height: null = the timeline sizes itself. Pure. */
 export function readHeight(raw: string | null): { h: number | null; locked: boolean } {
   try {
@@ -328,30 +339,26 @@ export function buildTimeline(host: TimelineHost): Timeline {
   const saveHeight = () => { try { safeStorage()?.setItem(HEIGHT_KEY, JSON.stringify(tall)); } catch { /* not remembered */ } };
   /** Own px in one on the screen (the buttons' size scales the timeline). */
   const pxScale = () => { const r = root.getBoundingClientRect(); return r.width > 0 ? root.offsetWidth / r.width : 1; };
-  /** The height wanted, as far as this screen has room for it. */
-  function heightNow(): number | null {
-    if (tall.h === null) return null;
-    const screen = root.parentElement?.clientHeight ?? 0;
-    const most = Math.min(screen * MAX_SHARE, screen - KEEP_FREE) * pxScale() - bar.offsetHeight;
-    return Math.round(Math.max(MIN_H, Math.min(screen > 0 ? most : tall.h, tall.h)));
+  const rowsIn = (p: Project) => p.layers.length + (p.sound ? 1 : 0);
+  const pictureIn = (p: Project) => cell / Math.max(0.5, p.width / p.height); // as tall as a frame is wide enough for
+  /** As tall as what is in it, or as its first few layers. */
+  function ownHeight(): number {
+    const p = shownProject(), rows = rowsIn(p);
+    return HEAD + rowSizes(null, pictureIn(p), rows).pic + Math.min(rows, window.innerHeight >= TALL ? LAYERS_TALL : LAYERS) * ROW;
   }
-  function applyHeight(): void {
-    const h = heightNow();
-    scroller.style.height = h === null ? '' : `${h}px`;
-    scroller.style.maxHeight = h === null ? '' : 'none';
-    layout();
-  }
+  /** The height it gets on this screen; null: its own. */
+  const heightNow = (): number | null => heightFor(tall.h, ownHeight(), root.parentElement?.clientHeight ?? 0, pxScale(), bar.offsetHeight);
   /** Locked: the height stays exactly as it is now, whatever is zoomed, added or dragged. */
   function setLocked(on: boolean): void {
     tall = { h: on ? tall.h ?? scroller.offsetHeight : tall.h, locked: on };
     saveHeight();
-    applyHeight();
+    layout();
   }
   /** The timeline sizes itself again. */
   function usualHeight(): void {
     tall = { h: null, locked: false };
     saveHeight();
-    applyHeight();
+    layout();
   }
   // The tab on the top edge: a tap folds the timeline, a drag makes it taller or shorter.
   let from = 0, k = 1, folding = 0;
@@ -365,7 +372,7 @@ export function buildTimeline(host: TimelineHost): Timeline {
     if (!by) { tall.h = heightNow(); saveHeight(); return; } // what is kept is what is seen, not how far past the end it was dragged
     if (by.start) { from = scroller.offsetHeight; k = pxScale(); }
     tall = { h: Math.max(1, from - by.y * k), locked: false };
-    applyHeight();
+    layout();
   });
   tab.set('bottom', false);
   root.append(anchor, tab.root, bar, scroller);
@@ -397,12 +404,13 @@ export function buildTimeline(host: TimelineHost): Timeline {
     if (x < scroller.scrollLeft || x + cell > scroller.scrollLeft + w) scroller.scrollLeft = Math.max(0, x - w / 2 + cell / 2);
   }
 
-  /** Cell sizes, ruler ticks and which cells show pictures. */
+  /** Its height, cell sizes, ruler ticks and which cells show pictures. */
   function layout(): void {
     const n = count(), p = host.project();
     // While a drawing is dragged past the end the cells keep their size, or it would run away from the finger.
     if (!preview) cell = cellWidth(zoom, n, Math.max(100, scroller.clientWidth - gutter - TAIL));
-    const { pic: h, row } = rowSizes(heightNow(), cell / Math.max(0.5, p.width / p.height), p.layers.length + (p.sound ? 1 : 0));
+    const given = heightNow(), { pic: h, row } = rowSizes(given, pictureIn(p), rowsIn(p));
+    scroller.style.height = `${given ?? ownHeight()}px`;
     root.style.setProperty('--bp-tl-gutter', `${gutter}px`);
     root.style.setProperty('--bp-tl-lh', `${row}px`);
     root.style.setProperty('--bp-tl-cell', `${cell}px`);
@@ -506,7 +514,7 @@ export function buildTimeline(host: TimelineHost): Timeline {
     for (const id of gone) { rows.get(id)!.root.remove(); rows.delete(id); }
     if (order.length !== layerRows.childElementCount || order.some((x, i) => layerRows.children[i] !== x)) layerRows.replaceChildren(...order);
     const all = order.length + (host.project().sound ? 1 : 0);
-    if (rowCount !== all) { rowCount = all; root.style.setProperty('--bp-tl-rows', String(rowCount)); if (tall.h !== null) layout(); }
+    if (rowCount !== all) { rowCount = all; layout(); }
     mark();
   }
 
@@ -762,7 +770,7 @@ export function buildTimeline(host: TimelineHost): Timeline {
     gutter = w < SLIM ? GUTTER_SLIM : GUTTER;
     root.classList.toggle('bp-tl-slim', w < SLIM);
     fitBar();
-    applyHeight();
+    layout();
     if (w === wide) return; // only taller or shorter: the frames stay where they are
     wide = w;
     renderRows(); scrollTo(host.current());
