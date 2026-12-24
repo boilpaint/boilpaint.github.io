@@ -27,7 +27,7 @@ The app lives at https://johnnyhjhj.github.io/boilpaint/
 - [ ] **Palm on the colors:** rest your palm on the colors while drawing. The color should not change. A finger tap on a color still picks it.
 - [ ] **Brushes slot:** the top tool shows your brush. Tap it again to see all six brushes and their settings.
 - [ ] **Size slider:** slide the bar at the foot of the tools up and down. The size number and the ring mid-screen follow it. Tap the chip under it for the brush settings.
-- [ ] **Swap sides:** tap ⇄ at the top. Tools move to the right and colors to the left; tap again to go back.
+- [ ] **Swap sides:** tap **View** > **Drawing hand: Left**. Tools move to the right and colors to the left; **Right** puts them back.
 - [ ] **Focus:** tap the corners button at the top right. Only the canvas shows. Tap the small button in the corner, or tap with four fingers, to get the tools back.
 - [ ] **Lasso fill:** pick the orange lasso tool and draw a loop. The inside fills with the current color.
 - [ ] **New boils:** try Wiggle, Scratch, Shake, Chalk and Echo, and Strength up to 300.
@@ -40,61 +40,62 @@ The app lives at https://johnnyhjhj.github.io/boilpaint/
 
 ## 4b. Animation
 - [ ] **Frames:** draw something, tap **+** in the strip at the bottom, and draw the next pose. The last frame shows faintly in red (onion skin). Make 3–4 frames and tap ▶. It plays; touching the canvas with the pen stops it.
-- [ ] **Background:** add a layer, pick **Same on every frame** for it in Layers, and draw a background. It shows on every frame.
-- [ ] **⋯ menu:** try Duplicate, Move, Delete, onion skin off/on, and a different speed.
+- [ ] **Background:** add a layer, pick **Same on all** for it in Layers, and draw a background. It shows on every frame.
+- [ ] **Menus:** tap the frame you are on for Duplicate, Move and Delete. Tap **⋯** at the end of the strip for the onion skin and the speed.
 - [ ] **Holds:** tap **+** a few times: the drawing stays. Go to the 4th frame and draw: the old drawing holds until there, and yours starts. One undo takes it back.
-- [ ] **Timeline rows:** tap ▴ for the timeline. Each ◆ is a keyframe: its drawing holds until the next one. Drag the one you are on to move it. Tap ◇ between two of them: an empty keyframe, so nothing shows until the next ◆ or until you draw there. Pull the end of the last one to make the animation longer.
-- [ ] Drag the timeline's top edge up and down: the timeline and canvas resize together. Double-tap that edge for the usual height. Tap the padlock: the height stays put when you drag, zoom or add layers, and after reopening.
+- [ ] **Timeline rows:** tap the small tab over the strip for the timeline. Each ◆ is a keyframe: its drawing holds until the next one. Drag the one you are on to move it. Go between two of them and tap **Empty**: an empty keyframe, so nothing shows until the next ◆ or until you draw there. Pull the end of the last one to make the animation longer.
+- [ ] Drag the tab on the timeline's top edge up and down: the timeline and canvas resize together. Double-tap it for the usual height; one tap folds the timeline. Tap **⋯** > **Locked**: the height stays put when you drag, zoom or add layers, and after reopening.
 - [ ] Import a 30 fps video of about 30 seconds, pick 4 under "Frames you draw on, per second" and leave the video at full speed. Play: the video is smooth while your drawings hold. Export the MP4: it says 30 fps and looks the same.
-- [ ] **Timing:** tap **On 2**: that layer gets a keyframe every 2 frames. Tap ⟲ and drag the two marks on the ruler: play loops only that part.
+- [ ] **Timing:** tap **2s**: that layer gets a keyframe every 2 frames. Tap **Loop a part** and drag the two marks on the ruler: play loops only that part.
 - [ ] **Portrait Studio:** turn the tablet upright. Tools and Color open over the canvas, one at a time.
 - [ ] **Export:** export an MP4 and a GIF of the animation. Both loop smoothly, with the boil on top.
 
 ## 4c. Paper
-- [ ] Tap the **paper** button (top left) and try each paper. The grain shows on the canvas, the projects thumbnail, and exports.
-- [ ] Change the strength. Set **Moves** and check that the grain shifts with the boil; **Still** keeps it fixed.
+- [ ] Tap the drawing's name (top left) and try each paper. The grain shows on the canvas, the projects thumbnail, and exports.
+- [ ] Change the strength. Turn **Paper moves with the boil** on and check that the grain shifts; off keeps it fixed.
 - [ ] The eyedropper still picks the true color, not the paper-tinted one.
 
 ## 4d. Studio layout, pressure, colors
-- [ ] Tap the **studio** button (top left, the panel icon). Tools, brushes and settings show on the left; color wheel, color sets, recent colors and layers on the right.
-- [ ] Drag a sidebar's inner edge to make it wider or narrower; tap **‹ / ›** to fold it to a tab, and the tab to bring it back. Tap a section title to fold it. Close and reopen the app: it stays the same.
-- [ ] Swap sides (left-handed): the sidebars swap too.
+- [ ] Tap **View** > **Studio**. Tools, brushes and settings show on the left; the color wheel or the swatches, the latest colors and layers on the right.
+- [ ] Drag the small tab on a panel's inner edge to make it wider or narrower; tap it to fold the panel away, and again to bring it back. Tap a section title to fold it. Close and reopen the app: it stays the same.
+- [ ] Swap sides (left-handed): the panels swap too.
 - [ ] **Pen pressure:** draw light-to-heavy with the Pen. It thickens as you press. Turn up **Opacity** under Pen pressure: light touches are see-through. Drag the curve dot (or tap Soft / Even / Firm) and feel the difference.
-- [ ] **Colors:** drag on the wheel's ring and square. Switch color sets with ‹ › or the name. The little swatch behind the current one goes back to the color before.
+- [ ] **Colors:** drag on the wheel's ring and square. Under **Swatches**, switch color sets with ‹ › or the name. The small color beside the code goes back to the color before.
 - [ ] **Onion skin while drawing:** on frame 2 of an animation, draw. The red onion skin of frame 1 stays visible the whole time.
 
 ## 4e. Layout menu, icons, compact sidebar
 - [ ] The tool icons are simple and colorful, and easy to tell apart.
-- [ ] **Studio:** with the Pen, Shapes and the Basics color set, both sidebars show everything with no scrolling (only a long layer list scrolls inside itself).
-- [ ] Tap the **Layout** button (top left). Switch between **Simple**, **Sidebar** and **Studio**.
-- [ ] **Sidebar:** every tool, the brush settings, pen pressure, colors, undo/redo and layers fit without scrolling. **Curve** and the big color swatch open popovers.
+- [ ] **Studio:** with the Pen and the color wheel, both panels show everything with no scrolling (only a long layer list scrolls inside itself).
+- [ ] **One look:** corners, gaps and buttons are the same everywhere: the top bar, both panels, the timeline, the menus, and the windows for export, pictures, videos and stickers. No word is cut off.
+- [ ] **More room:** the drawing starts beside the top bar, not under it.
+- [ ] Tap **View**. Switch between **Simple**, **Sidebar** and **Studio**.
+- [ ] **Sidebar:** undo, redo and layers stay at the bottom; the tools, settings and colors above them scroll when the timeline is tall. **Curve** and the big color swatch open a box beside it.
 - [ ] **Button size:** move the slider to 130% and to 80%. Everything around the canvas grows or shrinks; the canvas refits.
-- [ ] **Top bar: Hide.** It disappears and a small ⌄ tab at the top brings it back.
 - [ ] **Drawing hand: Left** moves the panels to the other side.
 
 ## 4f. Video and Print & scan
 - [ ] **New drawing from a video:** on the drawings list, tap **Open file** and pick a portrait phone clip. A tall drawing opens with the **Import video** window. The preview is upright.
 - [ ] **Trim and frame rate:** move Start and End, and tap different frame rates. The frame count and size update. At 24 fps on a long clip it says "Up to 240 frames at this frame rate".
 - [ ] **Import:** the progress bar fills, then the frames show under a drawing layer. Flip through frames and press play: the footage changes with each frame, without stutters.
-- [ ] **Sound:** import a video with **The video's own** sound, then another with **From another video or audio file…**. Play: the sound starts with the pictures, loops with them and stops when you stop or leave the app. The sound row shows its waveform and your frame colors; tap it twice for volume, moving it and colors. Export the MP4: it has the sound, also after sending it to Instagram.
-- [ ] **Frame markers:** in the timeline tap the flag. Play, and tap colors to the beat: each tap marks the frame showing and the sound plays on. Tap a color again to take it off. ⇤ and ⇥ jump between marked frames; ✓ brings the buttons back.
-- [ ] **Moving lines:** tap the squiggle-and-arrow button in the top bar and pick **Draws itself**. Write a word, stroke by stroke, then play from frame 1: it writes itself at your speed. Pick **Travels** and draw a loop: a piece of line runs along it and leaves. Right after drawing a line, open the button again and try each **Motion** and **Speed**: that line changes. Tap the pill over the canvas to go back to normal lines.
+- [ ] **Sound:** import a video with **The video's own** sound, then another with **From another file**. Play: the sound starts with the pictures, loops with them and stops when you stop or leave the app. The sound row shows its waveform and your frame colors; tap it twice for volume, moving it and colors. Export the MP4: it has the sound, also after sending it to Instagram.
+- [ ] **Frame markers:** in the timeline tap **Marks**. Play, and tap colors to the beat: each tap marks the frame showing and the sound plays on. Tap a color again to take it off. The two arrows jump between marked frames; **Done** brings the buttons back.
+- [ ] **Moving lines:** with a brush, set **Moving lines** to **Draws itself**. Write a word, stroke by stroke, then play from frame 1: it writes itself at your speed. Pick **Travels** and draw a loop: a piece of line runs along it and leaves. Right after drawing a line, try each **Motion** and **Speed**: that line changes. Tap the pill beside the top bar to go back to normal lines.
 - [ ] **Cancel** during an import adds nothing. **Undo** right after an import removes the video.
-- [ ] **Into an existing animation:** use the picture button in the top bar to import a clip at a different frame rate. The window warns that the timing will change.
-- [ ] **Print & scan:** in the Paper menu, turn **Print & scan** on. While drawing, lines land exactly under the pen. Press play: each frame shifts and tilts a little, footage and lines together. Try Strength and Sheet edge.
+- [ ] **Into an existing animation:** use **Add** > **Picture or video** to import a clip at a different frame rate. The window warns that the timing will change.
+- [ ] **Print and scan:** tap the drawing's name and turn **Print and scan** on. While drawing, lines land exactly under the pen. Press play: each frame shifts and tilts a little, footage and lines together. Try Strength and Edge.
 - [ ] **Export** an MP4 and a GIF of a video drawing with Print & scan on. Both show the footage, your lines and the shifting sheets.
 - [ ] **Storage:** import a clip, undo it, then go back to the drawings list and reopen the drawing. It opens quickly and still works.
 
 ## 4g. Picture window, Modify and Materials
-- [ ] **Two videos:** in a drawing that has a video, import another one with the picture button and pick **Under it**.
+- [ ] **Two videos:** in a drawing that has a video, import another one with **Add** > **Picture or video** and pick **Under it**.
 - [ ] **Scissors:** Lasso > **Modify** > **Scissors**, then draw a loop on the top video. The other one shows through and keeps playing. Try the edges: Clean, Soft, White rim, Torn.
 - [ ] **Modify brushes:** paint with Halftone, Photocopy and On paper. What is under the pen changes while you draw, and the line keeps up with the pen. (The first time you use one, it may take a moment to appear.)
 - [ ] **Cut-out:** loop a piece with the lasso, then drag it somewhere else. It keeps playing there.
-- [ ] **One clip, two looks:** in Layers, tap **Duplicate** on a video, give the top one a Halftone effect, and cut a window in it. Color inside, dots outside.
-- [ ] **Effects:** Layers > a layer > **+ Effect** > Two inks. Set **Over the frames** to Random and play. Then pick By hand, go to a few frames and move a slider on each: the setting jumps there and stays until the next one.
+- [ ] **One clip, two looks:** in Layers, tap a video, then **⋯** > **Duplicate**, give the top one a Halftone effect, and cut a window in it. Color inside, dots outside.
+- [ ] **Effects:** Layers > a layer > **Effect** > Two inks. Set **Over the frames** to Random and play. Then pick By hand, go to a few frames and move a slider on each: the setting jumps there and stays until the next one.
 - [ ] **Taking turns:** add two more effects to that layer and set **On each frame** to **One, in turn**: every frame gets a different one.
 - [ ] **Materials:** try Paint splatter, Thick acrylic, Sequins, Candy and Yarn. Then Lasso > **Materials**: the loop fills up. Boil > **Reshuffle** moves the pieces around.
-- [ ] **Print & scan:** in the Paper menu, set Sheet edge to **Filled in** and play. The sheet shifts and tilts, and no gray shows at the edges.
+- [ ] **Print and scan:** in the drawing's menu, set Edge to **Filled in** and play. The sheet shifts and tilts, and no gray shows at the edges.
 - [ ] **Speed:** play a drawing with two videos and a few effects. If it stutters, write down which effect. The exported video should be smooth either way.
 
 ## 5. Updates

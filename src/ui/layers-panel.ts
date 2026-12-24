@@ -26,7 +26,7 @@ export interface LayersCtx extends EffectsCtx {
 }
 
 const THUMB = 54; // 30 on the page, sharp on a tablet
-const ROW = 42; // a layer's row and the gap under it
+export const ROW = 42; // a layer's row and the gap under it
 const SLOP = 6; // a tap that slips a little is still a tap
 const FADE = 28; // the list fades out over this much where more follows
 
@@ -72,6 +72,12 @@ function thumbnail(p: Project, l: Layer, assets: AssetCache): OffscreenCanvas | 
   }
   thumbCache.set(key, c);
   return c;
+}
+
+/** Where a layer dragged `by` px from its place in a list of n stands (never past the ends), and the place it would take. */
+export function dragged(from: number, by: number, n: number): { y: number; to: number } {
+  const y = Math.max(-from * ROW, Math.min((n - 1 - from) * ROW, by)) || 0;
+  return { y, to: from + Math.round(y / ROW) };
 }
 
 /** A small button with words. */
@@ -204,19 +210,19 @@ export function buildLayersPanel(ctx: LayersCtx): LayersPanel {
   function startDrag(e: PointerEvent, row: HTMLElement, id: string): void {
     if (e.button > 0) return;
     const pic = e.currentTarget as HTMLElement, rows = [...list.children] as HTMLElement[], from = rows.indexOf(row), z = zoomOf(list);
-    const y0 = e.clientY, scroll0 = list.scrollTop;
+    const y0 = e.clientY, scroll0 = list.scrollTop, end0 = list.scrollHeight - list.clientHeight;
     let y = y0, to = from, raf = 0, last = 0;
     pic.setPointerCapture(e.pointerId);
     const update = () => {
-      const dy = (y - y0) / z + list.scrollTop - scroll0;
-      row.style.transform = `translateY(${dy}px)`;
-      to = Math.max(0, Math.min(rows.length - 1, Math.round(from + dy / ROW)));
+      const at = dragged(from, (y - y0) / z + list.scrollTop - scroll0, rows.length);
+      row.style.transform = `translateY(${at.y}px)`;
+      to = at.to;
       rows.forEach((r, i) => { if (r !== row) r.style.transform = from < to && i > from && i <= to ? `translateY(${-ROW}px)` : from > to && i >= to && i < from ? `translateY(${ROW}px)` : ''; });
     };
     /** Near an end of the list it scrolls, as fast on a slow tablet as on a quick one. */
     const tick = (now: number) => {
       const r = list.getBoundingClientRect(), edge = 24 * z, past = y < r.top + edge ? y - r.top - edge : y > r.bottom - edge ? y - r.bottom + edge : 0;
-      if (past && last) { list.scrollTop += (Math.max(-14, Math.min(14, past / 3)) * 60 * Math.min(100, now - last)) / 1000; update(); }
+      if (past && last) { list.scrollTop = Math.min(end0, list.scrollTop + (Math.max(-14, Math.min(14, past / 3)) * 60 * Math.min(100, now - last)) / 1000); update(); }
       last = now;
       raf = requestAnimationFrame(tick);
     };
