@@ -115,11 +115,15 @@ function drift(v: number, seed: number, salt: number): number {
   return a + (b - a) * u;
 }
 
-/** How many of a trail's steps a bristle keeps its height and color for. */
-const every = (o: Bristles, t: Trail): number => Math.max(1, Math.round((o.size * 0.13) / t.step));
+/** How many of a trail's steps a bristle takes to go over to its next height and color. */
+const every = (o: Bristles, t: Trail): number => Math.max(1, Math.round((o.size * 0.24) / t.step));
 
 /** How a brush full of bristles leaves its paint. */
-interface Bristles { n: number; size: number; seed: number; start: number; end: number; rough: number; thin: number; edge: number }
+interface Bristles {
+  n: number; size: number; seed: number; start: number; end: number; rough: number; edge: number;
+  /** How thin the paint gets where there is least of it, 0..1; `film`: in the middle of the track, and not where it runs out. */
+  thin: number; film?: boolean;
+}
 
 /** While a stroke is being drawn: the part being drawn again, in drawing px and `more` wider. Null: all of it. */
 function nearBox(ctx: Ctx, more: number): Bounds | null {
@@ -172,16 +176,24 @@ function bristles(g: Ctx, t: Trail, o: Bristles, surface: boolean): void {
       return;
     }
     g.lineWidth = w;
-    const base = 128 + (r4 - 0.5) * 150 * o.rough + Math.max(0, Math.abs(u) - 0.36) * 2 * o.edge * 127;
-    for (const [a, b] of parts) for (let j = from + Math.max(0, Math.floor((a - from) / hop)) * hop; j < Math.min(b + 1, Math.max(to, from + 1)); j += hop) {
-      const d = (j * t.step) / o.size, end = Math.min(to, j + hop);
+    const base = 128 + (r4 - 0.5) * 150 * o.rough + Math.max(0, Math.abs(u) - 0.36) * 2 * o.edge * 127, side = 1 - Math.min(1, Math.abs(u) * 2) ** 3;
+    const at = (j: number): string => {
+      const d = (j * t.step) / o.size, left = Math.max(0, 1 - ((to - j) * t.step) / (o.size * 1.4));
       const h = base + (drift(d * 1.7 + i * 7, o.seed, 5) - 0.5) * 80 * o.rough;
       const mix = Math.min(1, Math.max(0, (drift(u * 5 + 40 + drift(d * 0.9, o.seed, 8) * 2.4, o.seed, 6) - 0.36) * 3.6));
-      // paint runs thin where the brush is running dry, and in the middle of a finger's track
-      const dry = Math.max(0, 1 - ((to - j) * t.step) / (o.size * 1.3)) * 0.5, gap = drift(d * 1.3 + i * 3, o.seed, 7);
-      const thick = 1 - o.thin * Math.max(0, Math.min(1, gap * 1.3 - 0.25 + dry)) * (1 - Math.abs(u) * 1.1);
-      g.strokeStyle = `rgb(${Math.round(Math.min(255, Math.max(0, h)))},${Math.round(mix * 255)},${Math.round(255 * thick)})`;
-      line(j, end);
+      // a finger leaves a film in the middle of its track; a brush runs dry, some of its bristles sooner
+      const thin = o.film ? (0.3 + 0.9 * drift(d * 0.8, o.seed, 7) + 0.4 * left) * side * (0.8 + 0.4 * r0) : left ** 2 * (0.35 + 1.1 * r1) + Math.max(0, drift(d * 0.7 + i * 5, o.seed, 7) - 0.74) * 1.5;
+      return `rgb(${Math.round(Math.min(255, Math.max(0, h)))},${Math.round(mix * 255)},${Math.round(255 * (1 - o.thin * Math.min(1, thin)))})`;
+    };
+    for (const [a, b] of parts) {
+      let j = from + Math.max(0, Math.floor((a - from) / hop)) * hop, now = at(j);
+      for (; j < Math.min(b + 1, Math.max(to, from + 1)); j += hop) {
+        const end = Math.min(to, j + hop), next = at(end), x0 = t.x[j] + t.nx[j] * off, y0 = t.y[j] + t.ny[j] * off, x1 = t.x[end] + t.nx[end] * off, y1 = t.y[end] + t.ny[end] * off;
+        if (Math.abs(x1 - x0) + Math.abs(y1 - y0) < 0.01) g.strokeStyle = now;
+        else { const over = g.createLinearGradient(x0, y0, x1, y1); over.addColorStop(0, now); over.addColorStop(1, next); g.strokeStyle = over; }
+        line(j, end);
+        now = next;
+      }
     }
   });
 }
@@ -236,13 +248,13 @@ function drawBrushed(ctx: Ctx, it: StrokeItem): void {
   const S = it.size, b = bitsOf(it), seed = reseed(it.seed, it.lay), thick = b.amount / 50, finger = it.brush === 'finger';
   const p = wetPoints(it, finger ? 0.16 : 0.42), two = b.colors === 'two' ? { color2: rgb(it.color2 ?? '#ffffff') } : {};
   const o: Bristles = finger
-    ? { n: Math.max(5, Math.min(11, Math.round(S / 4))), size: S, seed, start: 0.12, end: 0.55, rough: 0.8, thin: 0.62, edge: 1.5 }
-    : { n: Math.max(6, Math.min(26, Math.round(S / 3))), size: S, seed, start: 0.22, end: 0.85, rough: 1, thin: 0.12, edge: 0.7 };
+    ? { n: Math.max(5, Math.min(11, Math.round(S / 4))), size: S, seed, start: 0.12, end: 0.55, rough: 0.8, thin: 0.42, film: true, edge: 1.5 }
+    : { n: Math.max(6, Math.min(26, Math.round(S / 3))), size: S, seed, start: 0.22, end: 0.85, rough: 1, thin: 1, edge: 0.7 };
   const wide = sketched(ctx, S);
   o.n = Math.max(3, Math.min(o.n, Math.round(wide * 1.5)));
   const step = Math.max(1.5, S * 0.06, (S * 0.6) / wide), look: Omit<Paint, 'shape' | 'surface'> = {
     color: rgb(it.color), ...two, round: finger ? [S * 0.1 * thick, S * 0.04] : [S * 0.08 * thick, S * 0.03], ridge: S * (finger ? 0.034 : 0.05) * thick, smooth: S * (finger ? 0.024 : 0.016),
-    gloss: finger ? 0.5 : 0.62, sharp: finger ? 16 : 26, shadow: S * 0.035 * thick,
+    flat: finger ? 1.1 : 1.35, gloss: 0.32, sharp: 18, ...(finger ? {} : { dry: true }), shadow: S * 0.03 * thick,
   };
   if (it.closed) {
     const loop = roughenLoop(p, Math.max(1, S * 0.05), it.seed), lines = rows(p, S * 0.9, seed).map((r) => trail(r, step, S * 0.4));
@@ -301,7 +313,7 @@ function drawBead(ctx: Ctx, it: StrokeItem): void {
     shape, color: main, ...(two ? { color2: two } : {}),
     // the second color runs through it in ribbons
     ...(two && t && !glue ? { surface: (g: Ctx) => { g.strokeStyle = 'rgb(128,255,255)'; const q: number[] = []; for (let i = 0; i < t.n; i++) { const o = Math.sin((i * t.step) / (S * 0.8)) * S * 0.24; q.push(t.x[i] + t.nx[i] * o, t.y[i] + t.ny[i] * o); } strokePath(g, q, S * 0.34, true); } } : {}),
-    round: glue ? [S * 0.3] : [S * 0.36 * thick], gloss: glue ? 1 : 0.42, sharp: glue ? 40 : 11, shade: glue ? 0.4 : 0.46, shadow: S * (glue ? 0.07 : 0.1 * thick), solid: glue ? 0.5 : 1,
+    round: glue ? [S * 0.3] : [S * 0.36 * thick], flat: glue ? 1 : 1.3, gloss: glue ? 1 : 0.4, sharp: glue ? 40 : 16, shade: glue ? 0.4 : 0.7, shadow: S * (glue ? 0.07 : 0.09 * thick), solid: glue ? 0.5 : 1,
     ...(glue ? { flecks: { tile: glitter(two ? [main, two] : [main], b.colors === 'own' && b.style === 'rainbow', b.amount), size: GLITTER_PX * Math.max(0.45, Math.min(1.6, S * 0.018)) } } : {}),
   }, live.area);
   if (!glue) return;
@@ -403,7 +415,7 @@ function drawSplatter(ctx: Ctx, it: StrokeItem): void {
     }
   };
   const box = pad(boundsOf(it.points), S * (it.closed ? 0.9 : 1.6));
-  const paint = { round: [S * 0.13, S * 0.045, S * 0.014], gloss: 0.95, sharp: 34, shadow: S * 0.04 };
+  const paint = { round: [S * 0.13, S * 0.045, S * 0.014], flat: 1.3, gloss: 0.4, sharp: 20, shadow: S * 0.03 };
   if (b.colors === 'mine') { layPaint(ctx, onDevice(ctx, box), it.opacity, { ...paint, color: colors[0], shape: (g) => mark(g, -1) }, live.area); return; }
   // each color was thrown after the one before
   const list = b.colors === 'two' ? [0, 3] : colors.map((_, i) => i);
@@ -441,7 +453,7 @@ function drawYarn(ctx: Ctx, it: StrokeItem): void {
     }
   };
   layPaint(ctx, onDevice(ctx, pad(boundsOf(p), S * 0.8)), it.opacity, {
-    shape: (g) => strands(g, false), surface: (g) => strands(g, true), color: rgb(it.color), ...two, round: [S * 0.2], ridge: S * 0.12, smooth: S * 0.012, gloss: 0.05, sharp: 6, shade: 0.5, shadow: S * 0.12,
+    shape: (g) => strands(g, false), surface: (g) => strands(g, true), color: rgb(it.color), ...two, round: [S * 0.2], ridge: S * 0.12, smooth: S * 0.012, flat: 1.2, deep: 0.5, gloss: 0.06, sharp: 6, shade: 0.75, shadow: S * 0.12,
   }, live.area);
   if (!fine) return;
   // loose hairs
@@ -497,10 +509,10 @@ function drawWashi(ctx: Ctx, it: StrokeItem): void {
     g.save();
     const t = g.getTransform(), k = Math.hypot(t.a, t.b) || 1, dx = S * 0.02 * k, dy = S * 0.035 * k; // canvas shadows ignore the transform: device px
     if (live.on) { // while it is drawn, every strip is drawn again on every frame: a few plain shadows, as a blurred one for each is too much
-      g.fillStyle = 'rgba(30,20,20,.09)';
+      g.fillStyle = 'rgba(43,26,42,.065)';
       for (const m of [0.7, 1.4, 2.1]) { g.setTransform(t.a, t.b, t.c, t.d, t.e + dx * m, t.f + dy * m); path(); g.fill(); }
       g.setTransform(t);
-    } else { g.shadowColor = 'rgba(30,20,20,.32)'; g.shadowBlur = S * 0.07 * k; g.shadowOffsetX = dx; g.shadowOffsetY = dy; }
+    } else { g.shadowColor = 'rgba(43,26,42,.23)'; g.shadowBlur = S * 0.07 * k; g.shadowOffsetX = dx; g.shadowOffsetY = dy; }
     path();
     g.fillStyle = pat;
     g.fill();
@@ -544,7 +556,7 @@ export function plainLine(it: StrokeItem): { color: string; width: number } | nu
   const S = it.size;
   switch (it.brush as MaterialBrush) {
     case 'acrylic': return { color: it.color, width: S * 0.92 };
-    case 'finger': return { color: css(shaded(rgb(it.color), 0.2)), width: S * 0.92 }; // (it catches more light)
+    case 'finger': return { color: css(shaded(rgb(it.color), 0.27)), width: S * 0.92 }; // (the paper shows through it)
     case 'puffy': case 'glue': {
       const b = bitsOf(it), w = it.w?.[it.w.length - 1];
       return { color: b.colors === 'own' ? css(palette(it, b)[0]) : it.color, width: S * 0.86 * (w === undefined ? 1 : 0.45 + 0.55 * w) };

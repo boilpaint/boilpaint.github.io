@@ -1,9 +1,12 @@
 import { sketch, type Bounds, type Ctx } from './brushes';
+import { deeper, LX, LY, LZ, lightAt, paler } from './matte';
 import type { RGB } from './pieces';
+import { TOOTH, tooth } from './tooth';
 
 // Paint thick enough to catch the light. It is drawn twice onto small sheets: where there is paint, and what its surface
 // is like. From those comes a height for every pixel, and from the heights the light: the same one, from the top left,
-// as on the loose pieces.
+// as on the loose pieces. Paint is matte: it gets a deeper or a paler shade of its own color and a faint sheen, and only
+// glue shines like glass.
 
 export interface Paint {
   /** Where there is paint: anything drawn, in any color. */
@@ -21,14 +24,21 @@ export interface Paint {
   ridge?: number;
   /** How far the ridges run into one another, drawing px. */
   smooth?: number;
-  /** How dark the side away from the light gets, 0..1 (0.64). */
+  /** How much of that height the light sees, 0..1: paint lies much flatter than its edges are round (1). */
+  flat?: number;
+  /** How deep the side away from the light gets, 0..1 (0.6). */
   shade?: number;
+  /** How much darker it is down between its ridges (0.16). */
+  deep?: number;
+  /** How strong its sheen is (glue: its shine), and how small. */
   gloss: number;
   sharp: number;
   /** How far its shadow falls, drawing px. */
   shadow: number;
   /** How see-through the whole of it is (1: not at all). */
   solid?: number;
+  /** Where it is thin it only gets on the high spots of the paper, as from a dry brush. Else it is a film. */
+  dry?: boolean;
   /** Something in it, under the shine: a picture that repeats, `size` drawing px across. */
   flecks?: { tile: OffscreenCanvas; size: number };
 }
@@ -96,9 +106,15 @@ function room(i: number, n: number): Float32Array {
   return rooms[i];
 }
 
+/** How high the paper is at x, y (drawing px), 0..1. */
+function paperAt(x: number, y: number): number {
+  const t = tooth(), i = Math.floor(x), j = Math.floor(y), u = x - i, v = y - j, m = TOOTH - 1, up = (j & m) * TOOTH, down = ((j + 1) & m) * TOOTH;
+  const a = t[up + (i & m)] * (1 - u) + t[up + ((i + 1) & m)] * u, b = t[down + (i & m)] * (1 - u) + t[down + ((i + 1) & m)] * u;
+  return a + (b - a) * v;
+}
+
 /** How much shines back at each tilt, for the paint being lit. */
 const shines = new Float32Array(513);
-const LX = -0.46, LY = -0.62, LZ = 0.636;
 const HLEN = Math.hypot(LX, LY, LZ + 1), HX = LX / HLEN, HY = LY / HLEN, HZ = (LZ + 1) / HLEN;
 
 /**
@@ -150,32 +166,34 @@ export function layPaint(ctx: Ctx, b: Bounds, opacity: number, p: Paint, only?: 
 
   // The light on it, a little past its edge too: the outline is cut out sharp afterwards.
   const lg = sheet(2, W, H) as unknown as CanvasRenderingContext2D;
-  const img = lg.createImageData(W, H), out = img.data, c = p.color, c2 = p.color2 ?? p.color, solid = p.solid ?? 1, shade = p.shade ?? 0.64;
+  const img = lg.createImageData(W, H), out = img.data, c = p.color, c2 = p.color2 ?? p.color, solid = p.solid ?? 1, shade = p.shade ?? 0.6;
+  const back = into.inverse();
   let clear = solid < 1;
-  for (let i = 0; i <= 512; i++) shines[i] = p.gloss * (i / 512) ** p.sharp;
+  const level = p.flecks ? 0 : HZ ** p.sharp; // (matte paint has no sheen where it is level, or all of it would be pale)
+  for (let i = 0; i <= 512; i++) shines[i] = p.gloss * Math.max(0, ((i / 512) ** p.sharp - level) / (1 - level));
+  const dark = [c, c2].map(deeper), pale = [c, c2].map(paler), flat = p.flat ?? 1, deep = p.deep ?? 0.16;
   for (let y = 0; y < H; y++) {
     for (let x = 0; x < W; x++) {
       const i = y * W + x, l = x > 0 ? i - 1 : i, r = x + 1 < W ? i + 1 : i, u = y > 0 ? i - W : i, d = y + 1 < H ? i + W : i;
       if (M[i] <= 0 && M[l] <= 0 && M[r] <= 0 && M[u] <= 0 && M[d] <= 0) continue;
-      const nx0 = (high[l] - high[r]) * 0.5, ny0 = (high[u] - high[d]) * 0.5, len = 1 / Math.sqrt(nx0 * nx0 + ny0 * ny0 + 1), nx = nx0 * len, ny = ny0 * len;
-      const lit = Math.max(0, nx * LX + ny * LY + len * LZ) / LZ; // 1 where it is level, so the color is the one that was picked
-      const shine = shines[Math.max(0, Math.round((nx * HX + ny * HY + len * HZ) * 512))];
-      const z = 5.6 * (-1.6 * len * ny - len * nx - 0.35), sky = p.gloss * 0.08 * (1 + z / (1 + Math.abs(z))); // a soft window on the side to the light
-      const o = i * 4, mix = tex ? tex[o + 1] / 255 : 0, thick = tex ? tex[o + 2] / 255 : 1, low = tex ? 0.9 + (0.1 * tex[o]) / 128 : 1;
-      const f = (1 - shade + shade * lit) * low, w = shine + sky;
+      const nx0 = (high[l] - high[r]) * 0.5 * flat, ny0 = (high[u] - high[d]) * 0.5 * flat, len = 1 / Math.sqrt(nx0 * nx0 + ny0 * ny0 + 1), nx = nx0 * len, ny = ny0 * len;
+      const shine = shines[Math.max(0, Math.round((nx * HX + ny * HY + len * HZ) * 512))], o = i * 4;
       if (p.flecks) { // only the light: black where it is turned away, white where it shines
-        const on = Math.min(1, w), off = Math.max(0, 1 - f) * (1 - on), all = on + off;
+        const f = 1 - shade + shade * Math.max(0, (nx * LX + ny * LY + len * LZ) / LZ);
+        const z = 5.6 * (-1.6 * len * ny - len * nx - 0.35), sky = p.gloss * 0.08 * (1 + z / (1 + Math.abs(z))); // a soft window on the side to the light
+        const on = Math.min(1, shine + sky), off = Math.max(0, 1 - f) * (1 - on), all = on + off;
         out[o] = out[o + 1] = out[o + 2] = all > 0 ? (255 * on) / all : 0;
         out[o + 3] = all * 255;
         continue;
       }
-      let a = solid * thick;
+      const mix = tex ? tex[o + 1] / 255 : 0, thick = tex ? tex[o + 2] / 255 : 1, low = tex ? (128 - tex[o]) / 128 : 0;
+      const v = lightAt(nx, ny, len) - low * deep, light = v < 0 ? v * shade : Math.min(1, v * 0.5 + shine), m = Math.abs(light), n = 1 - m;
+      const to = light < 0 ? dark : pale, t0 = to[0], t1 = to[1]; // its own color, toward a deeper or a paler one
+      out[o] = ((c[0] + (c2[0] - c[0]) * mix) * n + (t0[0] + (t1[0] - t0[0]) * mix) * m) * 255;
+      out[o + 1] = ((c[1] + (c2[1] - c[1]) * mix) * n + (t0[1] + (t1[1] - t0[1]) * mix) * m) * 255;
+      out[o + 2] = ((c[2] + (c2[2] - c[2]) * mix) * n + (t0[2] + (t1[2] - t0[2]) * mix) * m) * 255;
       if (thick < 0.98) clear = true;
-      a += (1 - a) * Math.min(1, w); // a highlight shows on clear glue too
-      out[o] = ((c[0] + (c2[0] - c[0]) * mix) * f + w) * 255;
-      out[o + 1] = ((c[1] + (c2[1] - c[1]) * mix) * f + w) * 255;
-      out[o + 2] = ((c[2] + (c2[2] - c[2]) * mix) * f + w) * 255;
-      out[o + 3] = a * 255;
+      out[o + 3] = solid * 255 * (p.dry && thick < 0.98 ? Math.min(1, Math.max(0, (0.7 * paperAt(back.a * (x + 0.5) + back.c * (y + 0.5) + back.e, back.b * (x + 0.5) + back.d * (y + 0.5) + back.f) + thick * 1.3 - 0.85) * 2.6)) : thick);
     }
   }
   lg.putImageData(img, 0, 0);
@@ -188,11 +206,12 @@ export function layPaint(ctx: Ctx, b: Bounds, opacity: number, p: Paint, only?: 
   // the shadow it throws on the page: beside the paint, never through it
   const drop = p.shadow * k;
   if (drop > 0.2) {
-    B.set(M.subarray(0, N));
+    if (clear && !p.flecks) for (let i = 0; i < N; i++) B[i] = M[i] * Math.min(1, out[i * 4 + 3] / 255 / solid) ** 2; // (thin paint throws next to none)
+    else B.set(M.subarray(0, N));
     smear(B, W, H, Math.max(1, Math.round(drop * 0.45)), tmp, 2);
-    const dg = sheet(3, W, H) as unknown as CanvasRenderingContext2D, dark = dg.createImageData(W, H), most = solid < 1 ? 56 : 92;
-    for (let i = 0; i < N; i++) dark.data[i * 4 + 3] = B[i] * most;
-    dg.putImageData(dark, 0, 0);
+    const dg = sheet(3, W, H) as unknown as CanvasRenderingContext2D, cast = dg.createImageData(W, H), to = deeper(deeper(c)); // (some of its color falls on the paper too)
+    for (let i = 0; i < N; i++) { const o = i * 4; cast.data[o] = to[0] * 120; cast.data[o + 1] = to[1] * 120; cast.data[o + 2] = to[2] * 120; cast.data[o + 3] = B[i] * 60; }
+    dg.putImageData(cast, 0, 0);
     const fg = sheet(4, w, h);
     fg.translate(p.shadow * k0 * 0.5, p.shadow * k0 * 0.8);
     place(fg, dg as unknown as Ctx);

@@ -353,6 +353,9 @@ function cutBy(c: OffscreenCanvas, cut: CanvasImageSource, dx: number, dy: numbe
   g.globalCompositeOperation = 'source-over';
 }
 
+/** What shadows are painted in: they are never quite black. */
+export const SHADE = '#2b1a2a';
+
 /**
  * Raised, pressed-in and torn-paper fills. Everything is worked out in the mask's own pixels with a margin for the
  * shadow, then drawn over the item's box. Light comes from the top left.
@@ -374,9 +377,9 @@ function drawFillEffect(ctx: Ctx, it: FillItem, mask: ImageBitmap): void {
   if (it.effect === 'raise' || it.effect === 'torn') {
     const lift = it.effect === 'torn' ? 0.6 : 1;
     const sh = maskAt('fx-a', mask, W, H, P + d * 0.5 * lift, P + d * 0.8 * lift, d * 0.8 * lift); // soft drop shadow
-    tintIn(sh, W, H, '#000');
+    tintIn(sh, W, H, SHADE);
     cutBy(sh, mask, P, P, 'destination-out');
-    put(sh, it.effect === 'torn' ? 0.35 : 0.42);
+    put(sh, 0.3);
   }
   if (it.effect === 'torn') {
     const paper = maskAt('fx-a', mask, W, H, P, P);
@@ -395,31 +398,31 @@ function drawFillEffect(ctx: Ctx, it: FillItem, mask: ImageBitmap): void {
     tintIn(lit, W, H, '#fff');
     const litSoft = maskAt('fx-b', lit, W, H, 0, 0, b * 0.6);
     cutBy(litSoft, mask, P, P, 'destination-in');
-    put(litSoft, it.effect === 'torn' ? 0.5 : 0.75);
+    put(litSoft, it.effect === 'torn' ? 0.25 : 0.48);
     const dark = maskAt('fx-a', mask, W, H, P, P); // inside, along the bottom-right edges
     cutBy(dark, mask, P - b, P - b, 'destination-out');
-    tintIn(dark, W, H, '#000');
+    tintIn(dark, W, H, SHADE);
     const darkSoft = maskAt('fx-b', dark, W, H, 0, 0, b * 0.6);
     cutBy(darkSoft, mask, P, P, 'destination-in');
-    put(darkSoft, it.effect === 'torn' ? 0.15 : 0.3);
+    put(darkSoft, it.effect === 'torn' ? 0.1 : 0.2);
   }
   if (it.effect === 'press') {
     // An inner shadow where the top-left wall falls away, and a lit rim along the bottom right.
     const hole = maskAt('fx-a', mask, W, H, P, P);
     cutBy(hole, mask, P + d * 0.5, P + d * 0.8, 'destination-out');
-    tintIn(hole, W, H, '#000');
+    tintIn(hole, W, H, SHADE);
     const holeSoft = maskAt('fx-b', hole, W, H, 0, 0, d * 0.5);
     cutBy(holeSoft, mask, P, P, 'destination-in');
-    put(holeSoft, 0.5);
+    put(holeSoft, 0.34);
     const b = d * 0.4;
     const rim = maskAt('fx-a', mask, W, H, P, P);
     cutBy(rim, mask, P - b, P - b, 'destination-out');
     tintIn(rim, W, H, '#fff');
     const rimSoft = maskAt('fx-b', rim, W, H, 0, 0, b * 0.5);
     cutBy(rimSoft, mask, P, P, 'destination-in');
-    put(rimSoft, 0.7);
+    put(rimSoft, 0.36);
     const floor = maskAt('fx-a', mask, W, H, P, P); // the pressed floor sits a touch darker
-    tintIn(floor, W, H, '#000');
+    tintIn(floor, W, H, SHADE);
     put(floor, 0.05);
   }
   ctx.globalAlpha = it.opacity;

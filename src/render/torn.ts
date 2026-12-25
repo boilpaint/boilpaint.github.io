@@ -4,7 +4,7 @@ import { fillSpill, strokeSpill } from '../model/mixed-media';
 import { mulberry32 } from '../model/rng';
 import type { PartOp, RunOp } from '../model/runs';
 import type { DrawItem, EraseItem, InsideBlend, Mat2D, StrokeItem } from '../model/types';
-import { drawItem, type AssetCache } from './brushes';
+import { drawItem, type AssetCache, SHADE } from './brushes';
 import { drawLookRim, lookSpill } from './look-mask';
 import { paperTile } from './paper';
 import { blurOnto, can, canvasPts, cut, dropCans, fillWith, scaleOf, sweep, tear, tornParams } from './tear';
@@ -134,9 +134,9 @@ function makePiece(members: StrokeItem[], cuts: EraseItem[][], ox: number, oy: n
     if (!two) cut(piece, holeRim, 'destination-out');
     const sh = can('torn-shadow', W, H);
     blurOnto(sh, piece, W, H, depth * 0.8, depth * 0.5, depth * 0.8);
-    fillWith(sh, W, H, '#000');
+    fillWith(sh, W, H, SHADE);
     cut(sh, piece, 'destination-out');
-    o.globalAlpha = 0.35;
+    o.globalAlpha = 0.25;
     o.drawImage(sh, 0, 0);
     o.globalAlpha = 1;
     const rim = can('torn-rim', W, H);
@@ -173,8 +173,8 @@ function makePiece(members: StrokeItem[], cuts: EraseItem[][], ox: number, oy: n
     const lg = lip.getContext('2d')!;
     lg.drawImage(col, 0, 0);
     cut(lip, col, 'destination-out', -depth * 0.4, -depth * 0.4);
-    fillWith(lip, W, H, '#000');
-    o.globalAlpha = 0.18;
+    fillWith(lip, W, H, SHADE);
+    o.globalAlpha = 0.13;
     o.drawImage(lip, 0, 0);
     o.globalAlpha = 1;
   }

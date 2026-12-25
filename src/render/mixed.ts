@@ -3,8 +3,7 @@ import { mulberry32 } from '../model/rng';
 import type { BrushId, FillItem } from '../model/types';
 import {
   TILE, at, cutBy, hasPress, layered, lerpAt, maskAt, pointsBounds, pressurePath, scratch, strokePath, tintIn, walk,
-  type Bounds, type Ctx, type Press, type Rng,
-} from './brushes';
+  type Bounds, type Ctx, type Press, type Rng, SHADE } from './brushes';
 import { getRiso, getSpeck } from './shape-looks';
 
 // Mixed-media brushes and lasso looks: paper, print, paint and found objects.
@@ -87,12 +86,12 @@ function drawFold(ctx: Ctx, pts: number[], size: number, opacity: number): void 
   const toLight = sx * -1 + sy * -1 >= 0 ? 1 : -1;
   layered(ctx, pointsBounds(pts, size + 4), opacity, (s, b) => {
     soft(s, b, size * 0.12 * k, (g) => {
-      g.strokeStyle = 'rgba(255,255,255,0.85)';
+      g.strokeStyle = 'rgba(255,255,255,0.5)';
       seeThrough(g, offsetPolyline(pts, size * 0.28 * toLight), size * 0.4, true);
-      g.strokeStyle = 'rgba(0,0,0,0.32)';
+      g.strokeStyle = 'rgba(43,26,42,0.24)';
       seeThrough(g, offsetPolyline(pts, -size * 0.28 * toLight), size * 0.45, true);
     });
-    s.strokeStyle = 'rgba(0,0,0,0.3)';
+    s.strokeStyle = 'rgba(43,26,42,0.2)';
     seeThrough(s, pts, Math.max(0.6, size * 0.06), true);
   });
 }
@@ -217,7 +216,7 @@ function drawStitch(ctx: Ctx, pts: number[], color: string, size: number, opacit
   ctx.lineDashOffset = from;
   ctx.strokeStyle = color;
   strokePath(ctx, pts, tw, false);
-  ctx.globalAlpha = opacity * 0.4;
+  ctx.globalAlpha = opacity * 0.24;
   ctx.strokeStyle = '#fff';
   ctx.save();
   ctx.translate(-tw * 0.15, -tw * 0.15);
@@ -526,24 +525,24 @@ export function drawMixedFill(o: Ctx, it: FillItem, mask: ImageBitmap, P: number
   switch (it.effect) {
     case 'cut': {
       const sh = maskAt('fx-a', mask, W, H, P + d * 0.35, P + d * 0.55, d * 0.35); // a crisp, close shadow
-      tintIn(sh, W, H, '#000');
+      tintIn(sh, W, H, SHADE);
       cutBy(sh, mask, P, P, 'destination-out');
-      put(sh, 0.4);
+      put(sh, 0.28);
       const face = maskAt('fx-a', mask, W, H, P, P);
       tintIn(face, W, H, it.color);
       put(face, 1);
       const lit = maskAt('fx-a', mask, W, H, P, P); // a hairline of light along the cut's top-left edge
       cutBy(lit, mask, P + Math.max(1, d * 0.15), P + Math.max(1, d * 0.15), 'destination-out');
       tintIn(lit, W, H, '#fff');
-      put(lit, 0.45);
+      put(lit, 0.3);
       return true;
     }
     case 'collage': {
       // A torn scrap of printed paper: a soft shadow, a white torn rim on the top-left, then the printed face.
       const sh = maskAt('fx-a', mask, W, H, P + d * 0.3, P + d * 0.5, d * 0.5);
-      tintIn(sh, W, H, '#000');
+      tintIn(sh, W, H, SHADE);
       cutBy(sh, mask, P, P, 'destination-out');
-      put(sh, 0.35);
+      put(sh, 0.24);
       const rim = maskAt('fx-a', mask, W, H, P, P);
       tintIn(rim, W, H, '#fdfbf4');
       put(rim, 1);
@@ -585,9 +584,9 @@ export function drawMixedFill(o: Ctx, it: FillItem, mask: ImageBitmap, P: number
         const o2 = Math.max(0.8, d * 0.18);
         g.filter = `blur(${Math.max(0.6, d * 0.2)}px)`;
         g.lineWidth = Math.max(1, d * 0.35);
-        g.strokeStyle = 'rgba(255,255,255,0.6)';
+        g.strokeStyle = 'rgba(255,255,255,0.42)';
         g.beginPath(); g.moveTo(x0 + nx * o2 * side, y0 + ny * o2 * side); g.lineTo(x1 + nx * o2 * side, y1 + ny * o2 * side); g.stroke();
-        g.strokeStyle = 'rgba(0,0,0,0.2)';
+        g.strokeStyle = 'rgba(43,26,42,0.16)';
         g.beginPath(); g.moveTo(x0 - nx * o2 * side, y0 - ny * o2 * side); g.lineTo(x1 - nx * o2 * side, y1 - ny * o2 * side); g.stroke();
         g.filter = 'none';
       }
