@@ -1,11 +1,11 @@
 import type { RunOp } from '../model/runs';
 import { grainTile, TILE, type AssetCache } from './brushes';
 import { Easel, isSlow } from './easel';
-import { createImageTexture, createTarget, deleteTarget, uploadBox, uploadImage, uploadPainted, type GL, type Target } from './gl';
-import { Kept } from './kept';
+import { createCanvasTexture, createImageTexture, createTarget, deleteTarget, uploadBox, uploadImage, uploadPainted, type GL, type Target } from './gl';
 import { isLine, LAY_FLOATS, planInk, POINT_BYTES, type Batch, type Step } from './lines';
 import { Programs } from './programs';
 import { unpremultiplied, type Box } from './raster';
+import { Shelves, type Place } from './shelves';
 
 /**
  * One round-ended piece of a line per instance, from the point before last (aA) to the last one (aB). Coordinates are
@@ -98,7 +98,11 @@ void main() {
 
 /** Graphics memory for what the canvas has painted (textured brushes, fills): painting that again only lays it down. */
 export const PAINTED_BYTES = 128 * 1024 * 1024;
-interface Painted { tex: WebGLTexture; box: Box }
+/** The sheets it lies on are at least this big. */
+const SHEET_SIDE = 2048;
+type Painted = Place<WebGLTexture>;
+/** One thing to lay down: a step of a batch, or a piece the canvas paints. */
+type Todo = Exclude<Step, { kind: 'ops' }> | { kind: 'op'; op: RunOp; cut: boolean };
 
 /** Paints a run's ops into a texture with the graphics chip; what it can't paint itself (see lines.ts), the canvas does. */
 export class InkPainter {
@@ -111,7 +115,7 @@ export class InkPainter {
   private grain: WebGLTexture | null = null;
   private sheet: Target | null = null; // lines that are laid down whole are painted here first
   private easel = new Easel(); // what the canvas paints is painted here first
-  private painted = new Kept<RunOp, Painted>(PAINTED_BYTES, (p) => this.gl.deleteTexture(p.tex)); // ops are never changed, only replaced
+  private painted: Shelves<RunOp, WebGLTexture> | null = null; // (ops are never changed, only replaced)
 
   constructor(private gl: GL) {
     this.progs = new Programs(gl, (k) => (k === 'piece' ? { vs: PIECE_VS, fs: PIECE_FS, uniforms: ['uSize'] } : { vs: LAY_VS, fs: LAY_FS, uniforms: ['uSize', 'uSheet', 'uGrain'] }));
@@ -146,15 +150,24 @@ export class InkPainter {
       if (fresh) gl.clear(gl.COLOR_BUFFER_BIT);
       fresh = false;
     };
-    if (fresh && !batches.length) onto();
     for (const b of batches) {
-      const painted = b.steps.map((s) => (s.kind === 'ops' ? s.ops.map((op) => this.byCanvas(op, s.cut, w, h, assets)) : []));
       const at = this.load(b);
       if (b.lays.count) this.fillSheet(b, at, w, h);
-      onto();
-      b.steps.forEach((s, i) => this.step(s, at.direct, painted[i], w, h));
+      const todo = b.steps.flatMap((s): Todo[] => (s.kind === 'ops' ? s.ops.map((op) => ({ kind: 'op', op, cut: s.cut })) : [s]));
+      for (let i = 0; i < todo.length;) {
+        // As many pieces as half the sheets hold are got ready first, and then all laid: going back and forth takes longer.
+        const from = i, pieces: (Painted | null)[] = [];
+        for (let room = PAINTED_BYTES / 8; i < todo.length && room > 0; i++) {
+          const t = todo[i], p = t.kind === 'op' ? this.byCanvas(t.op, t.cut, w, h, assets) : null;
+          pieces.push(p);
+          if (p) room -= (p.box[2] - p.box[0]) * (p.box[3] - p.box[1]);
+        }
+        onto();
+        for (let k = from; k < i;) k = this.step(todo, k, i, at.direct, pieces, from, w, h);
+        this.painted?.settle();
+      }
     }
-    this.painted.settle();
+    if (fresh) onto();
     // The texture is let go: a framebuffer would keep a deleted one alive.
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.fbo);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, null, 0);
@@ -169,12 +182,12 @@ export class InkPainter {
     let i = from, made = 0;
     for (; i < ops.length; i++) {
       const op = ops[i];
-      if (isLine(op) || this.painted.get(op)) continue;
+      if (isLine(op) || this.painted?.get(op)) continue;
       if (made && !more()) break;
       this.byCanvas(op, op.kind === 'erase', w, h, assets);
       made++;
     }
-    this.painted.settle();
+    this.painted?.settle();
     return i;
   }
 
@@ -223,28 +236,39 @@ export class InkPainter {
     gl.colorMask(true, true, true, true);
   }
 
-  private step(s: Step, direct: number, painted: (Painted | null)[], w: number, h: number): void {
-    const gl = this.gl;
+  /**
+   * Lays down `todo[k]`, and with it the pieces after it that lie on the same sheet. `pieces`: those of todo[from..end].
+   * Returns what is next.
+   */
+  private step(todo: readonly Todo[], k: number, end: number, direct: number, pieces: readonly (Painted | null)[], from: number, w: number, h: number): number {
+    const gl = this.gl, s = todo[k];
     if (s.kind === 'lines') {
       gl.blendFunc(s.cut ? gl.ZERO : gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
       this.pieces(direct + s.from * POINT_BYTES, s.count, w, h);
-      return;
+      return k + 1;
     }
-    if (s.kind === 'ops') {
-      if (s.cut) gl.blendFunc(gl.ZERO, gl.SRC_ALPHA); else gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-      for (const p of painted) {
-        if (!p) continue;
-        const [x0, y0, x1, y1] = p.box;
-        this.lay(p.tex, new Float32Array([x0, y0, x1, y1, -x0, -y0, 4, -1, -1, 0, 0, 0, 0]), 0, 1, w, h);
-      }
-      return;
+    if (s.kind === 'lays') {
+      gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+      this.lay(this.sheet!.tex, null, s.from, s.count, w, h);
+      return k + 1;
     }
-    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-    this.lay(this.sheet!.tex, null, s.from, s.count, w, h);
+    let on: WebGLTexture | null = null;
+    const boxes: number[] = [];
+    for (; k < end; k++) {
+      const t = todo[k], p = pieces[k - from];
+      if (t.kind !== 'op' || t.cut !== s.cut || (p && on && p.on !== on)) break;
+      if (!p) continue; // nothing of it shows
+      on = p.on;
+      boxes.push(...p.box, p.x - p.box[0], p.y - p.box[1], 4, -1, -1, 0, 0, 0, 0);
+    }
+    if (!on) return k;
+    if (s.cut) gl.blendFunc(gl.ZERO, gl.SRC_ALPHA); else gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    this.lay(on, new Float32Array(boxes), 0, boxes.length / LAY_FLOATS, w, h);
+    return k;
   }
 
-  /** Lays boxes down from a texture: `count` of the batch's lines from the `from`th on, or the one box given. */
-  private lay(tex: WebGLTexture, one: Float32Array | null, from: number, count: number, w: number, h: number): void {
+  /** Lays boxes down from a texture: `count` of the batch's lines from the `from`th on, or the boxes given. */
+  private lay(tex: WebGLTexture, given: Float32Array | null, from: number, count: number, w: number, h: number): void {
     const gl = this.gl, lay = this.progs.must('lay'), n = LAY_FLOATS * 4, at = from * n;
     if (!this.grain) { this.grain = createImageTexture(gl); uploadImage(gl, this.grain, grainTile()); }
     gl.useProgram(lay.prog);
@@ -256,55 +280,58 @@ export class InkPainter {
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, tex);
     gl.bindVertexArray(this.layVao);
-    if (one) {
-      this.oneBox ??= gl.createBuffer()!;
-      gl.bindBuffer(gl.ARRAY_BUFFER, this.oneBox);
-      gl.bufferData(gl.ARRAY_BUFFER, one, gl.STREAM_DRAW);
+    if (given) {
+      this.givenBoxes ??= gl.createBuffer()!;
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.givenBoxes);
+      gl.bufferData(gl.ARRAY_BUFFER, given, gl.STREAM_DRAW);
     } else gl.bindBuffer(gl.ARRAY_BUFFER, this.boxes);
     for (const [i, size, off] of [[0, 4, 0], [1, 3, 16], [2, 2, 28], [3, 4, 36]]) gl.vertexAttribPointer(i, size, gl.FLOAT, false, n, at + off);
     gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, count);
   }
-  private oneBox: WebGLBuffer | null = null;
+  private givenBoxes: WebGLBuffer | null = null;
 
   /**
    * An op the canvas paints, finished and cut out; painted only when it isn't kept from before. An eraser (`cut`) is
    * painted as what it leaves.
    */
   private byCanvas(op: RunOp, cut: boolean, w: number, h: number, assets: AssetCache): Painted | null {
-    const had = this.painted.get(op);
+    const had = this.painted?.get(op);
     if (had) return had;
     const done = this.easel.paint(op, cut, w, h, assets);
     if (!done) return null;
-    const made = { tex: createImageTexture(this.gl), box: done.box };
-    uploadBox(this.gl, made.tex, done.canvas, done.box);
-    this.keep(op, made);
+    const made = this.shelves(w, h).put(op, done.box);
+    uploadBox(this.gl, made.on, made.x, made.y, done.canvas, done.box);
     return made;
   }
 
-  private keep(op: RunOp, p: Painted): void {
-    const [x0, y0, x1, y1] = p.box;
-    this.painted.put(op, p, (x1 - x0) * (y1 - y0) * 4);
+  /** The sheets for the pieces of a page of w x h. */
+  private shelves(w: number, h: number): Shelves<RunOp, WebGLTexture> {
+    const sw = Math.max(SHEET_SIDE, w), sh = Math.max(SHEET_SIDE, h);
+    if (this.painted?.w !== sw || this.painted.h !== sh) {
+      this.painted?.clear();
+      this.painted = new Shelves(sw, sh, Math.max(2, Math.floor(PAINTED_BYTES / (sw * sh * 4))), () => createCanvasTexture(this.gl, sw, sh), (tex) => this.gl.deleteTexture(tex));
+    }
+    return this.painted;
   }
 
   /** The ops among these that take long to paint and aren't kept from before. */
-  slow(ops: readonly RunOp[]): RunOp[] { return ops.filter((op) => isSlow(op) && !this.painted.get(op)); }
+  slow(ops: readonly RunOp[]): RunOp[] { return ops.filter((op) => isSlow(op) && !this.painted?.get(op)); }
 
-  /** Takes an op painted beside the app (see hand-worker.ts), finished: `pic` is its `box`. */
-  take(op: RunOp, pic: ImageBitmap, box: Box): void {
-    if (this.painted.get(op)) return; // the app didn't wait for it
-    const made = { tex: createImageTexture(this.gl), box };
-    uploadPainted(this.gl, made.tex, pic);
-    this.keep(op, made);
+  /** Takes an op painted beside the app (see hand-worker.ts) for a page of w x h, finished: `pic` is its `box`. */
+  take(op: RunOp, pic: ImageBitmap, box: Box, w: number, h: number): void {
+    if (this.painted?.get(op)) return; // the app didn't wait for it
+    const made = this.shelves(w, h).put(op, box);
+    uploadPainted(this.gl, made.on, made.x, made.y, pic);
   }
 
   /** An op as it was painted, if it is kept: its pixels, as a 2D canvas gives them, and which box they are. */
   read(op: RunOp): { px: Uint8ClampedArray<ArrayBuffer>; box: Box } | null {
-    const gl = this.gl, p = this.painted.get(op);
+    const gl = this.gl, p = this.painted?.get(op);
     if (!p) return null;
     const w = p.box[2] - p.box[0], h = p.box[3] - p.box[1], px = new Uint8Array(w * h * 4);
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.fbo);
-    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, p.tex, 0);
-    gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, px);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, p.on, 0);
+    gl.readPixels(p.x, p.y, w, h, gl.RGBA, gl.UNSIGNED_BYTE, px);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, null, 0);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     return { px: unpremultiplied(px), box: p.box };
@@ -316,6 +343,7 @@ export class InkPainter {
     deleteTarget(gl, this.sheet);
     this.sheet = null;
     this.easel = new Easel();
-    this.painted.clear();
+    this.painted?.clear();
+    this.painted = null;
   }
 }

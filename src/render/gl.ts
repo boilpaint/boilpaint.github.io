@@ -103,20 +103,15 @@ export function uploadMask(gl: GL, tex: WebGLTexture, src: OffscreenCanvas): voi
   gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, gl.RED, gl.UNSIGNED_BYTE, src);
 }
 
-let boxCanvas: OffscreenCanvas | null = null;
-
-/**
- * Fills a texture with box [x0, y0, x1, y1) of a canvas (the texture takes the box's size). The box is copied into a
- * canvas of its size first (an exact premultiplied copy), so no sub-rectangle unpack is needed.
- */
-export function uploadBox(gl: GL, tex: WebGLTexture, src: OffscreenCanvas, box: [number, number, number, number]): void {
-  const [x0, y0, x1, y1] = box, w = x1 - x0, h = y1 - y0;
-  boxCanvas ??= new OffscreenCanvas(w, h);
-  if (boxCanvas.width !== w || boxCanvas.height !== h) { boxCanvas.width = w; boxCanvas.height = h; }
-  const g = boxCanvas.getContext('2d')!;
-  g.globalCompositeOperation = 'copy';
-  g.drawImage(src, x0, y0, w, h, 0, 0, w, h);
-  uploadImage(gl, tex, boxCanvas);
+/** Copies box [x0, y0, x1, y1) of a canvas into a texture, from x, y on (premultiplied, top-down). */
+export function uploadBox(gl: GL, tex: WebGLTexture, x: number, y: number, src: OffscreenCanvas, box: readonly [number, number, number, number]): void {
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  setUnpack(gl);
+  gl.pixelStorei(gl.UNPACK_SKIP_PIXELS, box[0]);
+  gl.pixelStorei(gl.UNPACK_SKIP_ROWS, box[1]);
+  gl.texSubImage2D(gl.TEXTURE_2D, 0, x, y, box[2] - box[0], box[3] - box[1], gl.RGBA, gl.UNSIGNED_BYTE, src);
+  gl.pixelStorei(gl.UNPACK_SKIP_PIXELS, 0);
+  gl.pixelStorei(gl.UNPACK_SKIP_ROWS, 0);
 }
 
 /**
@@ -134,11 +129,11 @@ export function uploadBitmap(gl: GL, tex: WebGLTexture, bmp: ImageBitmap): void 
   uploadImage(gl, tex, c);
 }
 
-/** Upload a picture cut from a canvas with createImageBitmap: it is premultiplied and top-down as it is. */
-export function uploadPainted(gl: GL, tex: WebGLTexture, pic: ImageBitmap): void {
+/** Copies a picture cut from a canvas with createImageBitmap into a texture, from x, y on: it is premultiplied and top-down as it is. */
+export function uploadPainted(gl: GL, tex: WebGLTexture, x: number, y: number, pic: ImageBitmap): void {
   gl.bindTexture(gl.TEXTURE_2D, tex);
   setUnpack(gl);
-  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, pic);
+  gl.texSubImage2D(gl.TEXTURE_2D, 0, x, y, gl.RGBA, gl.UNSIGNED_BYTE, pic);
 }
 
 export interface Target { tex: WebGLTexture; fbo: WebGLFramebuffer; w: number; h: number; levels: number }

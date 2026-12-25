@@ -497,7 +497,16 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     const busy = !!live || playing || exporting || glLost || document.hidden || performance.now() - lastInkAt < 1500;
     if (busy || compositor.warmNext()) warmTimer = window.setTimeout(warmUp, busy ? 1000 : 250);
   }
+  /** Makes the canvases as big as the stage. Doing that with a painted canvas waits until all of it is really painted. */
+  function sizeCanvases(): void {
+    dpr = window.devicePixelRatio || 1;
+    const w = Math.max(1, Math.round(stage.clientWidth * dpr)), h = Math.max(1, Math.round(stage.clientHeight * dpr));
+    if (glCanvas.width === w && glCanvas.height === h) return;
+    glCanvas.width = overlay.width = w;
+    glCanvas.height = overlay.height = h;
+  }
   try {
+    sizeCanvases(); // (before anything is painted)
     compositor = startGL();
     pushGL();
   } catch (e) {
@@ -2459,12 +2468,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
   }
 
   const resize = () => {
-    dpr = window.devicePixelRatio || 1;
-    const w = Math.max(1, Math.round(stage.clientWidth * dpr)), h = Math.max(1, Math.round(stage.clientHeight * dpr));
-    if (glCanvas.width !== w || glCanvas.height !== h) {
-      glCanvas.width = overlay.width = w;
-      glCanvas.height = overlay.height = h;
-    }
+    sizeCanvases();
     popover.close();
     fitted = true;
     setView(fit());

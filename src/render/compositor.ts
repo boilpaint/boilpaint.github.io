@@ -857,7 +857,7 @@ export class Compositor {
   }
 
   /** Takes a piece that was painted beside the app: it is there when a drawing needs it. */
-  take(op: RunOp, done: Finished): void { if (!this.disposed) this.ink.take(op, done.pic, done.box); }
+  take(op: RunOp, done: Finished): void { const p = this.project; if (p && !this.disposed) this.ink.take(op, done.pic, done.box, p.width, p.height); }
 
   /**
    * Paints a drawing layer's live runs, and bakes its oldest runs when it is over the run budget.
