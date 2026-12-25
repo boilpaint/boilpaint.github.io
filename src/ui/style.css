@@ -288,7 +288,16 @@ label.bp-line { cursor: pointer; }
 
 /* a video to bring in: where it goes, from when to when, how fast */
 .bp-vimport .bp-warn { color: var(--bp-red); }
-.bp-vimport-preview { width: 100%; max-height: min(200px, 18vh); border-radius: var(--bp-r-in); background: #000; }
+.bp-clips { display: grid; grid-template-columns: 1fr 1fr; gap: var(--bp-g2); margin-bottom: 4px; } /* the clip, playing: smooth, and in steps (ui/clip-choice.ts) */
+.bp-clips.one { grid-template-columns: 1fr; }
+.bp-clip { gap: var(--bp-g1); padding: 4px 4px 8px; }
+.bp-clip-pic { height: 120px; border-radius: var(--bp-r-xs); }
+.bp-clip-rows { display: flex; gap: var(--bp-g1); align-self: stretch; }
+.bp-clip-icons { display: grid; gap: var(--bp-g1); }
+.bp-clip-icons > svg { width: 16px; height: 10px; }
+.bp-clip-strip { height: 24px; }
+.bp-clip > b { font-size: var(--bp-t); font-weight: 600; }
+.bp-clip > .bp-btile-name { color: var(--bp-soft); }
 .bp-vimport-sum { font-weight: 600; }
 .bp-progress-fill { height: 100%; width: 0; background: var(--bp-accent); transition: width 0.15s; }
 /* Import stays in reach when the window has to scroll */
