@@ -42,7 +42,13 @@ the round shape) took 2.9 ms for 60 lines instead of 52 ms.
 4. **Opening.** Graphics programs are started together and in the background; the compositor stays alive between drawings;
    small pictures wait until the drawing shows.
 5. **Brush textures** are made ahead of time, in idle moments after a brush is picked.
-6. **Android.** No extra full-screen layer around the page; asks for the screen's fastest refresh rate.
+6. **Android.** No extra full-screen layer around the page. (Asking for the screen's fastest refresh rate was left out:
+   Android raises the rate by itself when the screen is touched, and a change to it could not be measured here.)
+7. **Beside the app.** A worker paints with the same code: slow pieces (torn paper, craft brushes) while the pen draws and
+   after it lifts. Until a piece is there, what the pen left stays on the screen.
+8. **Selections** move as one picture. **The bucket** reads the layer back from the graphics chip.
+9. **Painted pieces live on a few big sheets**: making a texture for each took longer than painting it.
+10. **Mending.** Undo, erasing and changing a line paint only the box they touch.
 
 ## Rules
 
@@ -50,3 +56,27 @@ the round shape) took 2.9 ms for 60 lines instead of 52 ms.
 - A line may differ from before only in the smoothing of its edge pixels. Checked by comparing pictures, with numbers.
 - An edit that redraws a part must give the same picture as drawing everything afresh (`/src/dev/scene.html`, 0 pixels off).
 - One change at a time, measured before and after.
+
+## Results (the same desktop PC, version 1.0.10 against this branch, one after the other)
+
+The longest time the app was stuck, in ms:
+
+| What | 1.0.10 | Now |
+| --- | --- | --- |
+| Undo, 900 lines on one layer | 1413 | 165 |
+| Bucket, one tap in an animation | 1200 | 69 |
+| Torn pieces in a selection: pick up, drag, put down | 411, 322, 778 | 80, 8, 26 |
+| Lifting the pen: leaf, two-tone torn, acrylic (20 lines there) | 544, 395, 169 | 29, 39, 29 |
+| Painting with acrylic | 213 | 5 |
+| Next frame (24 frames, 2 layers) | 175 | 19 |
+| Playing that animation | 107 | 23 |
+
+Until a drawing shows, in seconds: 600 lines 7.1, now 2.7 to 3.1; full of craft brushes 4.5, now 3.9; the very first start
+5.0 to 5.5, now 0.3 to 0.4. Playing keeps the graphics thread busy for 1.3 to 1.9 of 3 seconds instead of all of them.
+
+What still takes long: a drawing full of craft pieces is painted in one go when it opens. It could show its small picture
+first and fill in bit by bit. A native engine is not needed for any of the above.
+
+Looks: of 42 brushes 40 are the same to the pixel, torn paper is 1 step of 255 off at most, yarn differs between two runs
+of the same version too. PNG exports are the same byte for byte. Frames of a GIF differ by at most 8 steps of 255, only in
+the shade along torn edges. Nothing was measured on a tablet.
