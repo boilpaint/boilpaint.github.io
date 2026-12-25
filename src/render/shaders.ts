@@ -419,13 +419,7 @@ void main() {
   for (int n = 0; n < TIMES(9); n++) { // its cell and the ones around it
     ivec2 cc = base + ivec2(n % 3 - 1, n / 3 - 1);
     if (hashCell(cc, s) <= 1.0 - uSpark.y) continue;
-    vec2 ctr = floor((vec2(cc) + vec2(hashCell(cc, s ^ 0x1234u), hashCell(cc, s ^ 0x5678u))) * uSpark.x) + 0.5, near = ctr;
-    if (uSparkHow.y > 0.0) { // around the line: where a step to a random side finds ink
-      float a = TURN * hashCell(cc, s ^ 0x3333u);
-      near += uSparkHow.y * sqrt(hashCell(cc, s ^ 0x4444u)) * vec2(cos(a), sin(a));
-    }
-    vec4 under = src(moved(near, 0.0));
-    if (under.a <= 0.0) continue;
+    vec2 ctr = floor((vec2(cc) + vec2(hashCell(cc, s ^ 0x1234u), hashCell(cc, s ^ 0x5678u))) * uSpark.x) + 0.5;
     float arm = mix(uSpark.z, uSpark.w, hashCell(cc, s ^ 0x9abcu)) + 0.5, on = 1.0, g = 0.0;
     if (stay) { on = 0.5 + 0.5 * cos(TURN * (uPhase + hashCell(cc, s ^ 0x7777u))); arm *= 0.4 + 0.6 * on; }
     vec2 d = p - ctr, q = abs(d);
@@ -438,7 +432,14 @@ void main() {
     else if (uSparkHow.x < 2.5) g = clamp(arm * 0.62 - length(d) + 0.5, 0.0, 1.0);
     else { float t = (hashCell(cc, s ^ 0x2222u) - 0.5) * 0.9; g = clamp(0.5 - heartAt(mat2(cos(t), sin(t), -sin(t), cos(t)) * d / (arm * 0.86)) * arm * 1.3, 0.0, 1.0); }
     g *= on;
-    if (g <= glint.a) continue;
+    if (g <= glint.a) continue; // (most of it isn't in a star: only then is it worth looking what is under one)
+    vec2 near = ctr;
+    if (uSparkHow.y > 0.0) { // around the line: where a step to a random side finds ink
+      float a = TURN * hashCell(cc, s ^ 0x3333u);
+      near += uSparkHow.y * sqrt(hashCell(cc, s ^ 0x4444u)) * vec2(cos(a), sin(a));
+    }
+    vec4 under = src(moved(near, 0.0));
+    if (under.a <= 0.0) continue;
     vec3 ink = uSparkInk;
     if (uSparkHow.w > 1.5) ink = 0.62 + 0.38 * cos(TURN * (hashCell(cc, s ^ 0x6666u) + vec3(0.0, 0.33, 0.67)));
     else if (uSparkHow.w > 0.5) ink = mix(plain(under), vec3(1.0), 0.6);
