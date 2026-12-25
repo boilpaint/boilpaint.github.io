@@ -46,9 +46,9 @@ class MainActivity : Activity() {
       .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
       .addPathHandler("/opened/", WebViewAssetLoader.InternalStoragePathHandler(this, opened))
       .build()
+    // (No layer of its own: the window is accelerated already, so that would only copy the whole screen once more each frame.)
     web = WebView(this).apply {
       setBackgroundColor(Color.parseColor("#E2D8F3"))
-      setLayerType(View.LAYER_TYPE_HARDWARE, null)
       settings.javaScriptEnabled = true
       settings.domStorageEnabled = true
       settings.allowFileAccess = false
