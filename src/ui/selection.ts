@@ -1,10 +1,10 @@
 import { cssVar } from './theme';
 import { apply, aroundPoint, itemBounds, mul } from '../model/geometry';
 import { isLookItem } from '../model/looks';
-import { isMaterial, strokeSpill } from '../model/mixed-media';
-import { IDENTITY, type DrawItem, type Mat2D, type StrokeItem } from '../model/types';
-import { drawItem, type AssetCache } from '../render/brushes';
+import { IDENTITY, type DrawItem, type Mat2D } from '../model/types';
+import type { AssetCache } from '../render/brushes';
 import { canvasToScreen, type View } from '../render/view';
+import { Lifted, type PieceHost } from './lifted';
 
 type Ctx = OffscreenCanvasRenderingContext2D;
 type Pt = [number, number];
@@ -15,6 +15,7 @@ export interface SelectionHost {
   view(): View;
   dpr(): number;
   assets: AssetCache;
+  pieces: PieceHost;
   /** The pending transform or the drag state changed (redraw / live preview). */
   changed(): void;
   /** Writes `m` (pre-multiplied) into the selected items (ids) or, for an image layer (ids empty), into layer.transform. */
@@ -24,6 +25,7 @@ export interface SelectionHost {
 const HIT_PX = 22;      // finger-friendly hit radius, CSS px
 const KNOB_PX = 38;     // rotate knob distance above the top edge, CSS px
 const MIN_K = 0.02, MAX_K = 60;
+const RESTED_MS = 150;  // a zoom has ended when nothing moved for this long
 
 const viewMatrix = (v: View): Mat2D => {
   const c = Math.cos(v.rotation) * v.scale, s = Math.sin(v.rotation) * v.scale;
@@ -31,25 +33,13 @@ const viewMatrix = (v: View): Mat2D => {
 };
 const isIdentity = (m: Mat2D) => m.every((v, i) => Math.abs(v - IDENTITY[i]) < 1e-9);
 
-/** Craft materials take a while to draw: while selected they move as a picture of themselves, made once at canvas size. */
-const pictures = new WeakMap<StrokeItem, { canvas: OffscreenCanvas; x: number; y: number }>();
-function pictureOf(it: StrokeItem, assets: AssetCache): { canvas: OffscreenCanvas; x: number; y: number } {
-  let p = pictures.get(it);
-  if (!p) {
-    const b = itemBounds(it), t = it.transform, more = strokeSpill(it.brush, it.size, it.points) * Math.max(Math.hypot(t[0], t[1]), Math.hypot(t[2], t[3])) + 2;
-    const x = Math.floor(b.x - more), y = Math.floor(b.y - more);
-    const canvas = new OffscreenCanvas(Math.min(4096, Math.max(1, Math.ceil(b.x + b.w + more) - x)), Math.min(4096, Math.max(1, Math.ceil(b.y + b.h + more) - y)));
-    drawItem(canvas.getContext('2d')!, { ...it, transform: mul([1, 0, 0, 1, -x, -y], t) }, assets);
-    pictures.set(it, p = { canvas, x, y });
-  }
-  return p;
-}
-
 type Drag = { kind: Hit; corner: number; start: Pt; m0: Mat2D; anchor: Pt; center: Pt };
 
 /** The selection box: lasso drawing, handles, hit testing, and the live preview of the pending transform. */
 export class SelectionOverlay {
   private items: DrawItem[] = [];
+  private lifted: Lifted | null = null; // the pieces, as they are drawn over the picture
+  private rested: ReturnType<typeof setTimeout> | undefined;
   private image = false;
   private corners: Pt[] = []; // canvas-space quad (TL, TR, BR, BL) before the pending matrix
   private m: Mat2D = IDENTITY;
@@ -82,19 +72,30 @@ export class SelectionOverlay {
         x0 = Math.min(x0, b.x); y0 = Math.min(y0, b.y); x1 = Math.max(x1, b.x + b.w); y1 = Math.max(y1, b.y + b.h);
       }
       this.items = target.items;
+      this.lifted = new Lifted(target.items, this.host.assets, this.host.pieces, () => this.host.changed());
       this.corners = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
     }
     this.host.changed();
   }
 
   clear(): void {
+    clearTimeout(this.rested);
     this.items = [];
+    this.lifted?.done();
+    this.lifted = null;
     this.image = false;
     this.corners = [];
     this.m = IDENTITY;
     this.drag = null;
     this.lasso = null;
     this.host.changed();
+  }
+
+  /** Gives away the pieces as they lie now: they can go on being drawn when they are no longer selected, until `done`. */
+  handOver(): { draw(ctx: Ctx): void; done(): void } | null {
+    const lifted = this.lifted, m = this.m;
+    this.lifted = null;
+    return lifted && { draw: (ctx) => { lifted.draw(ctx, mul(viewMatrix(this.host.view()), m), false); }, done: () => lifted.done() };
   }
 
   /** Drops the pending transform (the box snaps back). */
@@ -203,17 +204,10 @@ export class SelectionOverlay {
     const v = this.host.view(), dpr = this.host.dpr();
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.globalAlpha = 1;
-    if (this.active && !this.image) {
-      const vm = viewMatrix(v);
-      const to = mul(vm, this.m);
-      for (const it of this.items) {
-        if (it.kind === 'stroke' && isMaterial(it.brush)) {
-          const pic = pictureOf(it, this.host.assets);
-          ctx.setTransform(...to);
-          ctx.drawImage(pic.canvas, pic.x, pic.y);
-          ctx.setTransform(1, 0, 0, 1, 0, 0);
-        } else drawItem(ctx, { ...it, transform: mul(to, it.transform) }, this.host.assets); // (draws nothing for a modifier)
-      }
+    if (this.lifted) {
+      const sharp = this.lifted.draw(ctx, mul(viewMatrix(v), this.m), this.dragging);
+      clearTimeout(this.rested);
+      if (!sharp && !this.dragging) this.rested = setTimeout(() => this.host.changed(), RESTED_MS);
     }
     if (this.active) this.drawBox(ctx, dpr);
     if (this.lasso && this.lasso.length >= 4) {

@@ -1,8 +1,13 @@
+import { itemBounds, mul } from '../model/geometry';
 import { isMaterial } from '../model/mixed-media';
 import type { RunOp } from '../model/runs';
+import type { StrokeItem } from '../model/types';
 import type { AssetCache } from './brushes';
+import { PAPER_TILE } from './paper';
 import { opsBounds, type Box } from './raster';
-import { drawOp, isTorn } from './torn';
+import { drawOp, isTorn, itemSpill } from './torn';
+
+const MOST_SIDE = 4096;
 
 /** Strokes merged into one shape are all painted again with each new one: from this many on, that takes long. */
 const MANY = 6;
@@ -18,6 +23,16 @@ export function isSlow(op: RunOp): boolean {
     case 'stroke': return isSlowBrush(op.brush);
     default: return false;
   }
+}
+
+/**
+ * A piece on a page of its own that has room for all of it, also for what is outside the page of the drawing. It is moved
+ * there by dx, dy: whole tiles of paper, so that its paper and its tear are the same.
+ */
+export function onOwnPage(it: StrokeItem): { op: StrokeItem; w: number; h: number; dx: number; dy: number } {
+  const b = itemBounds(it), more = itemSpill(it, it), room = (v: number) => -Math.floor((v - more) / PAPER_TILE) * PAPER_TILE;
+  const dx = room(b.x), dy = room(b.y), end = (v: number) => Math.max(1, Math.min(MOST_SIDE, Math.ceil(v + more)));
+  return { op: { ...it, transform: mul([1, 0, 0, 1, dx, dy], it.transform) }, w: end(b.x + b.w + dx), h: end(b.y + b.h + dy), dx, dy };
 }
 
 /**

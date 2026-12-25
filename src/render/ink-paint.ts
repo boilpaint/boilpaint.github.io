@@ -5,7 +5,7 @@ import { createImageTexture, createTarget, deleteTarget, uploadBox, uploadImage,
 import { Kept } from './kept';
 import { isLine, LAY_FLOATS, planInk, POINT_BYTES, type Batch, type Step } from './lines';
 import { Programs } from './programs';
-import type { Box } from './raster';
+import { unpremultiplied, type Box } from './raster';
 
 /**
  * One round-ended piece of a line per instance, from the point before last (aA) to the last one (aB). Coordinates are
@@ -295,6 +295,19 @@ export class InkPainter {
     const made = { tex: createImageTexture(this.gl), box };
     uploadPainted(this.gl, made.tex, pic);
     this.keep(op, made);
+  }
+
+  /** An op as it was painted, if it is kept: its pixels, as a 2D canvas gives them, and which box they are. */
+  read(op: RunOp): { px: Uint8ClampedArray<ArrayBuffer>; box: Box } | null {
+    const gl = this.gl, p = this.painted.get(op);
+    if (!p) return null;
+    const w = p.box[2] - p.box[0], h = p.box[3] - p.box[1], px = new Uint8Array(w * h * 4);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.fbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, p.tex, 0);
+    gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, px);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, null, 0);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    return { px: unpremultiplied(px), box: p.box };
   }
 
   /** Frees everything but the programs (it comes back on the next paint). */

@@ -40,8 +40,8 @@ import { drawItem, type AssetCache } from '../render/brushes';
 import { mergeLayout } from '../model/merge';
 import { drawOp } from '../render/torn';
 import { Compositor } from '../render/compositor';
-import { isSlowBrush } from '../render/easel';
-import { Finisher } from '../render/finisher';
+import { Easel, isSlowBrush, onOwnPage } from '../render/easel';
+import { Finisher, type FinishAsk, type Finished } from '../render/finisher';
 import { Hand } from '../render/hand';
 import HandWorker from '../render/hand-worker?worker&inline';
 import type { RunOp } from '../model/runs';
@@ -533,6 +533,19 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     view: () => view,
     dpr: () => dpr,
     assets: deps.assets,
+    pieces: {
+      finished: (it) => (glLost ? null : compositor.finished(it)),
+      async whole(it) {
+        const { op, w, h, dx, dy } = onOwnPage(it), done = (await finishing.ask<(Finished | null)[]>({ kind: 'finish', ops: [op], w, h } satisfies FinishAsk))?.[0];
+        return done ? { pic: done.pic, x: done.box[0] - dx, y: done.box[1] - dy } : null;
+      },
+      paint(it) {
+        const { op, w, h, dx, dy } = onOwnPage(it), done = new Easel().paint(op, false, w, h, deps.assets), [x, y, x1, y1] = done?.box ?? [0, 0, 1, 1];
+        const pic = new OffscreenCanvas(x1 - x, y1 - y);
+        if (done) pic.getContext('2d')!.drawImage(done.canvas, -x, -y);
+        return { pic, x: x - dx, y: y - dy };
+      },
+    },
     changed: () => {
       overlayDirty = true;
       const want = sel.isImage && sel.pending ? { layerId: p.activeLayerId, m: sel.matrix } : null;
@@ -961,6 +974,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     const set = new Set(ids);
     const items = layer.items.filter((i) => set.has(i.id) && i.kind !== 'erase') as DrawItem[];
     if (!items.length) return;
+    if (items.some((i) => i.kind === 'stroke' && isSlowBrush(i.brush))) finishing.wake(); // it paints them again once they are put down
     hiddenIds = items.map((i) => i.id);
     pushGL();
     sel.begin({ items });
@@ -975,13 +989,13 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
   }
 
   function commitSelection(m: Mat2D, ids: string[]): void {
-    const layer = getLayer(p, p.activeLayerId);
+    const layer = getLayer(p, p.activeLayerId), still = sel.handOver();
     sel.clear();
     hiddenIds = null;
-    if (!layer) { pushGL(); return; }
-    if (isPlaced(layer)) commitProject(updateLayer(p, layer.id, { transform: mul(m, layer.transform) }));
-    else commitProject(updateLayer(p, layer.id, { items: transformItems(layer, ids, m).items }));
-    pushGL();
+    if (!layer) pushGL();
+    else if (isPlaced(layer)) commitProject(updateLayer(p, layer.id, { transform: mul(m, layer.transform) }));
+    else commitProject(updateLayer(p, layer.id, { items: transformItems(layer, ids, m).items }), still ?? undefined);
+    if (still && !settling.has(still)) still.done();
   }
 
   /** On an image layer the select tool always shows the box around the image. */
@@ -999,9 +1013,10 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     const base = sel.pending ? transformItems(layer, ids, sel.matrix) : layer;
     const out = fn(base, new Set(ids));
     sel.clear();
-    hiddenIds = null;
+    hiddenIds = out.again.length ? out.again : null; // picked up again right away: not painted into the picture first
     commitProject(updateLayer(p, layer.id, { items: out.layer.items }));
     if (out.again.length) startSelection(out.again);
+    if (!sel.active && hiddenIds) { hiddenIds = null; pushGL(); }
   }
 
   function selDelete(): void {

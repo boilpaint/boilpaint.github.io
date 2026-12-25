@@ -95,6 +95,9 @@ export function asDrawn<R extends { run: Run }>(runs: readonly R[]): R[] {
   return runs.filter((r) => !r.run.look && !r.run.lay?.i);
 }
 
+/** Whether a piece painted in `box` of a w x h page is all there: one that reaches the edge may have been cut off. */
+export const allInside = ([x0, y0, x1, y1]: Box, w: number, h: number): boolean => x0 > 0 && y0 > 0 && x1 < w && y1 < h;
+
 /** Pixels as the graphics chip has them (colors times alpha) as a 2D canvas gives them. Changes them in place. */
 export function unpremultiplied(px: Uint8Array): Uint8ClampedArray<ArrayBuffer> {
   const out = new Uint8ClampedArray(px.buffer as ArrayBuffer, px.byteOffset, px.length);

@@ -6,7 +6,7 @@ import { onionOps, type Onion } from '../model/onion';
 import { splitRuns, type Run, type RunOp } from '../model/runs';
 import type { InsideBlend } from '../model/types';
 import type { BoilSetting, BoilType, Layer, LookKind, PictureLayer, Mat2D, Project } from '../model/types';
-import { isPicture, type Item } from '../model/types';
+import { isPicture, type DrawItem, type Item } from '../model/types';
 import { bakeCap, planBake, type BakePlan } from './bake';
 import type { AssetCache } from './brushes';
 import type { Finished } from './finisher';
@@ -19,7 +19,7 @@ import { InkPainter } from './ink-paint';
 import { drawLookMask, lookRim, type Sheet } from './look-mask';
 import { LookPainter, needsMips } from './looks';
 import { Programs, type ProgramSource } from './programs';
-import { asDrawn, goesOnFrom, leftToPaint, opTokens, opsBounds, runCacheKey, unpremultiplied, type Box } from './raster';
+import { allInside, asDrawn, goesOnFrom, leftToPaint, opTokens, opsBounds, runCacheKey, unpremultiplied, type Box } from './raster';
 import { BOIL, BOIL_TYPES, FULLSCREEN_VS, LAYER_FS, MAX_STRENGTH, QUAD_FS, QUAD_VS, boilFragment, effectPad, uniformsIn } from './shaders';
 import { cutsTo, imageBounds } from './under';
 import type { View } from './view';
@@ -845,6 +845,15 @@ export class Compositor {
       const { keyed, plan } = Compositor.runsOf(st, l.items, frames, assets);
       return this.ink.slow(leftToPaint(keyed, assets, st, plan));
     });
+  }
+
+  /** A stroke as it was painted for the drawing, if that is still here. `cut`: it may go on outside the page. */
+  finished(it: DrawItem): { pic: OffscreenCanvas; x: number; y: number; cut: boolean } | null {
+    const p = this.project, had = p && !this.disposed ? this.ink.read(it) : null;
+    if (!p || !had) return null;
+    const [x, y, x1, y1] = had.box, pic = new OffscreenCanvas(x1 - x, y1 - y);
+    pic.getContext('2d')!.putImageData(new ImageData(had.px, x1 - x, y1 - y), 0, 0);
+    return { pic, x, y, cut: !allInside(had.box, p.width, p.height) };
   }
 
   /** Takes a piece that was painted beside the app: it is there when a drawing needs it. */
