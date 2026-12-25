@@ -5,6 +5,7 @@ import { GestureTracker } from '../input/gestures';
 import { PenTracker, guardTouches } from '../input/pointer';
 import type { Sound } from '../model/types';
 import { FingerHold, FINGER_HOLD_MS, FINGER_HOLD_SLOP_PX } from '../input/finger-hold';
+import { boilName } from '../model/boils';
 import { floodFill, growFill } from '../model/flood';
 import { History, assetsInUse } from '../model/history';
 import { mul, pointsBox } from '../model/geometry';
@@ -71,7 +72,7 @@ import { imageEraseMatrix } from '../model/image-erase';
 import { applyScheme, loadScheme, saveScheme } from './theme';
 import { alphaFactor, loadCurve, saveCurve, sizeFactor, type PressureCurve } from '../model/pressure';
 import {
-  BOIL_LABELS, BRUSHES, MAX_SIZE, SHAPE_LABELS, brushGroups, brushPicker, buildRail, el, iconButton, isBrush, lassoPicker, loadSettings,
+  BRUSHES, MAX_SIZE, SHAPE_LABELS, brushGroups, brushPicker, buildRail, el, iconButton, isBrush, lassoPicker, loadSettings,
   safeStorage, saveSettings, settingsKeyFor, sizeToSlider, sliderToSize, strokeExtras, type BrushSettings, type PickerHost, type RailSlot, type SettingsKey, type ShapeKind, type ToolId,
 } from './tools';
 
@@ -1219,7 +1220,8 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     chipDot.style.width = chipDot.style.height = d + 'px';
     chipDot.style.background = key === 'eraser' ? '#ffffff' : palette.color();
     chipDot.classList.toggle('square', key === 'pixel');
-    chipBoil.textContent = key === 'eraser' ? 'Eraser' : st.boil.type === 'none' || st.boil.strength === 0 ? 'Still' : `${BOIL_LABELS[st.boil.type]} ${st.boil.strength}`;
+    chipBoil.textContent = key === 'eraser' ? 'Eraser' : boilName(st.boil);
+    if (key !== 'eraser' && compositor && !glLost) compositor.warmBoil(st.boil); // ready by the time it is drawn with
     if (studioOn) studio?.refreshTool();
     if (layout === 'compact') compact?.refreshTool();
   }

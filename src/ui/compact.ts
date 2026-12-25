@@ -1,14 +1,15 @@
 import { isLookBrush } from '../model/looks';
 import { isLassoBrush, isMaterial, LASSO_GROUP_LABELS, LASSO_GROUPS, LASSO_LABELS, lassoGroupOf, type LassoGroup, type LassoLook } from '../model/mixed-media';
-import type { BoilType, BrushId } from '../model/types';
+import { MOVE_LABELS, STRENGTH_MAX, type Move } from '../model/boils';
+import type { BrushId } from '../model/types';
 import { caret, chips, heading, segment, slider } from './dom';
 import { colorPair, colorSetView, wheelButton } from './palette-panel';
 import { ICONS } from './icons';
 import type { StudioHost } from './studio';
 import { cssVar } from './theme';
 import {
-  BOIL_LABELS, BRUSH_GROUP_LABELS, BRUSH_GROUPS, BRUSH_LABELS, DRAWING_BRUSHES, FIRST_BRUSH, MAX_STRENGTH, NO_PRESSURE_BRUSHES, SHAPE_LABELS,
-  RepaintGate, boilsFor, brushesIn, brushTile, clampSize, el, evenOpacity, groupOf, iconButton, isBrush, lassoTile,
+  BRUSH_GROUP_LABELS, BRUSH_GROUPS, BRUSH_LABELS, DRAWING_BRUSHES, FIRST_BRUSH, NO_PRESSURE_BRUSHES, SHAPE_LABELS,
+  RepaintGate, brushesIn, brushTile, clampSize, el, evenOpacity, groupOf, iconButton, isBrush, lassoTile, movesFor,
   settingsKeyFor, sizeToSlider, sliderToSize, toolLabel, type BrushGroup, type BrushSettings, type SettingsKey, type ShapeKind, type ToolId,
 } from './tools';
 
@@ -122,13 +123,13 @@ export function buildCompact(host: CompactHost): Compact {
   let boils = '';
   /** The boils this brush can have. */
   const fillBoils = (k: SettingsKey) => {
-    const types = boilsFor(k);
+    const types = movesFor(k);
     if (boils === types.join()) return;
     boils = types.join();
-    boilSel.replaceChildren(...types.map((t) => { const o = el('option', '', BOIL_LABELS[t]); o.value = t; return o; }));
+    boilSel.replaceChildren(...types.map((t) => { const o = el('option', '', MOVE_LABELS[t]); o.value = t; return o; }));
   };
   boilRow.append(el('span', '', 'Boil'), boilSel, caret());
-  const strength = bar('Strength', 0, MAX_STRENGTH, (s, v) => { s.boil = { ...s.boil, strength: v }; }, String);
+  const strength = bar('Strength', 0, STRENGTH_MAX, (s, v) => { s.boil = { ...s.boil, strength: v }; }, String);
   const pressHead = el('div', 'bp-c-head');
   pressHead.append(heading('Pressure'), small('Curve', 'How hard you press, and what you get', host.openCurve));
   const pct = (v: number) => (v ? v + '%' : 'Off');
@@ -165,7 +166,7 @@ export function buildCompact(host: CompactHost): Compact {
   // ---- behaviour ----
   const key = (): SettingsKey | null => settingsKeyFor(host.tool(), host.lastBrush(), host.lassoLook());
   const edit = (fn: (k: SettingsKey) => void) => { const k = key(); if (!k) return; fn(k); host.settingsChanged(); show(); };
-  boilSel.addEventListener('change', () => edit((k) => { host.settings[k].boil = { ...host.settings[k].boil, type: boilSel.value as BoilType }; }));
+  boilSel.addEventListener('change', () => edit((k) => { host.settings[k].boil = { ...host.settings[k].boil, type: boilSel.value as Move }; }));
 
   /** Puts the current values in the rows (without rebuilding them, so a slider mid-drag keeps working). */
   function show(): void {
@@ -198,7 +199,7 @@ export function buildCompact(host: CompactHost): Compact {
     const st = k ? host.settings[k] : null;
     const isEraser = k === 'eraser';
     title.textContent = !k ? toolLabel(t) : isEraser ? 'Eraser' : k === 'fill' ? toolLabel(t) : t === 'shape' || t === 'lasso' ? `${toolLabel(t)} · ${t === 'lasso' && isLassoBrush(k as LassoLook) ? LASSO_LABELS[k as LassoLook] : BRUSH_LABELS[k as BrushId]}` : BRUSH_LABELS[k as BrushId];
-    more.hidden = !k || !(isLookBrush(k) || isMaterial(k) || k === 'torn2');
+    more.hidden = !k || isEraser;
     size.row.hidden = !st || k === 'fill' || (t === 'lasso' && isLookBrush(k as string));
     opacity.row.hidden = !st || isEraser || k === 'fill';
     boilRow.hidden = strength.row.hidden = !st || isEraser;

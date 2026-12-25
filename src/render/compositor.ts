@@ -1,3 +1,4 @@
+import { MOVES } from '../model/boils';
 import { layerBoilFrame, slowestBoil } from '../model/timing';
 import { invert, itemBounds, mul } from '../model/geometry';
 import { MAX_LAYS, layAt } from '../model/lays';
@@ -5,7 +6,7 @@ import { cutFrom, fxAreas, fxMoves, hasFx, layerLooksAt, lookBeat, needBox, spre
 import { onionOps, type Onion } from '../model/onion';
 import { splitRuns, type Run, type RunOp } from '../model/runs';
 import type { InsideBlend } from '../model/types';
-import type { BoilSetting, BoilType, Layer, LookKind, PictureLayer, Mat2D, Project } from '../model/types';
+import type { BoilSetting, Layer, LookKind, PictureLayer, Mat2D, Project } from '../model/types';
 import { isPicture, type DrawItem, type Item } from '../model/types';
 import { bakeCap, planBake, type BakePlan } from './bake';
 import type { AssetCache } from './brushes';
@@ -20,7 +21,7 @@ import { drawLookMask, lookRim, type Sheet } from './look-mask';
 import { LookPainter, needsMips } from './looks';
 import { Programs, type ProgramSource } from './programs';
 import { allInside, asDrawn, leftToPaint, opTokens, opsBounds, runCacheKey, unpremultiplied, wayToPaint, type Box, type RunPic, type Way } from './raster';
-import { BOIL, BOIL_TYPES, FULLSCREEN_VS, LAYER_FS, MAX_STRENGTH, QUAD_FS, QUAD_VS, boilFragment, effectPad, uniformsIn } from './shaders';
+import { BOIL, FULLSCREEN_VS, LAYER_FS, QUAD_FS, QUAD_VS, boilFragment, boilNumbers, boilProgram, effectPad, uniformsIn, type BoilProgram } from './shaders';
 import { cutsTo, imageBounds } from './under';
 import type { View } from './view';
 import { PAPER_TILE, paperOffset, paperScale, paperTile } from './paper';
@@ -31,7 +32,6 @@ import { dustCanvas, tapeCanvas } from './scanbed';
 const SCAN_PLAIN_GRAIN = 35;
 import type { PaperType } from '../model/types';
 
-const BOIL_UNIFORMS = ['uTex', 'uInv', 'uSrcSize', 'uPost', 'uSeed', 'uStrength', 'uPhase', 'uOpacity'];
 
 /** Flipbook budget: all boil frames' composites are cached while they fit in this many bytes. */
 export const FLIPBOOK_BUDGET_BYTES = 256 * 1024 * 1024;
@@ -67,22 +67,18 @@ export function runBounds(run: Run, w: number, h: number): Box | null {
   return clampBox(x0 - pad, y0 - pad, x1 + pad, y1 + pad, w, h);
 }
 
-/** A run or image is still (no effect pass needed) when its type is 'none' or its strength is 0. */
-function effectiveType(b: BoilSetting): BoilType {
-  // An unknown type (a file from a newer version) draws still rather than failing.
-  return b.type === 'none' || !(b.strength > 0) || !BOIL_TYPES.includes(b.type) ? 'none' : b.type;
-}
-
 /** What it draws with: a program for each way of moving, one that copies layers, one that shows the picture. */
-type ProgramName = BoilType | 'layer' | 'quad';
+type ProgramName = BoilProgram | 'layer' | 'quad';
 const programOf = (k: ProgramName): ProgramSource =>
   k === 'layer' ? { vs: FULLSCREEN_VS, fs: LAYER_FS, uniforms: uniformsIn(LAYER_FS) }
     : k === 'quad' ? { vs: QUAD_VS, fs: QUAD_FS, uniforms: uniformsIn(QUAD_VS, QUAD_FS) }
-      : { vs: FULLSCREEN_VS, fs: boilFragment(k), uniforms: BOIL_UNIFORMS };
-/** The ways things move in a drawing. */
-const movesIn = (p: Project): Set<BoilType> => new Set(p.layers.flatMap((l) => (!l.visible ? []
-  : isPicture(l) ? [effectiveType(l.boil)]
-    : l.kind === 'drawing' ? l.items.flatMap((it) => (it.kind === 'erase' ? [] : [effectiveType(it.boil)])) : [])));
+      : (() => { const fs = boilFragment(k as BoilProgram); return { vs: FULLSCREEN_VS, fs, uniforms: uniformsIn(fs) }; })();
+/** What the things in a drawing are moved with. */
+const movesIn = (p: Project): Set<BoilProgram> => new Set(p.layers.flatMap((l) => (!l.visible ? []
+  : isPicture(l) ? [boilProgram(l.boil)]
+    : l.kind === 'drawing' ? l.items.flatMap((it) => (it.kind === 'erase' ? [] : [boilProgram(it.boil)])) : [])));
+/** What is made ready ahead of time: each way to move. (With something on top: warmBoil, once a brush has it.) */
+const LIKELY: BoilProgram[] = MOVES.filter((m) => m !== 'reshuffle');
 
 /** A live run's picture on the GPU, and what it shows. */
 interface RunTex extends RunPic { tex: WebGLTexture }
@@ -226,10 +222,13 @@ export class Compositor {
 
   /** Gets one more way of moving ready in the background, so that picking it later doesn't wait. False: there are no more. */
   warmNext(): boolean {
-    if (this.disposed || this.isLost() || this.warmed >= BOIL_TYPES.length) return false;
-    if (this.progs.ready(BOIL_TYPES[this.warmed])) this.warmed++;
+    if (this.disposed || this.isLost() || this.warmed >= LIKELY.length) return false;
+    if (this.progs.ready(LIKELY[this.warmed])) this.warmed++;
     return true;
   }
+
+  /** Gets what a boil setting is drawn with ready in the background, before its first stroke. */
+  warmBoil(b: BoilSetting): void { if (!this.disposed && !this.isLost()) this.progs.warm(boilProgram(b)); }
 
   /** Gets a look ready in the background, before its first stroke. */
   warmLook(kind: LookKind): void { if (!this.disposed && !this.isLost()) this.painter.warm(kind); }
@@ -1323,7 +1322,7 @@ export class Compositor {
       return;
     }
     // Still runs skip the effect: the 'none' program is a straight (transformed, posterized) copy.
-    const prog = this.progs.get(effectiveType(boil)) ?? this.progs.must('none');
+    const prog = this.progs.get(boilProgram(boil)) ?? this.progs.must('none');
     gl.useProgram(prog.prog);
     gl.bindTexture(gl.TEXTURE_2D, tex);
     const u = prog.u;
@@ -1331,9 +1330,11 @@ export class Compositor {
     gl.uniformMatrix3fv(u.uInv, false, inv);
     gl.uniform2f(u.uSrcSize, srcW, srcH);
     gl.uniform1f(u.uPost, posterize > 1 ? posterize : 0);
-    gl.uniform1f(u.uSeed, fi * BOIL.seedStep + hash);
-    gl.uniform1f(u.uStrength, Math.max(0, Math.min(MAX_STRENGTH, boil.strength)) / 100);
-    gl.uniform1f(u.uPhase, fi / frames);
+    for (const [name, v] of Object.entries(boilNumbers(boil, fi, frames, hash))) {
+      const at = u[name];
+      if (!at) continue; // (this program has no use for it)
+      if (v.length === 1) gl.uniform1fv(at, v); else if (v.length === 2) gl.uniform2fv(at, v); else if (v.length === 3) gl.uniform3fv(at, v); else gl.uniform4fv(at, v);
+    }
     gl.uniform1f(u.uOpacity, opacity);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }

@@ -1,3 +1,4 @@
+import { boilKey, planOf } from './boils';
 import { layCount, relay } from './lays';
 import { isLookBrush, lookKey, strokeLook } from './looks';
 import { insideOf, mergeLayout, type MergeOp, type RenderOp } from './merge';
@@ -18,12 +19,12 @@ export type RunOp = RenderOp | PartOp | LookOp;
  */
 export interface Run { key: string; boil: BoilSetting; ops: RunOp[]; blend?: InsideBlend; look?: Look; opacity?: number; lay?: { i: number; n: number } }
 
-export function boilKey(b: BoilSetting): string {
-  return `${b.type}:${b.strength}`;
-}
+export { boilKey };
 
 const IDENT: Mat2D = [1, 0, 0, 1, 0, 0];
 const STILL: BoilSetting = { type: 'none', strength: 0 };
+/** A setting without its movement. */
+const stilled = (b: BoilSetting): BoilSetting => (b.fx && planOf(b).extras.length ? { ...STILL, fx: b.fx } : STILL);
 
 /** The blend of a torn two-tone stroke or merged shape whose middle needs a run of its own, else null. */
 export function splitBlend(op: RenderOp): InsideBlend | null {
@@ -99,7 +100,7 @@ export function splitRuns(items: Parameters<typeof mergeLayout>[0], frames = 1):
     const key = boilKey(boil);
     if (boil.type === 'reshuffle' && boil.strength > 0 && lays > 1) {
       if (key === last) for (let i = 0; i < lays; i++) runs[runs.length - lays + i].ops.push(relay(it, i, boil.strength));
-      else for (let i = 0; i < lays; i++) runs.push({ key: `${key}#${i}/${lays}`, boil: STILL, ops: [relay(it, i, boil.strength)], lay: { i, n: lays } });
+      else for (let i = 0; i < lays; i++) runs.push({ key: `${key}#${i}/${lays}`, boil: stilled(boil), ops: [relay(it, i, boil.strength)], lay: { i, n: lays } });
       last = key;
       continue;
     }

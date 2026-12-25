@@ -1,6 +1,26 @@
-/** 'reshuffle' lays the piece down again on each boil step (see model/runs.ts); the rest are shader effects. */
-export type BoilType = 'boil' | 'wiggle' | 'scratch' | 'shake' | 'chalk' | 'echo' | 'shimmer' | 'sparkle' | 'glow' | 'reshuffle' | 'none';
-export interface BoilSetting { type: BoilType; strength: number } // 0..300 (MAX_STRENGTH)
+/**
+ * How a line moves (model/boils.ts): 'reshuffle' lays the piece down again on each boil step (see model/runs.ts), the rest
+ * are done by the graphics chip. The last seven are only in older drawings: they are a boil of another size, or a boil
+ * with something on top.
+ */
+export type BoilType = 'boil' | 'shake' | 'wave' | 'slices' | 'drip' | 'reshuffle' | 'none' | 'wiggle' | 'scratch' | 'chalk' | 'echo' | 'shimmer' | 'sparkle' | 'glow';
+export type SparkShape = 'star' | 'plus' | 'dot' | 'heart';
+/** Glints: `amount` how many, `size` px across, `color` one, 'own' (a pale one of the line) or 'rainbow'; `around`: near the line too; `twinkle`: they stay where they are and come and go. */
+export interface Sparkle { amount: number; size: number; shape: SparkShape; color: string; around?: true; twinkle?: true }
+/** What goes on top of a line, whichever way it moves. Amounts 0..100, lengths in canvas px. */
+export interface BoilFx {
+  sparkle?: Sparkle;
+  /** A halo; without a color it is the line's own. */
+  glow?: { amount: number; size: number; color?: string };
+  /** A fainter copy, `far` px off, somewhere else on each step. */
+  echo?: { amount: number; far: number };
+  /** Grains of `size` px knocked out of the line. */
+  chalk?: { amount: number; size: number };
+  /** How much its color and brightness change from step to step. */
+  shimmer?: { amount: number };
+}
+/** `strength` 0..300; `wide` -100..100: how fine or wide the way it moves is. */
+export interface BoilSetting { type: BoilType; strength: number; wide?: number; fx?: BoilFx }
 export type BrushId = 'pencil' | 'pen' | 'marker' | 'crayon' | 'spray' | 'pixel'
   | 'halftone' | 'tape' | 'fold' | 'riso' | 'linocut' | 'photocopy' | 'gouache' | 'watercolor' | 'charcoal' | 'glitter' | 'stitch' | 'staple' | 'coffee'
   | 'torn' | 'torn2' | 'masking' | 'bloom' | MaterialBrush | LookBrush;

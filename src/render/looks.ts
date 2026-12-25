@@ -5,7 +5,7 @@ import { LOOK_UNIFORMS, lookFragment } from './look-shaders';
 import { PAPER_TILE, paperTile } from './paper';
 import { Programs } from './programs';
 import type { Box } from './raster';
-import { BOIL, BOIL_TYPES, FULLSCREEN_VS, MAX_STRENGTH } from './shaders';
+import { BOIL, FULLSCREEN_VS, wobbleOf } from './shaders';
 
 /** Looks that only read the picture as it is, so its mipmaps needn't be made. */
 const PLAIN_READ = new Set<LookKind>(['bw', 'paper', 'misprint', 'gel', 'strips', 'drag', 'zoom', 'crumple', 'reveal', 'lift']);
@@ -13,28 +13,6 @@ export const needsMips = (k: LookKind): boolean => !PLAIN_READ.has(k);
 
 /** The ready-made ink pairs of Two inks: the light one, then the one that carries the shadows. */
 export const RISO_INKS: Record<string, [string, string]> = { pink: ['#ff48b0', '#0078bf'], sun: ['#ff7a30', '#00737c'], berry: ['#f65058', '#00a05a'] };
-
-/** The bits of a 32-bit float, as the shader's floatBitsToUint sees them. */
-const f32 = new Float32Array(1), u32 = new Uint32Array(f32.buffer);
-function hashU(x: number): number {
-  x = Math.imul((x ^ (x >>> 16)) >>> 0, 0x7feb352d) >>> 0;
-  x = Math.imul((x ^ (x >>> 15)) >>> 0, 0x846ca68b) >>> 0;
-  return (x ^ (x >>> 16)) >>> 0;
-}
-const hashF = (v: number, salt: number): number => { f32[0] = v; return (hashU((u32[0] ^ salt) >>> 0) >>> 8) / 16777216; };
-
-/**
- * How a mask wobbles under a boil setting, matching the boil pass (shaders.ts `displacement`): noise frequency, how far
- * (canvas px), and a jump of the whole piece. Boils that change color, not shape, just wobble. Pure.
- */
-export function wobbleOf(b: BoilSetting | undefined, seed: number): [number, number, number, number] {
-  if (!b || b.type === 'none' || !(b.strength > 0) || !BOIL_TYPES.includes(b.type)) return [0, 0, 0, 0];
-  const s = Math.min(MAX_STRENGTH, b.strength) / 100;
-  const freq = BOIL.noiseScale * (b.type === 'wiggle' ? BOIL.wiggleFreq : b.type === 'scratch' ? BOIL.scratchFreq : 1);
-  const amp = b.type === 'wiggle' ? BOIL.wiggleAmp : b.type === 'scratch' ? BOIL.scratchAmp : b.type === 'shake' ? BOIL.shakeBoil : 1;
-  const jump = b.type === 'shake' ? 2 * s * BOIL.maxDisp * BOIL.shakeAmp : 0;
-  return [freq / Math.max(1, Math.sqrt(s)), s * BOIL.maxDisp * amp, (hashF(seed, 0x31) - 0.5) * jump, (hashF(seed, 0x32) - 0.5) * jump];
-}
 
 /** One look to draw. Lengths in canvas px; `k`: canvas px per px of a 1920 px tall drawing. */
 export interface LookDraw {
