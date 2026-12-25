@@ -63,4 +63,27 @@ describe('Settling: strokes being finished beside the app', () => {
     s.got('a');
     expect(s.land()).toBeNull();
   });
+
+  test('it says which ones no longer wait, when they land and when all are shown at once', () => {
+    const gone: string[] = [], s = new Settling<string, string, string>((still) => gone.push(still));
+    s.add('one', ['a'], 'still one');
+    s.add('two', ['b'], 'still two');
+    s.add('three', ['c'], 'still three');
+    s.got('a');
+    s.land();
+    expect(gone).toEqual(['still one']);
+    s.clear();
+    expect(gone).toEqual(['still one', 'still two', 'still three']);
+    s.clear();
+    expect(gone.length).toBe(3);
+  });
+
+  test('it knows whether one is still waiting', () => {
+    const s = new Settling<string, string, string>();
+    s.add('one', ['a'], 'still one');
+    expect(s.has('still one')).toBe(true);
+    expect(s.has('still two')).toBe(false);
+    s.clear();
+    expect(s.has('still one')).toBe(false);
+  });
 });

@@ -7,6 +7,7 @@ import { plainLine } from '../render/materials';
 import type { Box } from '../render/raster';
 import { invert, mul } from '../model/geometry';
 import { isMaterial, polylineLength, strokeSpill } from '../model/mixed-media';
+import { Spares } from './spare-canvas';
 import type { BrushId, Mat2D, StrokeItem } from '../model/types';
 
 type Ctx = OffscreenCanvasRenderingContext2D;
@@ -17,6 +18,8 @@ const RESEED = new Set<BrushId>(['spray', 'glitter', 'photocopy', 'linocut']);
 /** See-through brushes drawn at full strength piece by piece and faded once at blit time, so the joins don't bead. */
 // brush -> how see-through its preview is (watercolor's finished wash is thinned in the middle, so about half)
 const FADE_AT_BLIT = new Map<BrushId, number>([['watercolor', 0.5], ['charcoal', 1]]);
+/** What strokes are kept on while they are drawn: the next one uses it again. */
+export const spares = new Spares(2);
 const viewKeyOf = (vm: Mat2D, w: number, h: number): string => `${w}x${h}:${vm.join(',')}`;
 
 /**
@@ -32,8 +35,8 @@ const viewKeyOf = (vm: Mat2D, w: number, h: number): string => `${w}x${h}:${vm.j
  * preview can differ slightly at segment joins. The committed stroke is always drawItem on the full item.
  */
 export class LiveStroke {
-  private prefix: OffscreenCanvas;
-  private pctx: Ctx;
+  private prefix!: OffscreenCanvas; // there from the first time it is drawn (see reset)
+  private pctx!: Ctx;
   private scratch: OffscreenCanvas | null = null;
   private drawn = 0; // points (x, y pairs) already in the prefix (materials: all of them, the last bit still to change)
   private segments = 0;
@@ -44,6 +47,7 @@ export class LiveStroke {
   private follower: Follower | null = null; // paints a material beside the app
   private held: Mat2D | null = null; // and the view the prefix then shows it in
   private viewKey = '';
+  private over = false;
   private box = [Infinity, Infinity, -Infinity, -Infinity]; // screen-space bounds of what's in the prefix
 
   /**
@@ -54,9 +58,15 @@ export class LiveStroke {
     // Torn paper is worked out over the whole shape at once (too slow for every pen move): while drawing it shows as
     // a plain band in its color, and tears on pen-up. `points` stays the caller's array.
     if (look.brush === 'torn' || look.brush === 'torn2') this.look = { ...look, brush: 'marker', opacity: look.opacity * 0.8 };
-    this.prefix = new OffscreenCanvas(1, 1);
-    this.pctx = this.prefix.getContext('2d')!;
     if (beside && !beside.hand.broken && isMaterial(look.brush) && !WHOLE.has(look.brush)) this.follower = new Follower(beside.hand, look, (...a) => this.took(...a));
+  }
+
+  /** It won't be drawn again. */
+  done(): void {
+    if (this.over) return;
+    this.over = true;
+    if (this.viewKey) spares.give(this.prefix);
+    if (this.scratch) spares.give(this.scratch);
   }
 
   private get accumulatesOpaque(): boolean {
@@ -66,6 +76,7 @@ export class LiveStroke {
 
   /** Draw the preview onto `out` through view matrix `vm`. It draws on top of what is there (the onion skin). */
   render(out: Ctx, vm: Mat2D, predicted: number[]): void {
+    if (this.over) return;
     if (this.follower && !this.follower.lost) { this.renderFollowed(out, vm, predicted); return; }
     const W = out.canvas.width, H = out.canvas.height;
     const key = viewKeyOf(vm, W, H);
@@ -173,6 +184,7 @@ export class LiveStroke {
     out.restore();
   }
   private took(done: Followed | null, vm: Mat2D, w: number, h: number): void {
+    if (this.over) { done?.pic?.close(); return; }
     const key = viewKeyOf(vm, w, h);
     if (!done) this.viewKey = ''; // from here on the app paints it itself, from the start
     else if (key !== this.viewKey) { this.reset(w, h, key); this.held = vm; }
@@ -204,9 +216,9 @@ export class LiveStroke {
   }
 
   private reset(w: number, h: number, key: string): void {
-    if (this.prefix.width !== w || this.prefix.height !== h) {
-      this.prefix.width = w;
-      this.prefix.height = h;
+    if (this.prefix?.width !== w || this.prefix.height !== h) {
+      this.prefix = spares.take(w, h);
+      this.pctx = this.prefix.getContext('2d')!;
     } else {
       this.pctx.setTransform(1, 0, 0, 1, 0, 0);
       this.pctx.clearRect(0, 0, w, h);
@@ -264,7 +276,7 @@ export class LiveStroke {
     let alpha = this.accumulatesOpaque ? this.look.opacity : fade ? this.look.opacity * fade : 1;
     if (this.look.brush === 'pencil' || this.look.brush === 'charcoal') {
       // grain is cut on a copy so the prefix stays a clean opaque path for the next segments
-      const sc = (this.scratch ??= new OffscreenCanvas(W, H));
+      const sc = (this.scratch ??= spares.take(W, H));
       if (sc.width !== W || sc.height !== H) { sc.width = W; sc.height = H; }
       const s = sc.getContext('2d')!;
       s.setTransform(1, 0, 0, 1, 0, 0);

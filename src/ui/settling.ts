@@ -6,7 +6,11 @@
 export class Settling<P, W, Still = () => void> {
   private all: { p: P; wants: Set<W>; still: Still }[] = [];
 
+  /** `gone` is told about each one that no longer waits. */
+  constructor(private gone: (still: Still) => void = () => {}) {}
+
   get size(): number { return this.all.length; }
+  has(still: Still): boolean { return this.all.some((s) => s.still === still); }
 
   /** `still` draws it as it was under the pen. */
   add(p: P, wants: Iterable<W>, still: Still): void { this.all.push({ p, wants: new Set(wants), still }); }
@@ -18,11 +22,13 @@ export class Settling<P, W, Still = () => void> {
   land(): P | null {
     let n = 0;
     while (n < this.all.length && !this.all[n].wants.size) n++;
-    return n ? this.all.splice(0, n)[n - 1].p : null;
+    const landed = this.all.splice(0, n);
+    for (const s of landed) this.gone(s.still);
+    return n ? landed[n - 1].p : null;
   }
 
   /** Draws those still waiting, oldest first. */
   draw(each: (still: Still) => void): void { for (const s of this.all) each(s.still); }
 
-  clear(): void { this.all = []; }
+  clear(): void { for (const s of this.all.splice(0)) this.gone(s.still); }
 }

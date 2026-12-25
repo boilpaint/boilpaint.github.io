@@ -53,7 +53,7 @@ import { buildStudio, type Studio } from './studio';
 import { buildCompact, COMPACT_W, type Compact } from './compact';
 import { curveEditor } from './pressure-ui';
 import { buildPalette, rgbToHex, wheelPanel } from './palette-panel';
-import { LiveStroke } from './live-stroke';
+import { LiveStroke, spares } from './live-stroke';
 import { Settling } from './settling';
 import { TRACE_MOTIONS, traceStroke, type TraceMode, type TraceMotion, type TraceSpeed } from '../model/trace';
 import { openExportDialog } from './export-dialog';
@@ -132,8 +132,8 @@ type Live =
   | { kind: 'seldrag' };
 /** What the pen leaves ink with (or takes it away). */
 type Ink = Extract<Live, { kind: 'stroke' | 'erase' | 'shape' | 'lassofill' }>;
-/** Draws ink that isn't in the picture yet. */
-type Still = (ctx: OffscreenCanvasRenderingContext2D) => void;
+/** Ink that isn't in the picture yet: draws it, and lets go of it. */
+interface Still { draw(ctx: OffscreenCanvasRenderingContext2D): void; done(): void }
 
 const r2 = (v: number) => Math.round(v * 100) / 100;
 /** Keeps a small choice for next time. */
@@ -410,7 +410,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
 
   // Ink that takes long to paint (torn paper, paint, sequins...) is finished beside the app: it goes on showing as it did
   // under the pen, and goes into the picture once it is done.
-  const settling = new Settling<Project, RunOp, Still>();
+  const settling = new Settling<Project, RunOp, Still>((still) => still.done());
   const finishing = new Hand(() => new HandWorker());
   /** Another one paints the stroke under the pen, so that a long finish doesn't hold up the next stroke. */
   const following = new Hand(() => new HandWorker());
@@ -1894,8 +1894,15 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     overlayDirty = true;
     cancelHold();
     if (!l || closed) return;
+    const color = palette.color(), preview = l.kind === 'stroke' || l.kind === 'erase' ? l.preview : null;
+    const still: Still = { draw: (ctx) => drawInk(ctx, l as Ink, [], color), done: () => preview?.done() };
+    const later = putDown(l, still);
+    if (!settling.has(still)) still.done();
+    return later;
+  }
+  /** What was drawn goes into the drawing. */
+  function putDown(l: Live, still: Still): Promise<void> | void {
     if (l.kind === 'filltap') { void fillAt(l.x, l.y); return; }
-    const color = palette.color(), still: Still = (ctx) => drawInk(ctx, l as Ink, [], color);
     if (l.kind === 'lassofill') {
       if (l.points.length < 6 || isTapPoints(l.points)) return;
       if (!l.as) return lassoFill(l.points, still);
@@ -2075,7 +2082,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
       ctx.drawImage(stickerGhost(moving), 0, 0, moving.w, moving.h);
       ctx.restore();
     }
-    settling.draw((still) => still(ctx)); // ink that is being finished
+    settling.draw((still) => still.draw(ctx)); // ink that is being finished
     if (live?.kind === 'stroke' || live?.kind === 'erase') drawInk(ctx, live, live.predicted);
     else if (live?.kind === 'shape') drawInk(ctx, live);
     if (eraseQueue.length) {
@@ -2508,6 +2515,8 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
       clearTimeout(warmTimer);
       finishing.dispose();
       following.dispose();
+      settling.clear();
+      spares.drop();
       timeline.dispose();
       player.dispose();
       document.removeEventListener('visibilitychange', onHidden);
