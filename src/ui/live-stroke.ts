@@ -86,7 +86,8 @@ export class LiveStroke {
     if (WHOLE.has(this.look.brush)) {
       // These look at the whole stroke at once (tape strips, stitch spacing, a staple or ring between the ends, paint
       // that pools or runs dry along its length), so they are redrawn whole each frame instead of piece by piece.
-      drawItem(out, { ...this.look, points: pts.concat(predicted), transform: vm }, this.assets); // predicted points get full pressure
+      live.on = this.look.brush === 'washi'; // (the others look the same either way)
+      try { drawItem(out, { ...this.look, points: pts.concat(predicted), transform: vm }, this.assets); } finally { live.on = false; } // predicted points get full pressure
       return;
     }
     if (this.look.brush === 'tape') { this.renderTape(out, vm, predicted); return; }

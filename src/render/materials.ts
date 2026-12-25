@@ -495,9 +495,12 @@ function drawWashi(ctx: Ctx, it: StrokeItem): void {
     const pat = g.createPattern(tile, 'repeat')!;
     pat.setTransform(at.scale(scale));
     g.save();
-    g.shadowColor = 'rgba(30,20,20,.32)'; // canvas shadows ignore the transform: device px
-    const k = Math.hypot(g.getTransform().a, g.getTransform().b) || 1;
-    g.shadowBlur = S * 0.07 * k; g.shadowOffsetX = S * 0.02 * k; g.shadowOffsetY = S * 0.035 * k;
+    const t = g.getTransform(), k = Math.hypot(t.a, t.b) || 1, dx = S * 0.02 * k, dy = S * 0.035 * k; // canvas shadows ignore the transform: device px
+    if (live.on) { // while it is drawn, every strip is drawn again on every frame: a few plain shadows, as a blurred one for each is too much
+      g.fillStyle = 'rgba(30,20,20,.09)';
+      for (const m of [0.7, 1.4, 2.1]) { g.setTransform(t.a, t.b, t.c, t.d, t.e + dx * m, t.f + dy * m); path(); g.fill(); }
+      g.setTransform(t);
+    } else { g.shadowColor = 'rgba(30,20,20,.32)'; g.shadowBlur = S * 0.07 * k; g.shadowOffsetX = dx; g.shadowOffsetY = dy; }
     path();
     g.fillStyle = pat;
     g.fill();
