@@ -70,18 +70,33 @@ describe('chainOf (a stroke as round-ended pieces)', () => {
     const p = [0, 0, 4, 0, 6, 5, 12, 4];
     expect(count(chainOf(stroke(p, { transform: [20, 0, 0, 20, 0, 0] }))!)).toBeGreaterThan(count(chainOf(stroke(p))!));
   });
-  test('with pressure: its own points, each as wide as its pressure', () => {
-    const c = chainOf(stroke([0, 0, 10, 0, 20, 5], { w: [0.5, 1, 0.01] }))!;
-    expect(c).toEqual({ pts: [0, 0, 2.5, 10, 0, 5, 20, 5, 0.25], a: null });
+  test('with pressure: the same curve, as wide as the pressure on the way', () => {
+    const p = [0, 0, 10, 0, 20, 5], c = chainOf(stroke(p, { w: [0.5, 1, 0.01] }))!, plain = chainOf(stroke(p))!;
+    expect(c.a).toBeNull();
+    expect(count(c)).toBe(count(plain));
+    for (let i = 0; i < count(c); i++) expect(pt(c, i).slice(0, 2)).toEqual(pt(plain, i).slice(0, 2));
+    expect(pt(c, 0)[2]).toBe(2.5);
+    expect(pt(c, count(c) - 1)[2]).toBe(0.25);
+    expect(Math.max(...Array.from({ length: count(c) }, (_, i) => pt(c, i)[2]))).toBeGreaterThan(3.7);
   });
   test('pressure that is missing, broken or too big counts as full', () => {
     const c = chainOf(stroke([0, 0, 10, 0, 20, 5, 30, 5], { w: [0, 2, NaN] }))!;
-    expect([0, 1, 2, 3].map((i) => pt(c, i)[2])).toEqual([5, 5, 5, 5]);
+    for (let i = 0; i < count(c); i++) expect(pt(c, i)[2]).toBe(5);
   });
-  test('pressure opacity gives each point a strength', () => {
-    const c = chainOf(stroke([0, 0, 10, 0, 20, 5], { a: [0.2, 0.4] }))!;
-    expect(c.a).toEqual([0.2, 0.4, 1]);
-    expect(c.pts).toEqual([0, 0, 5, 10, 0, 5, 20, 5, 5]);
+  test('pressure opacity gives each point a strength, which goes along smoothly', () => {
+    const c = chainOf(stroke([0, 0, 40, 0, 80, 5, 160, 5], { a: [0.2, 0.4] }))!;
+    expect(c.a).toHaveLength(count(c));
+    expect(c.a![0]).toBeCloseTo(0.2, 9);
+    expect(c.a![c.a!.length - 1]).toBeCloseTo(1, 2);
+    for (let i = 1; i < c.a!.length; i++) expect(c.a![i]).toBeGreaterThanOrEqual(c.a![i - 1]);
+  });
+  test('pressure opacity: a pen that rests or lifts in place is one point', () => {
+    const c = chainOf(stroke([0, 0, 0.1, 0, 30, 0, 30.1, 0], { w: [0.3, 0.8, 0.8, 0.1], a: [0.3, 0.8, 0.8, 0.1] }))!;
+    const ends = [pt(c, 0), pt(c, count(c) - 1)], inside = (q: number[], e: number[]) => Math.hypot(q[0] - e[0], q[1] - e[1]) + q[2] <= e[2];
+    for (const e of ends) expect(Array.from({ length: count(c) }, (_, i) => pt(c, i)).filter((q) => inside(q, e))).toEqual([e]); // no disc inside a disc
+    expect(ends[0][0] - ends[0][2]).toBeCloseTo(-3.9, 6); // it reaches as far as the pen did
+    expect(ends[1][0] + ends[1][2]).toBeCloseTo(34, 6);
+    expect(c.a![c.a!.length - 1]).toBeCloseTo(0.8, 2);
   });
   test('moves, turns and scales with its stroke', () => {
     const t: Mat2D = [0, 2, -2, 0, 100, 50];

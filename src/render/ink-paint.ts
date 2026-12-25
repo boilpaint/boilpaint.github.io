@@ -17,14 +17,16 @@ layout(location = 1) in vec3 aA;
 layout(location = 2) in vec3 aB;
 layout(location = 3) in vec4 aC;
 layout(location = 4) in vec4 aR;
+layout(location = 5) in vec4 aCA; // the color at aA (aC: at aB)
 uniform vec2 uSize;
 flat out vec3 vP;
 flat out vec3 vA;
 flat out vec3 vB;
 flat out vec4 vC;
+flat out vec4 vCA;
 flat out vec4 vR;
 void main() {
-  vP = aP; vA = aA; vB = aB; vC = aC; vR = aR;
+  vP = aP; vA = aA; vB = aB; vC = aC; vCA = aCA; vR = aR;
   gl_Position = vec4(2.0, 2.0, 0.0, 1.0); // between two lines: nothing
   if (aA.z < 0.0 || aB.z < 0.0) return;
   vec2 d = aB.xy - aA.xy;
@@ -37,7 +39,8 @@ void main() {
 
 /**
  * How much of the pixel the piece covers. A line is one shape, so at its edge a piece adds only what the piece before it
- * left: laid over each other, they come to the shape's own edge. Inside, the newest piece counts (pressure opacity).
+ * left: laid over each other, they come to the shape's own edge. With pressure opacity (uVary) a piece also takes the place
+ * of what is under it: it runs from one strength to the next, and only its front is round (see paint-line.ts).
  */
 const PIECE_FS = /* glsl */ `#version 300 es
 precision highp float;
@@ -45,7 +48,9 @@ flat in vec3 vP;
 flat in vec3 vA;
 flat in vec3 vB;
 flat in vec4 vC;
+flat in vec4 vCA;
 flat in vec4 vR;
+uniform float uVary;
 out vec4 outColor;
 float cover(vec2 p, vec3 a, vec3 b) {
   vec2 d = b.xy - a.xy, v = p - a.xy;
@@ -58,9 +63,19 @@ float cover(vec2 p, vec3 a, vec3 b) {
 void main() {
   vec2 p = gl_FragCoord.xy;
   if (p.x < vR.x || p.y < vR.y || p.x > vR.z || p.y > vR.w) discard;
+  vec4 ink = vC;
+  if (uVary > 0.5) {
+    vec2 d = vB.xy - vA.xy;
+    float l = length(d);
+    if (l > 1e-4) {
+      float slant = clamp((vA.z - vB.z) / l, -1.0, 1.0), at = dot(p - vA.xy, d) / l, s = vA.z * slant, e = l + vB.z * slant;
+      if (at < s && vP.z >= 0.0) discard;
+      ink = mix(vCA, vC, clamp((at - s) / max(e - s, 1e-4), 0.0, 1.0));
+    }
+  }
   float c = cover(p, vA, vB);
   if (vP.z >= 0.0 && c < 0.999) { float q = cover(p, vP, vA); c = c > q ? (c - q) / (1.0 - q) : 0.0; }
-  outColor = vC * c;
+  outColor = ink * c;
 }`;
 
 /** A box of the target, filled from the sheet (a line) or from a picture the size of the box. */
@@ -118,7 +133,7 @@ export class InkPainter {
   private painted: Shelves<RunOp, WebGLTexture> | null = null; // (ops are never changed, only replaced)
 
   constructor(private gl: GL) {
-    this.progs = new Programs(gl, (k) => (k === 'piece' ? { vs: PIECE_VS, fs: PIECE_FS, uniforms: ['uSize'] } : { vs: LAY_VS, fs: LAY_FS, uniforms: ['uSize', 'uSheet', 'uGrain'] }));
+    this.progs = new Programs(gl, (k) => (k === 'piece' ? { vs: PIECE_VS, fs: PIECE_FS, uniforms: ['uSize', 'uVary'] } : { vs: LAY_VS, fs: LAY_FS, uniforms: ['uSize', 'uSheet', 'uGrain'] }));
     this.progs.warm('piece');
     this.progs.warm('lay');
     this.pieceVao = gl.createVertexArray()!;
@@ -126,7 +141,7 @@ export class InkPainter {
     this.points = gl.createBuffer()!;
     this.boxes = gl.createBuffer()!;
     this.fbo = gl.createFramebuffer()!;
-    for (const [vao, n] of [[this.pieceVao, 5], [this.layVao, 4]] as const) {
+    for (const [vao, n] of [[this.pieceVao, 6], [this.layVao, 4]] as const) {
       gl.bindVertexArray(vao);
       for (let i = 0; i < n; i++) { gl.enableVertexAttribArray(i); gl.vertexAttribDivisor(i, 1); }
     }
@@ -209,17 +224,19 @@ export class InkPainter {
     return { full: at[0], vary: at.slice(1, 4), direct: at[4] };
   }
 
-  /** Draws the pieces between `count` points from byte `at` on. */
-  private pieces(at: number, count: number, w: number, h: number): void {
+  /** Draws the pieces between `count` points from byte `at` on. `vary`: their strength follows the pen. */
+  private pieces(at: number, count: number, w: number, h: number, vary = false): void {
     const gl = this.gl, piece = this.progs.must('piece'), n = POINT_BYTES;
     if (count < 3) return;
     gl.useProgram(piece.prog);
     gl.uniform2f(piece.u.uSize, w, h);
+    gl.uniform1f(piece.u.uVary, vary ? 1 : 0);
     gl.bindVertexArray(this.pieceVao);
     gl.bindBuffer(gl.ARRAY_BUFFER, this.points);
     for (let i = 0; i < 3; i++) gl.vertexAttribPointer(i, 3, gl.FLOAT, false, n, at + i * n);
     gl.vertexAttribPointer(3, 4, gl.UNSIGNED_BYTE, true, n, at + 2 * n + 12);
     gl.vertexAttribPointer(4, 4, gl.UNSIGNED_SHORT, false, n, at + 2 * n + 16);
+    gl.vertexAttribPointer(5, 4, gl.UNSIGNED_BYTE, true, n, at + n + 12);
     gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, count - 2);
   }
 
@@ -235,7 +252,7 @@ export class InkPainter {
     b.vary.forEach((l, ch) => {
       if (!l.count) return;
       gl.colorMask(ch === 0, ch === 1, ch === 2, false);
-      this.pieces(at.vary[ch], l.count, w, h);
+      this.pieces(at.vary[ch], l.count, w, h, true);
     });
     gl.colorMask(true, true, true, true);
   }

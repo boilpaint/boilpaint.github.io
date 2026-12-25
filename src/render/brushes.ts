@@ -4,6 +4,8 @@ import { mulberry32 } from '../model/rng';
 import { drawMixedBrush, drawMixedFill, drawTapeCut, live } from './mixed';
 import { drawTorn, isTorn } from './torn';
 import { drawMaterial } from './materials';
+import { paintLine } from './paint-line';
+import { CURVE_OFF, PenLine } from './pen-line';
 import type { BrushId, FillItem, Item, Mat2D } from '../model/types';
 
 /** Decoded pictures by asset id. `ensure` (when present) loads ids that are decoded on demand, such as video frames. */
@@ -182,53 +184,14 @@ const at = (f: number[] | undefined, i: number) => { const v = f?.[i]; return ty
 /** The factor between point i-1 and i, t of the way. */
 const lerpAt = (f: number[] | undefined, i: number, t: number) => (f ? at(f, i - 1) + (at(f, i) - at(f, i - 1)) * t : 1);
 
-/** A capsule from (x0,y0, radius r0) to (x1,y1, radius r1), all wound the same way so overlaps never cancel. */
-function capsule(ctx: Ctx, x0: number, y0: number, r0: number, x1: number, y1: number, r1: number): void {
-  ctx.moveTo(x0 + r0, y0);
-  ctx.arc(x0, y0, r0, 0, Math.PI * 2);
-  ctx.moveTo(x1 + r1, y1);
-  ctx.arc(x1, y1, r1, 0, Math.PI * 2);
-  const dx = x1 - x0, dy = y1 - y0, len = Math.hypot(dx, dy);
-  if (len < 1e-6) return;
-  const nx = -dy / len, ny = dx / len;
-  const q = [x0 + nx * r0, y0 + ny * r0, x1 + nx * r1, y1 + ny * r1, x1 - nx * r1, y1 - ny * r1, x0 - nx * r0, y0 - ny * r0];
-  let area = 0;
-  for (let k = 0; k < 8; k += 2) area += q[k] * q[(k + 3) % 8] - q[(k + 2) % 8] * q[k + 1];
-  if (area < 0) for (let k = 0; k < 4; k += 2) { // reverse to match the arcs' direction
-    const j = 6 - k;
-    [q[k], q[j]] = [q[j], q[k]]; [q[k + 1], q[j + 1]] = [q[j + 1], q[k + 1]];
-  }
-  ctx.moveTo(q[0], q[1]);
-  ctx.lineTo(q[2], q[3]); ctx.lineTo(q[4], q[5]); ctx.lineTo(q[6], q[7]);
-  ctx.closePath();
-}
+/** How wide a stroke is at point i, from its middle. `grow`: that much wider all round. */
+const pressRadius = (size: number, pr: Press, i: number, grow: number) => (grow ? Math.max(0, (size * at(pr.w, i)) / 2 + grow) : Math.max(size * at(pr.w, i), 0.5) / 2);
 
-/**
- * A stroke whose width and opacity change from point to point, as capsules between neighbouring points, in the
- * current fillStyle. Opacity changes are drawn so each piece replaces what is under it ('copy' inside its own shape)
- * instead of piling up, so the joins never darken. `ctx` must be a layer of its own (a scratch or the live preview).
- */
+/** A stroke whose width and strength follow the pen, in the current fillStyle. With pressure opacity `ctx` must be a layer of its own. */
 export function pressurePath(ctx: Ctx, pts: number[], size: number, pr: Press, grow = 0): void {
-  const n = pts.length / 2;
-  if (n === 0) return;
-  const r = (i: number) => (grow ? Math.max(0, (size * at(pr.w, i)) / 2 + grow) : Math.max(size * at(pr.w, i), 0.5) / 2);
-  const varyAlpha = !!pr.a?.length;
-  const piece = (i: number) => { // capsule from point i-1 (or i itself, for the first) to point i
-    const j = Math.max(0, i - 1);
-    ctx.beginPath();
-    capsule(ctx, pts[j * 2], pts[j * 2 + 1], r(j), pts[i * 2], pts[i * 2 + 1], r(i));
-    if (!varyAlpha) { ctx.fill('nonzero'); return; }
-    ctx.save();
-    ctx.clip('nonzero');
-    ctx.globalAlpha = at(pr.a, i);
-    ctx.globalCompositeOperation = 'copy';
-    const pad = Math.max(r(i), r(j)) + 2;
-    const x0 = Math.min(pts[j * 2], pts[i * 2]) - pad, y0 = Math.min(pts[j * 2 + 1], pts[i * 2 + 1]) - pad;
-    ctx.fillRect(x0, y0, Math.abs(pts[i * 2] - pts[j * 2]) + pad * 2, Math.abs(pts[i * 2 + 1] - pts[j * 2 + 1]) + pad * 2);
-    ctx.restore();
-  };
-  if (n === 1) { piece(0); return; }
-  for (let i = 1; i < n; i++) piece(i);
+  const m = ctx.getTransform(), l = new PenLine(CURVE_OFF / (Math.hypot(m.a, m.b) || 1), !!pr.a?.length);
+  for (let i = 0; i * 2 + 1 < pts.length; i++) l.add(pts[i * 2], pts[i * 2 + 1], pressRadius(size, pr, i, grow), at(pr.a, i));
+  paintLine(ctx, l.end());
 }
 
 function drawPen(ctx: Ctx, pts: number[], color: string, size: number, opacity: number, smooth: boolean, pr?: Press): void {
