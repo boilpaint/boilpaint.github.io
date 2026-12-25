@@ -1,5 +1,5 @@
 import { mulberry32 } from '../model/rng';
-import type { BrushId } from '../model/types';
+import type { BrushId, StrokeItem } from '../model/types';
 import { deviceBounds, grainTile, hasPress, makeTile, pointsBounds, pressurePath, scratch, strokePath, type Bounds, type Ctx, type Press } from './brushes';
 import { Gouges } from './gouges';
 import { frill } from './stain';
@@ -313,5 +313,38 @@ export function drawShaped(ctx: Ctx, brush: BrushId, pts: number[], color: strin
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   put(ctx, how.paint ? o.pic : s.pic, 'source-over', opacity * (how.strength ?? 1));
   ctx.restore();
+  return true;
+}
+
+/**
+ * Draws strokes of one brush and color as if they were one: their lines first, and then one look of them all, so nothing
+ * shows where they cross. `ctx` has the size of what is drawn; `cut` takes out what was erased after stroke i. False for
+ * the brushes this can't be done with.
+ */
+export function drawJoined(ctx: Ctx, members: readonly StrokeItem[], paper: DOMMatrix, cut: (g: Ctx, i: number) => void): boolean {
+  const { brush, color, seed } = members[0], how = LOOKS[brush];
+  if (!how?.paint || marksFor(brush, 1, 0)) return false; // (streaks and cuts are each stroke's own)
+  const b: Bounds = [0, 0, ctx.canvas.width, ctx.canvas.height], s = layer('shape', b);
+  let size = 0, k = 1;
+  const ms = members.map((it) => new DOMMatrix([...it.transform]));
+  members.forEach((it, i) => {
+    const l = it.a?.length ? layer('one line', b) : s, wide = it.size * (how.wide ?? 1), scale = Math.hypot(ms[i].a, ms[i].b) || 1;
+    if (it.size * scale > size * k) { size = it.size; k = scale; }
+    l.g.save();
+    l.g.setTransform(ms[i]);
+    l.g.fillStyle = l.g.strokeStyle = color;
+    const pr: Press = { w: it.w, a: it.a };
+    if (hasPress(pr)) pressurePath(l.g, it.points, wide, pr);
+    else strokePath(l.g, it.points, wide, true);
+    l.g.restore();
+    if (l !== s) put(s.g, l.pic);
+    s.g.globalAlpha = 1;
+    s.g.globalCompositeOperation = 'source-over';
+    cut(s.g, i);
+  });
+  const o = layer('shaped', b), d: Drawn = { color, size, seed, m: ms[0], k, paper, marks: null };
+  how.paint(o.g, s.pic, b, d);
+  members.forEach((it, i) => how.dry?.(o.g, s.pic, b, it.points, { ...d, size: it.size, seed: it.seed, m: ms[i] }));
+  put(ctx, o.pic, 'source-over', how.strength ?? 1);
   return true;
 }

@@ -1890,14 +1890,17 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     overlayDirty = true;
   }
 
-  /** Holding the pen still at the start of a stroke turns it into an eyedropper pick (the stroke is dropped). */
+  /**
+   * Holding the pen still at the start of a stroke turns it into an eyedropper pick (the stroke is dropped). Not on bare
+   * paper: whoever hesitates there wants to draw, and would go on in the paper's own color, seeing nothing.
+   */
   function armHold(x: number, y: number): void { hold = live && { x, y, at: screens.ms, owner: live }; }
   function cancelHold(): void { hold = null; }
   function holdDue(): void {
     if (!hold || screens.ms - hold.at < HOLD_MS) return;
     const { x, y, owner } = hold;
     hold = null;
-    if (live !== owner) return;
+    if (live !== owner || isBare(x, y)) return;
     live = { kind: 'pick' };
     dropFresh(fresh);
     if (lookShown) pushGL(); // the color is picked from the picture without it
@@ -2045,12 +2048,21 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     return Math.max(x1 - x0, y1 - y0) * view.scale <= TAP_SLOP_PX * dpr;
   }
 
+  /** The picture's color there: the paper's where nothing is drawn. */
+  function colorAt(x: number, y: number): string {
+    const [r, g, b, a] = compositor.readPixel(x, y);
+    return a === 0 ? p.background : rgbToHex(r, g, b);
+  }
+  /** There is no color to pick there but the paper's (or it is off the drawing). */
+  function isBare(x: number, y: number): boolean {
+    return x < 0 || y < 0 || x >= p.width || y >= p.height || glLost || colorAt(x, y).toLowerCase() === p.background.toLowerCase();
+  }
+
   function pickAt(x: number, y: number): void {
     if (x < 0 || y < 0 || x >= p.width || y >= p.height || glLost) return;
     pickPos = [x, y];
     if (settling.size) pushGL(); // the color is picked from the finished picture
-    const [r, g, b, a] = compositor.readPixel(x, y);
-    palette.setColor(a === 0 ? p.background : rgbToHex(r, g, b));
+    palette.setColor(colorAt(x, y));
   }
 
   async function fillAt(x: number, y: number): Promise<void> {
