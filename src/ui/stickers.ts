@@ -10,7 +10,7 @@ import { deleteSticker, getStickerAssets, listStickers, saveSticker, stickerFor,
 import { makeThumb } from '../storage/thumb';
 import { saveOrShare } from './share';
 import { button, modal } from './projects';
-import { el } from './tools';
+import { dropMenu, el, iconButton, menuItem } from './dom';
 
 /**
  * Saves drawing p as a library sticker: a first save makes one, saving again replaces it (placed copies update the
@@ -89,7 +89,7 @@ export function openStickerLibrary(opts: LibraryOpts): void {
     });
     box.appendChild(b);
   }
-  const grid = el('div', 'bp-st-grid');
+  const grid = el('div', 'bp-st-grid bp-scroll');
   box.appendChild(grid);
   const urls: string[] = [];
   const done = el('div', 'bp-actions');
@@ -119,29 +119,17 @@ export function openStickerLibrary(opts: LibraryOpts): void {
       pick.disabled = !opts.onPick;
       pick.addEventListener('click', () => { close(); opts.onPick?.(s); });
       const name = el('div', 'bp-st-name', s.name);
-      const more = el('button', 'bp-st-more', '⋯');
-      more.type = 'button';
-      more.setAttribute('aria-label', `${s.name} options`);
-      more.addEventListener('click', () => stickerMenu(tile, s, () => { tile.remove(); }, opts.say));
+      const more = iconButton('more', `${s.name} options`, 'bp-btn small');
+      more.addEventListener('click', () => stickerMenu(tile, more, s, () => { tile.remove(); }, opts.say));
       tile.append(pick, name, more);
       grid.appendChild(tile);
     }
   }, (e) => { console.error(e); grid.appendChild(el('p', 'bp-note', 'Could not load the stickers')); });
 }
 
-function stickerMenu(tile: HTMLElement, s: StoredSticker, removed: () => void, say: (m: string) => void): void {
-  tile.querySelector('.bp-menu')?.remove();
-  const menu = el('div', 'bp-menu bp-st-menu');
-  const item = (label: string, fn: () => void, cls = '') => {
-    const b = el('button', 'bp-menu-item ' + cls, label);
-    b.type = 'button';
-    b.addEventListener('click', () => { menu.remove(); fn(); });
-    menu.appendChild(b);
-  };
+function stickerMenu(tile: HTMLElement, more: HTMLElement, s: StoredSticker, removed: () => void, say: (m: string) => void): void {
   const fail = (e: unknown) => { if ((e as Error)?.name !== 'AbortError') { console.error(e); say('Could not save the sticker file'); } };
-  if (s.count > 1) item('Save as GIF', () => void exportSticker(s, true).catch(fail));
-  item('Save as PNG', () => void exportSticker(s, false).catch(fail));
-  item('Delete', () => {
+  const ask = () => {
     const box = el('div');
     box.appendChild(el('h2', 'bp-modal-title', 'Delete this sticker?'));
     box.appendChild(el('p', 'bp-note', 'Drawings that use it keep their copy.'));
@@ -152,12 +140,12 @@ function stickerMenu(tile: HTMLElement, s: StoredSticker, removed: () => void, s
       void deleteSticker(s.id).then(removed, (e) => { console.error(e); say('Could not delete the sticker'); });
     }));
     box.appendChild(actions);
-  }, 'danger');
-  tile.appendChild(menu);
-  const off = (e: Event) => {
-    if (menu.contains(e.target as Node)) return;
-    menu.remove();
-    document.removeEventListener('pointerdown', off, true);
   };
-  setTimeout(() => document.addEventListener('pointerdown', off, true));
+  dropMenu(tile, more, (menu, close) => {
+    const then = (fn: () => void) => () => { close(); fn(); };
+    if (s.count > 1) menu.append(menuItem('export', 'Save as GIF', then(() => void exportSticker(s, true).catch(fail))));
+    menu.append(menuItem('export', 'Save as PNG', then(() => void exportSticker(s, false).catch(fail))), menuItem('trash', 'Delete', then(ask), 'danger'));
+    menu.classList.toggle('at-left', tile.offsetLeft < tile.parentElement!.clientWidth / 2); // toward the middle of the window
+    requestAnimationFrame(() => menu.scrollIntoView({ block: 'nearest' }));
+  });
 }

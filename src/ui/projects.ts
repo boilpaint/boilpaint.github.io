@@ -9,7 +9,8 @@ import type { Project } from '../model/types';
 import { deleteProject, getAssets, listProjects, loadProject, putAsset, saveProject, type ProjectMeta } from '../storage/db';
 import { openBoilFile, saveBoilFile } from '../storage/file';
 import { saveOrShare } from './share';
-import { el, safeStorage } from './tools';
+import { dropMenu, el, group, iconButton, labelled, menuItem } from './dom';
+import { safeStorage } from './tools';
 import { RestoreStopped, backupAll, backupDue, isBackupFile, readBackupLog, restoreBackup, writeBackupLog, type RestoreResult } from '../storage/backup';
 import { handleOpened, nativeBridge, onNative, savesInFlight } from '../platform/native';
 import { appBackupState, autoBackupDue, readAutoLog, runAutoBackup } from '../storage/autobackup';
@@ -69,7 +70,6 @@ export function openNewCanvasDialog(onCreate: (opts: { width: number; height: nu
   opts: { match?: [number, number] } = {}): void {
   const box = el('div', 'bp-newcanvas');
   box.appendChild(el('h2', 'bp-modal-title', 'New Canvas'));
-  box.appendChild(el('div', 'bp-row-label', 'Aspect ratio'));
   // "Match": the imported file's own shape, sized like the presets. It comes first and is picked when given.
   const presets = opts.match ? [{ label: 'Match', w: opts.match[0], h: opts.match[1] }, ...CANVAS_PRESETS] : CANVAS_PRESETS;
   let [w, h] = opts.match ?? [1080, 1920];
@@ -98,13 +98,10 @@ export function openNewCanvasDialog(onCreate: (opts: { width: number; height: nu
   wIn.value = String(w); hIn.value = String(h);
   wIn.addEventListener('input', () => sync());
   hIn.addEventListener('input', () => sync());
-  box.appendChild(grid);
+  const custom = el('div', 'bp-nums');
+  custom.append(wIn, '×', hIn);
+  box.appendChild(group(el('div', 'bp-sub', 'Aspect ratio'), grid, labelled('Custom', custom)));
 
-  const custom = el('div', 'bp-custom');
-  custom.append(el('span', 'bp-row-label', 'Custom'), wIn, el('span', '', '×'), hIn);
-  box.appendChild(custom);
-
-  box.appendChild(el('div', 'bp-row-label', 'Background'));
   const sw = el('div', 'bp-bgs');
   BACKGROUNDS.forEach((c) => {
     const b = el('button', 'bp-bg' + (c === bg ? ' on' : ''));
@@ -114,11 +111,8 @@ export function openNewCanvasDialog(onCreate: (opts: { width: number; height: nu
     b.addEventListener('click', () => { bg = c; sw.querySelectorAll('.bp-bg').forEach((x) => x.classList.toggle('on', x === b)); });
     sw.appendChild(b);
   });
-  box.appendChild(sw);
-
-  const resRow = el('div', 'bp-res-row');
-  resRow.append(el('span', 'bp-row-label', 'Resolution'), res);
-  box.appendChild(resRow);
+  box.appendChild(group(el('div', 'bp-sub', 'Background'), sw));
+  box.appendChild(labelled('Resolution', res));
   sync();
 
   const actions = el('div', 'bp-actions');
@@ -342,40 +336,29 @@ export function openProjectsScreen(root: HTMLElement, deps: ProjectsDeps): { clo
     fileInput.value = '';
     if (f) void importFile(f);
   });
-  function openMenu(anchor: HTMLElement, m: ProjectMeta): void {
-    document.querySelector('.bp-menu')?.remove();
-    const menu = el('div', 'bp-menu');
-    const item = (label: string, fn: () => void, cls = '') => {
-      const b = el('button', 'bp-menu-item ' + cls, label);
-      b.type = 'button';
-      b.addEventListener('click', () => { menu.remove(); fn(); });
-      menu.appendChild(b);
-    };
-    item('Rename', () => askText('Rename', m.name, 'Save', (v) => void guard(async () => {
-      const p = await loadProject(m.id);
-      if (p) { await saveProject({ ...p, name: v, updatedAt: Date.now() }); await refresh(); }
-    }, 'Could not rename')()));
-    item('Duplicate', () => void guard(async () => { await duplicate(m.id); await refresh(); }, 'Could not duplicate')());
-    item('Save as file', () => void guard(() => exportFile(m.id), 'Could not save the file')());
-    item('Save as sticker', () => void guard(async () => {
-      const [p, blobs] = await Promise.all([loadProject(m.id), getAssets(m.id)]);
-      if (!p) return;
-      const { bitmaps } = await decodeBlobs(blobs, p);
-      try {
-        const r = await saveDrawingAsSticker(p, (id) => blobs.get(id), { get: (id) => bitmaps.get(id) });
-        say(stickerSaveMessage(r));
-      } finally {
-        for (const b of bitmaps.values()) b.close();
-      }
-    }, 'Could not save the sticker')());
-    item('Delete', () => confirmDelete(m.name, () => void guard(async () => { await deleteProject(m.id); await refresh(); }, 'Could not delete')()), 'danger');
-    anchor.parentElement!.appendChild(menu);
-    const off = (e: Event) => {
-      if (menu.contains(e.target as Node) || anchor.contains(e.target as Node)) return;
-      menu.remove();
-      document.removeEventListener('pointerdown', off, true);
-    };
-    document.addEventListener('pointerdown', off, true);
+  function openMenu(tile: HTMLElement, button: HTMLElement, m: ProjectMeta): void {
+    dropMenu(tile, button, (menu, close) => {
+      const item = (icon: Parameters<typeof menuItem>[0], label: string, fn: () => void, cls: '' | 'danger' = '') => menu.append(menuItem(icon, label, () => { close(); fn(); }, cls));
+      item('rename', 'Rename', () => askText('Rename', m.name, 'Save', (v) => void guard(async () => {
+        const p = await loadProject(m.id);
+        if (p) { await saveProject({ ...p, name: v, updatedAt: Date.now() }); await refresh(); }
+      }, 'Could not rename')()));
+      item('copy', 'Duplicate', () => void guard(async () => { await duplicate(m.id); await refresh(); }, 'Could not duplicate')());
+      item('export', 'Save as file', () => void guard(() => exportFile(m.id), 'Could not save the file')());
+      item('sticker', 'Save as sticker', () => void guard(async () => {
+        const [p, blobs] = await Promise.all([loadProject(m.id), getAssets(m.id)]);
+        if (!p) return;
+        const { bitmaps } = await decodeBlobs(blobs, p);
+        try {
+          const r = await saveDrawingAsSticker(p, (id) => blobs.get(id), { get: (id) => bitmaps.get(id) });
+          say(stickerSaveMessage(r));
+        } finally {
+          for (const b of bitmaps.values()) b.close();
+        }
+      }, 'Could not save the sticker')());
+      item('trash', 'Delete', () => confirmDelete(m.name, () => void guard(async () => { await deleteProject(m.id); await refresh(); }, 'Could not delete')()), 'danger');
+      requestAnimationFrame(() => menu.scrollIntoView({ block: 'nearest' })); // under the last drawings
+    });
   }
 
   function tile(m: ProjectMeta): HTMLElement {
@@ -393,10 +376,8 @@ export function openProjectsScreen(root: HTMLElement, deps: ProjectsDeps): { clo
       open.classList.add('empty');
     }
     open.addEventListener('click', () => deps.onOpen(m.id));
-    const more = el('button', 'bp-tile-more', '⋯');
-    more.type = 'button';
-    more.setAttribute('aria-label', `${m.name} menu`);
-    more.addEventListener('click', () => openMenu(more, m));
+    const more = iconButton('more', `${m.name} menu`, 'bp-btn fill bp-tile-more');
+    more.addEventListener('click', () => openMenu(t, more, m));
     t.append(open, more, el('div', 'bp-tile-name', m.name));
     return t;
   }
@@ -620,7 +601,6 @@ export function openProjectsScreen(root: HTMLElement, deps: ProjectsDeps): { clo
       window.removeEventListener('message', onMoveIn);
       for (const u of urls) URL.revokeObjectURL(u);
       clearTimeout(toastTimer);
-      document.querySelector('.bp-menu')?.remove();
       screen.remove();
     },
   };

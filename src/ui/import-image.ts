@@ -5,7 +5,7 @@ import { dragCrop, fullCrop, type CropHandle, type CropRect } from '../model/cro
 import { decodeBitmap } from '../render/assets';
 import type { EditorAssets } from './editor';
 import { button, modal } from './projects';
-import { chips, el } from './tools';
+import { el, segment } from './dom';
 
 export const PLACE_MODES: PlaceMode[] = ['fit', 'fill', 'original'];
 const HANDLES: CropHandle[] = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'];
@@ -52,9 +52,10 @@ export async function openImageImport(file: Blob, p: Project, assets: EditorAsse
     box.appendChild(el('h2', 'bp-modal-title', 'Import picture'));
     const stage = el('div', 'bp-crop-stage');
     const view = el('canvas', 'bp-crop-img');
-    const k = Math.min(400 / iw, 280 / ih);
+    const most = Math.min(400 / iw, 280 / ih);
     const PAD = 12; // room around the picture for the corner handles
-    view.width = Math.max(1, Math.round(iw * k)); view.height = Math.max(1, Math.round(ih * k));
+    view.width = Math.max(1, Math.round(iw * most)); view.height = Math.max(1, Math.round(ih * most));
+    const scale = () => view.clientWidth / iw; // smaller where the window is narrow
     view.getContext('2d')!.drawImage(src, 0, 0, view.width, view.height);
     const boxEl = el('div', 'bp-crop-box');
     boxEl.dataset.handle = 'move';
@@ -69,7 +70,7 @@ export async function openImageImport(file: Blob, p: Project, assets: EditorAsse
     whereArt.appendChild(wherePic);
     where.appendChild(whereArt);
     const placeRow = el('div', 'bp-place-row');
-    placeRow.append(chips<PlaceMode>(PLACE_MODES, PLACE_LABELS, mode, (m) => { mode = m; draw(); }), where);
+    placeRow.append(segment<PlaceMode>(PLACE_MODES, PLACE_LABELS, mode, (m) => { mode = m; draw(); }), where);
     box.appendChild(placeRow);
     const size = el('p', 'bp-note');
     box.appendChild(size);
@@ -81,6 +82,7 @@ export async function openImageImport(file: Blob, p: Project, assets: EditorAsse
     box.appendChild(actions);
 
     function draw(): void {
+      const k = scale();
       Object.assign(boxEl.style, {
         left: `${PAD + crop.x * k}px`, top: `${PAD + crop.y * k}px`, width: `${crop.w * k}px`, height: `${crop.h * k}px`,
       });
@@ -101,7 +103,7 @@ export async function openImageImport(file: Blob, p: Project, assets: EditorAsse
     });
     boxEl.addEventListener('pointermove', (e) => {
       if (!drag || e.pointerId !== drag.id) return;
-      const c = dragCrop(drag.start, drag.handle, (e.clientX - drag.x) / k, (e.clientY - drag.y) / k, iw, ih, Math.min(16, iw, ih));
+      const k = scale(), c = dragCrop(drag.start, drag.handle, (e.clientX - drag.x) / k, (e.clientY - drag.y) / k, iw, ih, Math.min(16, iw, ih));
       const x0 = Math.round(c.x), y0 = Math.round(c.y); // round the edges, so the box never pokes past the picture
       crop = { x: x0, y: y0, w: Math.min(iw, Math.round(c.x + c.w)) - x0, h: Math.min(ih, Math.round(c.y + c.h)) - y0 };
       draw();
@@ -120,5 +122,6 @@ export async function openImageImport(file: Blob, p: Project, assets: EditorAsse
     // Taps outside never close it: a resting palm would throw the crop away. Cancel does.
     const close = modal(box, () => false, () => { if (!done) { done = true; src.close(); resolve(null); } });
     draw();
+    new ResizeObserver(draw).observe(view); // the tablet was turned
   });
 }

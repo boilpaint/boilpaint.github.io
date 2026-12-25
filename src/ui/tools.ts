@@ -11,7 +11,7 @@ import { IDENTITY, type FillItem, type StrokeItem } from '../model/types';
 import { drawItem, type AssetCache } from '../render/brushes';
 import { ICONS } from './icons';
 import { alphaFactor, sizeFactor, type PressureCurve } from '../model/pressure';
-import { chips, el, iconButton, slider } from './dom';
+import { chips, el, fold, group, heading, iconButton, segment, slider, switchRow } from './dom';
 import { drawLookSample, lookPicture } from './look-sample';
 import { bitsRows, edgeRow, lookRows } from './modify-panel';
 import { curveEditor, type CurveHost } from './pressure-ui';
@@ -55,8 +55,8 @@ export const NO_PRESSURE_BRUSHES: BrushId[] = ['tape', 'stitch', 'staple', 'coff
 /** Brushes whose opacity doesn't follow the pen. */
 export const evenOpacity = (b: SettingsKey): boolean => b === 'pixel' || isMaterial(b) || isLookBrush(b);
 /** What the rail shows: one slot for all brushes (it wears the current brush), then the other tools. */
-export type RailSlot = 'brush' | 'eraser' | 'fill' | 'lasso' | 'eyedropper' | 'shape';
-export const RAIL_SLOTS: RailSlot[] = ['brush', 'eraser', 'fill', 'lasso', 'eyedropper', 'shape'];
+export type RailSlot = 'brush' | 'eraser' | 'fill' | 'lasso' | 'eyedropper' | 'shape' | 'select';
+export const RAIL_SLOTS: RailSlot[] = ['brush', 'eraser', 'fill', 'lasso', 'eyedropper', 'shape', 'select'];
 /** The boils to choose from for ink: the shader effects, and Reshuffle. A modifier's edge can only move. */
 export const BOIL_CHOICES: BoilType[] = [...BOIL_TYPES.slice(0, 4), 'reshuffle', ...BOIL_TYPES.slice(4)];
 const EDGE_BOILS: BoilType[] = ['boil', 'wiggle', 'scratch', 'shake', 'none'];
@@ -207,7 +207,7 @@ export function buildRail(onPick: (slot: RailSlot, btn: HTMLElement) => void): {
   root: HTMLElement; tools: HTMLElement; setActive(t: ToolId, brush: BrushId): void;
 } {
   const root = el('nav', 'bp-rail');
-  const tools = el('div', 'bp-rail-tools');
+  const tools = el('div', 'bp-rail-tools bp-scroll');
   root.appendChild(tools);
   const buttons = new Map<RailSlot, HTMLButtonElement>();
   for (const slot of RAIL_SLOTS) {
@@ -261,7 +261,7 @@ function sampled(c: HTMLCanvasElement, key: string, draw: () => void): void {
 }
 
 /** A small still (unboiled) sample squiggle of the brush, drawn with the real brush code (W×H CSS px). */
-export function preview(brush: BrushId | 'eraser', s: BrushSettings, color: string, curve?: () => PressureCurve, W = 232, H = 56, color2 = '#ffffff'): HTMLCanvasElement {
+export function preview(brush: BrushId | 'eraser', s: BrushSettings, color: string, curve?: () => PressureCurve, W = 272, H = 56, color2 = '#ffffff'): HTMLCanvasElement {
   const dpr = window.devicePixelRatio || 1;
   const c = el('canvas', 'bp-preview');
   c.width = Math.round(W * dpr); c.height = Math.round(H * dpr);
@@ -395,7 +395,7 @@ export interface PickerHost { settings: AllSettings; color(): string; color2(): 
 function picker<G extends string, T extends string>(o: {
   groups: readonly G[]; labels: Record<G, string>; first: G; tiles: (g: G) => readonly T[]; tile: (t: T) => HTMLElement; on: () => T; pick: (t: T) => void;
 }): HTMLElement {
-  const box = el('div', 'bp-picker'), grid = el('div', 'bp-brushrow');
+  const box = el('div', 'bp-picker'), grid = el('div', 'bp-brushrow bp-scroll');
   const made = new Map<T, HTMLElement>();
   const mark = () => { for (const [t, x] of made) x.classList.toggle('on', t === o.on()); };
   const fill = (g: G) => {
@@ -405,7 +405,6 @@ function picker<G extends string, T extends string>(o: {
     grid.scrollTop = 0;
     for (const t of o.tiles(g)) {
       const x = o.tile(t);
-      x.classList.add('bp-brushpick');
       x.addEventListener('click', () => { o.pick(t); mark(); });
       made.set(t, x);
       grid.appendChild(x);
@@ -413,7 +412,7 @@ function picker<G extends string, T extends string>(o: {
     mark();
     requestAnimationFrame(() => { const x = made.get(o.on()); if (x && x.offsetTop + x.offsetHeight > grid.clientHeight) grid.scrollTop = x.offsetTop - grid.clientHeight / 2; });
   };
-  box.append(chips(o.groups, o.labels, o.first, fill), grid);
+  box.append(segment(o.groups, o.labels, o.first, fill), grid);
   fill(o.first);
   return box;
 }
@@ -451,28 +450,35 @@ function lookSample(brush: LookBrush, s: BrushSettings, loop: boolean, inks: () 
   return c;
 }
 
+/** A brush's settings, in the groups every panel shows them in. */
+export interface BrushParts {
+  name: string;
+  /** A sample of it. A modifier's is the only place that shows what it does as it is set. */
+  sample: HTMLElement | null;
+  /** Size, opacity, and what only this kind of brush has. */
+  main: HTMLElement[];
+  boil: { title: string; rows: HTMLElement } | null;
+  press: HTMLDetailsElement | null;
+}
+
 /**
- * Settings popover body for a brush or the eraser (size only). `lasso`: the settings are for loops made with it, so a
- * modifier has no size of its own and the pen's pressure does nothing.
+ * The settings of a brush, of the eraser (its size) or of the fills (their boil). `lasso`: they are for loops made with
+ * it, so a modifier has no size of its own and the pen's pressure does nothing.
  */
-export function brushPanel(brush: SettingsKey, s: BrushSettings, color: string, onChange: () => void, pressure?: CurveHost, color2 = '#ffffff', lasso = false): HTMLElement {
-  if (brush === 'fill') return fillPanel(s, onChange);
-  const root = el('div', 'bp-panel');
-  const head = el('div', 'bp-panel-title', lasso && brush !== 'eraser' ? lassoName(brush) : LABELS[brush]);
-  root.appendChild(head);
+export function brushParts(brush: SettingsKey, s: BrushSettings, color: string, onChange: () => void, pressure?: CurveHost, color2 = '#ffffff', lasso = false): BrushParts {
+  if (brush === 'fill') return { name: LABELS.fill, sample: null, main: [], boil: { title: 'Boil', rows: boilRows(s, onChange) }, press: null };
   const inks = () => ({ color, color2 });
   const look = isLookBrush(brush) ? brush : null, material = brush !== 'eraser' && isMaterial(brush) ? brush : null;
   const sample = () => (look ? lookSample(look, s, lasso, inks)
     : preview(brush, s, sampleColor(color, cssVar('--bp-panel', '#ffffff'), cssVar('--bp-ink', '#3c2e5c')), pressure?.curve, undefined, undefined, color2) as Sample);
-  let pv = sample();
-  root.appendChild(pv);
-  const changed = () => { pv.redraw(); onChange(); };
+  const parts: BrushParts = { name: lasso && brush !== 'eraser' ? lassoName(brush) : LABELS[brush], sample: sample(), main: [], boil: null, press: null };
+  const changed = () => { (parts.sample as Sample).redraw(); onChange(); };
   /** The settings only this kind of brush has. */
   const own = (): HTMLElement | null => {
     if (look) {
-      const box = el('div', 'bp-own');
-      box.append(lookRows(() => s.look!, inks, (patch) => { s.look = { ...s.look!, ...patch }; changed(); }), edgeRow(s.edge ?? 'clean', (e) => { s.edge = e; changed(); }));
-      return box;
+      const box = lookRows(() => s.look!, inks, (patch) => { s.look = { ...s.look!, ...patch }; changed(); }), all = el('div', 'bp-look-rows');
+      all.append(box, edgeRow(s.edge ?? 'clean', (e) => { s.edge = e; changed(); }));
+      return all;
     }
     if (material) return bitsRows(material, () => s.bits!, inks, (b) => { s.bits = b; changed(); });
     return brush === 'torn2' ? insideSection(s, color2, changed) : null;
@@ -482,62 +488,51 @@ export function brushPanel(brush: SettingsKey, s: BrushSettings, color: string, 
     // the second color can change while this is open: the sample and the swatches follow it
     secondListener?.();
     const on = (e: Event) => {
-      if (!root.isConnected) { secondListener?.(); return; }
+      if (!mine!.isConnected) { secondListener?.(); return; }
       color2 = (e as CustomEvent<string>).detail;
       const next = sample();
-      pv.replaceWith(next); pv = next;
+      parts.sample!.replaceWith(next); parts.sample = next;
       const swap = own()!;
       mine!.replaceWith(swap); mine = swap;
     };
     window.addEventListener(SECOND_COLOR_EVENT, on);
     secondListener = () => { window.removeEventListener(SECOND_COLOR_EVENT, on); secondListener = null; };
   }
-  if (mine && (look || material)) root.appendChild(mine);
 
   if (!(look && lasso)) {
     const size = slider('Size', 0, SLIDER_STEPS, sizeToSlider(s.size), (v) => { s.size = sliderToSize(v); num.value = String(s.size); changed(); });
     const num = el('input', 'bp-num');
     num.type = 'number'; num.min = String(MIN_SIZE); num.max = String(MAX_SIZE); num.step = '1'; num.inputMode = 'numeric';
     num.value = String(s.size);
-    num.addEventListener('change', () => { s.size = clampSize(+num.value); num.value = String(s.size); size.input.value = String(sizeToSlider(s.size)); changed(); });
+    num.setAttribute('aria-label', 'Size, to type');
+    num.addEventListener('change', () => { s.size = clampSize(+num.value); num.value = String(s.size); size.set(sizeToSlider(s.size)); changed(); });
     size.out.replaceWith(num);
-    root.appendChild(size.row);
+    parts.main.push(size.row);
   }
-  if (brush === 'eraser') return root;
+  if (brush === 'eraser') return parts;
 
-  const op = slider('Opacity', 1, 100, Math.round(s.opacity * 100), (v) => { s.opacity = v / 100; op.out.textContent = v + '%'; changed(); });
-  op.out.textContent = Math.round(s.opacity * 100) + '%';
-  root.appendChild(op.row);
-  if (!look && !material) root.appendChild(mergeSwitch(s, changed));
-  if (mine && brush === 'torn2') root.appendChild(mine);
-
-  root.appendChild(boilRows(s, changed, boilsFor(brush), look ? 'Edge boil' : 'Boil'));
-  if (pressure && !NO_PRESSURE_BRUSHES.includes(brush) && !(lasso && (look || material))) root.appendChild(pressureSection(brush, s, pressure, changed));
-  return root;
+  parts.main.push(slider('Opacity', 1, 100, Math.round(s.opacity * 100), (v) => { s.opacity = v / 100; changed(); }, (v) => `${v}%`).row);
+  if (mine) parts.main.push(mine);
+  if (!look && !material) parts.main.push(mergeSwitch(s, changed));
+  parts.boil = { title: look ? 'Boil of its edge' : 'Boil', rows: boilRows(s, changed, boilsFor(brush)) };
+  if (pressure && !NO_PRESSURE_BRUSHES.includes(brush) && !(lasso && (look || material))) parts.press = pressureSection(brush, s, pressure, changed);
+  return parts;
+}
+/** The same as the groups of a popover, with the moving lines among them for a brush that is in use. */
+export function brushGroups(lines: HTMLElement | null, ...of: Parameters<typeof brushParts>): HTMLElement[] {
+  const { name, sample, main, boil, press } = brushParts(...of);
+  return [main.length && group(heading(name), sample, ...main), boil && group(heading(boil.title), boil.rows), lines, press].filter((x): x is HTMLElement => !!x);
 }
 /** What a lasso made with this brush is called. */
 const lassoName = (b: BrushId): string => (isLookBrush(b) || isMaterial(b) ? LASSO_LABELS[b] : LABELS[b]);
 
-/** The fills' and lassos' own boil: how they wobble, and how far. */
-function fillPanel(s: BrushSettings, onChange: () => void): HTMLElement {
-  const root = el('div', 'bp-panel');
-  root.appendChild(el('div', 'bp-panel-title', 'Fill & lasso'));
-  root.appendChild(boilRows(s, onChange));
-  return root;
-}
-
-function boilRows(s: BrushSettings, changed: () => void, types = BOIL_CHOICES, title = 'Boil'): HTMLElement {
-  const box = el('div');
-  box.appendChild(el('div', 'bp-row-label bp-sub', title));
-  box.appendChild(chips(types, BOIL_LABELS, s.boil.type, (t) => {
-    s.boil = { ...s.boil, type: t };
-    strength.row.classList.toggle('off', t === 'none');
-    changed();
-  }));
-  const strength = slider('Strength', 0, MAX_STRENGTH, s.boil.strength, (v) => { s.boil = { ...s.boil, strength: v }; strength.out.textContent = String(v); changed(); });
-  strength.out.textContent = String(s.boil.strength);
-  strength.row.classList.toggle('off', s.boil.type === 'none');
-  box.appendChild(strength.row);
+/** How it wobbles, and how far. */
+function boilRows(s: BrushSettings, changed: () => void, types = BOIL_CHOICES): HTMLElement {
+  const box = el('div', 'bp-choice');
+  const strength = slider('Strength', 0, MAX_STRENGTH, s.boil.strength, (v) => { s.boil = { ...s.boil, strength: v }; changed(); }, String);
+  const mark = () => strength.row.classList.toggle('off', s.boil.type === 'none');
+  box.append(chips(types, BOIL_LABELS, s.boil.type, (type) => { s.boil = { ...s.boil, type }; mark(); changed(); }, 'four'), strength.row);
+  mark();
   return box;
 }
 
@@ -545,21 +540,8 @@ function boilRows(s: BrushSettings, changed: () => void, types = BOIL_CHOICES, t
 let secondListener: (() => void) | null = null;
 
 /** Merge: new strokes join overlapping ones of the same look (one shape, no darker overlaps, one torn outline). */
-function mergeSwitch(s: BrushSettings, changed: () => void): HTMLElement {
-  const row = el('label', 'bp-row bp-switch');
-  row.title = 'Overlapping strokes of this brush and color become one shape';
-  row.appendChild(el('span', 'bp-row-label', 'Merge'));
-  const pic = el('span', 'bp-merge-pic');
-  pic.innerHTML = '<svg viewBox="0 0 34 16" aria-hidden="true"><circle cx="10" cy="8" r="6.5"/><circle cx="20" cy="8" r="6.5"/></svg>';
-  const box = el('input', 'bp-toggle');
-  box.type = 'checkbox';
-  box.checked = s.merge;
-  const show = () => pic.classList.toggle('on', s.merge);
-  box.addEventListener('change', () => { s.merge = box.checked; show(); changed(); });
-  show();
-  row.append(pic, box);
-  return row;
-}
+const mergeSwitch = (s: BrushSettings, changed: () => void): HTMLElement =>
+  switchRow('Merge strokes', s.merge, (on) => { s.merge = on; changed(); }, 'Overlapping strokes of this brush and color become one shape');
 
 const BLEND_LABELS: Record<InsideBlend, string> = { normal: 'Normal', multiply: 'Multiply', screen: 'Screen', add: 'Add', overlay: 'Overlay' };
 
@@ -567,7 +549,7 @@ const BLEND_LABELS: Record<InsideBlend, string> = { normal: 'Normal', multiply: 
 function insideSection(s: BrushSettings, color2: string, changed: () => void): HTMLElement {
   const ins = (s.inside ??= { ...DEFAULT_INSIDE });
   const sec = el('div', 'bp-inside');
-  sec.appendChild(el('div', 'bp-row-label bp-sub', 'Inside'));
+  sec.appendChild(el('div', 'bp-sub', 'Inside'));
   const fills = el('div', 'bp-inside-fills');
   const all: HTMLButtonElement[] = [];
   for (const f of ['color', ...PAPER_TYPES] as Inside['fill'][]) {
@@ -592,36 +574,25 @@ function insideSection(s: BrushSettings, color2: string, changed: () => void): H
     fills.appendChild(b);
   }
   sec.appendChild(fills);
-  const op = slider('Opacity', 5, 100, Math.round(ins.opacity * 100), (v) => { ins.opacity = v / 100; op.out.textContent = v + '%'; changed(); });
-  op.out.textContent = Math.round(ins.opacity * 100) + '%';
-  sec.appendChild(op.row);
+  sec.appendChild(slider('Opacity', 5, 100, Math.round(ins.opacity * 100), (v) => { ins.opacity = v / 100; changed(); }, (v) => `${v}%`).row);
   sec.appendChild(chips(INSIDE_BLENDS, BLEND_LABELS, ins.blend, (b) => { ins.blend = b; changed(); }));
   return sec;
 }
 
-/** Pen pressure: how much it changes size and opacity (per brush), and the curve (shared). Folded until opened. */
-export function pressureSection(brush: BrushId, s: BrushSettings, host: CurveHost, changed: () => void): HTMLElement {
-  const sec = el('details', 'bp-press');
-  const sum = el('summary', 'bp-press-sum');
-  const state = el('span', 'bp-press-state');
-  sum.append(el('span', '', 'Pen pressure'), state);
-  sec.appendChild(sum);
-  const show = () => {
-    const on = [s.pSize > 0 ? 'size' : '', s.pOpacity > 0 && !evenOpacity(brush) ? 'opacity' : ''].filter(Boolean);
-    state.textContent = on.length ? on.join(' + ') : 'off';
-  };
-  const ps = slider('Size', 0, 100, s.pSize, (v) => { s.pSize = v; ps.out.textContent = v ? v + '%' : 'Off'; show(); changed(); });
-  ps.out.textContent = s.pSize ? s.pSize + '%' : 'Off';
-  sec.appendChild(ps.row);
-  if (!evenOpacity(brush)) {
-    const po = slider('Opacity', 0, 100, s.pOpacity, (v) => { s.pOpacity = v; po.out.textContent = v ? v + '%' : 'Off'; show(); changed(); });
-    po.out.textContent = s.pOpacity ? s.pOpacity + '%' : 'Off';
-    sec.appendChild(po.row);
-  }
-  sec.appendChild(el('div', 'bp-row-label bp-sub', 'Curve (all brushes)'));
-  sec.appendChild(curveEditor(host, changed));
-  show();
-  return sec;
+/** What the pen's pressure changes, in a few words. */
+export function pressureWords(brush: SettingsKey, s: Pick<BrushSettings, 'pSize' | 'pOpacity'>): string {
+  const words = [s.pSize ? `size ${s.pSize}%` : '', s.pOpacity && !evenOpacity(brush) ? `opacity ${s.pOpacity}%` : ''].filter(Boolean).join(', ');
+  return words ? words[0].toUpperCase() + words.slice(1) : 'Off';
+}
+
+/** Pen pressure: one line that says what it does. It opens to how much it changes size and opacity (each brush) and the curve (shared). */
+function pressureSection(brush: BrushId, s: BrushSettings, host: CurveHost, changed: () => void): HTMLDetailsElement {
+  const f = fold('Pressure', pressureWords(brush, s));
+  const bar = (label: string, of: 'pSize' | 'pOpacity') => slider(label, 0, 100, s[of], (v) => { s[of] = v; f.say(pressureWords(brush, s)); changed(); }, (v) => (v ? `${v}%` : 'Off')).row;
+  f.body.append(bar('Size', 'pSize'));
+  if (!evenOpacity(brush)) f.body.append(bar('Opacity', 'pOpacity'));
+  f.body.append(el('div', 'bp-sub', 'Curve, for all brushes'), curveEditor(host, changed));
+  return f.root;
 }
 
 export const SHAPE_LABELS: Record<ShapeKind, string> = { line: 'Line', rect: 'Rect', ellipse: 'Ellipse' };

@@ -2,7 +2,7 @@ import { CHANGE_LABELS, EDGE_LABELS, LOOK_EDGES, LOOKS } from '../model/looks';
 import { BRIGHT, COLORS_LABELS, MATERIALS, PASTEL, showsStyles } from '../model/materials';
 import type { BitColors, Bits, Look, LookChange, LookEdge, MaterialBrush, PaperType } from '../model/types';
 import { PAPER_LABELS, PAPER_TYPES, paperTile } from '../render/paper';
-import { choice, el, picks, slider } from './dom';
+import { choice, el, labelled, picks, slider } from './dom';
 
 // The settings that modifiers and materials have besides a brush's size, opacity and boil. The rows of a look are the
 // same for a Modify brush and for a layer's effect.
@@ -24,17 +24,10 @@ const rgb = (c: string) => [1, 3, 5].map((i) => parseInt(c.slice(i, i + 2), 16))
 /** Whether two colors can't be told apart as swatches. */
 const alike = (a: string, b: string): boolean => { const x = rgb(a), y = rgb(b); return Math.hypot(x[0] - y[0], x[1] - y[1], x[2] - y[2]) < 20; };
 
-/** A label with swatches or little pictures beside it. */
-function side(label: string, content: HTMLElement): HTMLElement {
-  const row = el('div', 'bp-row bp-side-row');
-  row.append(el('span', 'bp-row-label', label), content);
-  return row;
-}
-
 /** A label over a row of little pictures. */
 function under(label: string, content: HTMLElement): HTMLElement {
   const box = el('div', 'bp-choice');
-  box.append(el('div', 'bp-row-label bp-sub', label), content);
+  box.append(el('div', 'bp-sub', label), content);
   return box;
 }
 
@@ -46,7 +39,7 @@ export function lookRows(get: () => Look, inks: Inks, set: (patch: Partial<Look>
     const known = (c: string) => fixed.some((x) => x !== 'clear' && alike(c, FIXED[x]));
     const all = [...new Set([...fixed, ...((fixed as readonly string[]).includes(on) ? [] : [on]), ...colors.filter((c) => !known(c))])].slice(0, 7);
     const name = (v: string) => ({ black: 'Black', white: 'White', clear: 'See-through' } as Record<string, string>)[v] ?? v;
-    return side(label, picks('bp-picks', all, name, (v) => dot(v === 'clear' ? null : v === 'black' || v === 'white' ? FIXED[v] : v), on, pick));
+    return labelled(label, picks('bp-picks', all, name, (v) => dot(v === 'clear' ? null : v === 'black' || v === 'white' ? FIXED[v] : v), on, pick));
   };
   const render = () => {
     const look = get(), m = LOOKS[look.kind], { color, color2, more } = inks();
@@ -69,9 +62,9 @@ export function lookRows(get: () => Look, inks: Inks, set: (patch: Partial<Look>
         (v) => set({ color2: v === 'white' || v === 'clear' ? undefined : v, clear: v === 'clear' ? true : undefined })));
     } else if (m.ink?.(look.style)) {
       type Ink = 'black' | 'mine'; type Ground = 'white' | 'mine' | 'clear';
-      box.appendChild(side('Ink', picks<Ink>('bp-picks', ['black', 'mine'], (v) => (v === 'black' ? 'Black' : 'My color'), (v) => dot(v === 'black' ? FIXED.black : color),
+      box.appendChild(labelled('Ink', picks<Ink>('bp-picks', ['black', 'mine'], (v) => (v === 'black' ? 'Black' : 'My color'), (v) => dot(v === 'black' ? FIXED.black : color),
         look.color ? 'mine' : 'black', (v) => set({ color: v === 'mine' ? 'mine' : undefined }))));
-      box.appendChild(side('Between', picks<Ground>('bp-picks', ['white', 'mine', 'clear'], (v) => (v === 'white' ? 'White' : v === 'mine' ? 'My second color' : 'See-through'),
+      box.appendChild(labelled('Between', picks<Ground>('bp-picks', ['white', 'mine', 'clear'], (v) => (v === 'white' ? 'White' : v === 'mine' ? 'My second color' : 'See-through'),
         (v) => dot(v === 'white' ? FIXED.white : v === 'mine' ? color2 : null), look.clear ? 'clear' : look.color2 ? 'mine' : 'white',
         (v) => set({ color2: v === 'mine' ? 'mine' : undefined, clear: v === 'clear' ? true : undefined }))));
     }

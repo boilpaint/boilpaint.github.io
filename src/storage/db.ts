@@ -22,7 +22,8 @@ let outdated: (() => void) | null = null;
 export function onDbOutdated(cb: () => void): void { outdated = cb; }
 
 export function openDb(): Promise<IDBPDatabase<Schema>> {
-  dbp ??= openDB<Schema>('boilpaint', 2, {
+  // (async, because a browser that refuses storage throws at once: whoever asked gets that as an error to catch, like any other)
+  dbp ??= (async () => openDB<Schema>('boilpaint', 2, {
     upgrade(db, oldVersion) {
       if (oldVersion < 1) {
         db.createObjectStore('projects');
@@ -33,7 +34,7 @@ export function openDb(): Promise<IDBPDatabase<Schema>> {
     },
     blocking() { handle?.close(); handle = null; dbp = null; outdated?.(); }, // let a newer version upgrade instead of hanging
     terminated() { handle = null; dbp = null; },
-  }).then((db) => {
+  }))().then((db) => {
     handle = db;
     db.addEventListener('close', () => { handle = null; dbp = null; });
     return db;

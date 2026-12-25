@@ -1,6 +1,6 @@
 import { cssVar } from './theme';
 import { CURVE_PRESETS, applyCurve, validCurve, type PressureCurve } from '../model/pressure';
-import { el } from './tools';
+import { el, segment } from './dom';
 
 export interface CurveHost {
   curve(): PressureCurve;
@@ -17,19 +17,14 @@ export function curveEditor(host: CurveHost, onChange: () => void): HTMLElement 
   const wrap = el('div', 'bp-curve');
   const box = el('div', 'bp-curve-box');
   const cv = el('canvas', 'bp-curve-canvas');
-  const knob = el('div', 'bp-curve-knob');
+  const knob = el('div', 'bp-knob');
+  knob.style.background = 'var(--bp-accent)';
   box.append(cv, knob);
-  const presets = el('div', 'bp-chips bp-curve-presets');
+  const names = Object.keys(PRESET_LABELS) as Array<keyof typeof PRESET_LABELS>;
+  const presets = segment(names, PRESET_LABELS, null, (k) => set(CURVE_PRESETS[k]));
   wrap.append(box, presets);
 
   const near = (a: PressureCurve, b: PressureCurve) => Math.abs(a.x - b.x) < 0.02 && Math.abs(a.y - b.y) < 0.02;
-  const presetBtns = (Object.keys(PRESET_LABELS) as Array<keyof typeof PRESET_LABELS>).map((k) => {
-    const b = el('button', 'bp-chip', PRESET_LABELS[k]);
-    b.type = 'button';
-    b.addEventListener('click', () => set(CURVE_PRESETS[k]));
-    presets.appendChild(b);
-    return [k, b] as const;
-  });
 
   const draw = () => {
     const c = host.curve();
@@ -56,7 +51,7 @@ export function curveEditor(host: CurveHost, onChange: () => void): HTMLElement 
     g.stroke();
     knob.style.left = c.x * 100 + '%';
     knob.style.top = (1 - c.y) * 100 + '%';
-    for (const [k, b] of presetBtns) b.classList.toggle('on', near(c, CURVE_PRESETS[k]));
+    names.forEach((k, i) => presets.children[i].classList.toggle('on', near(c, CURVE_PRESETS[k])));
   };
   const set = (c: PressureCurve) => { host.setCurve(validCurve(c)); draw(); onChange(); };
 

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { canvasToScreen, fitView, screenToCanvas, zoomAround, type View } from '../../src/render/view';
+import { canvasToScreen, fitClear, fitView, screenToCanvas, zoomAround, type View } from '../../src/render/view';
 
 describe('view', () => {
   test('fitView centers a 1080x1920 canvas in a 1600x1000 screen', () => {
@@ -55,5 +55,53 @@ describe('view', () => {
     // Clamped zoom still keeps the focus fixed.
     const z = zoomAround(v, 100, 10, 10);
     expect(screenToCanvas(z, 10, 10)[0]).toBeCloseTo(10, 9);
+  });
+});
+
+describe('room for the drawing', () => {
+  // A 1280 x 800 screen: a panel at each side, the timeline below, and the top bar's two groups above the panels.
+  const studio = { l: 296, t: 0, r: 984, b: 572 }, simple = { l: 72, t: 0, r: 1172, b: 572 };
+  const groups = [{ l: 8, t: 8, r: 296, b: 48 }, { l: 984, t: 8, r: 1272, b: 48 }];
+  const box = (w: number, h: number, v: View) => { const [l, t] = canvasToScreen(v, 0, 0), [r, b] = canvasToScreen(v, w, h); return { l, t, r, b }; };
+  const touches = (p: { l: number; t: number; r: number; b: number }, m: number) => groups.some((g) => p.l < g.r + m && p.r > g.l - m && p.t < g.b + m && p.b > g.t - m);
+
+  test('a tall page goes all the way up between the panels, in the middle', () => {
+    const p = box(1080, 1920, fitClear(1080, 1920, studio, groups, 13));
+    expect(p.t).toBeCloseTo(13, 6);
+    expect(p.b).toBeCloseTo(559, 6);
+    expect((p.l + p.r) / 2).toBeCloseTo(640, 6);
+  });
+
+  test('a wide page that would run into the top bar starts under it', () => {
+    const p = box(1920, 1080, fitClear(1920, 1080, simple, groups, 13));
+    expect(p.t).toBeCloseTo(48 + 13, 6);
+    expect(p.b).toBeCloseTo(559, 6);
+    expect((p.l + p.r) / 2).toBeCloseTo(622, 6); // between the rail and the colors
+  });
+
+  test('a low page stays in the middle of the whole height when it clears the top bar there', () => {
+    const p = box(1920, 640, fitClear(1920, 640, simple, groups, 13));
+    expect(p.r - p.l).toBeCloseTo(1100 - 26, 6);
+    expect((p.t + p.b) / 2).toBeCloseTo(286, 6);
+    expect(touches(p, 13)).toBe(false);
+  });
+
+  test('a page a little too wide goes between the groups if it is bigger there than under them', () => {
+    const p = box(1240, 1000, fitClear(1240, 1000, simple, groups, 13));
+    expect(p.t).toBeLessThan(48);
+    expect(p.l).toBeGreaterThanOrEqual(296 + 13 - 1e-6);
+    expect(p.r).toBeLessThanOrEqual(984 - 13 + 1e-6);
+    expect(touches(p, 12.9)).toBe(false);
+  });
+
+  test('on a phone, where nothing fits between the groups, it goes under them', () => {
+    const p = box(1080, 1920, fitClear(1080, 1920, { l: 0, t: 0, r: 360, b: 640 }, [{ l: 8, t: 8, r: 176, b: 48 }, { l: 184, t: 8, r: 352, b: 48 }], 13));
+    expect(p.t).toBeGreaterThanOrEqual(48 + 13 - 1e-6);
+    expect(p.b).toBeLessThanOrEqual(640 - 13 + 1e-6);
+  });
+
+  test('no top bar (everything hidden): it is the plain fit', () => {
+    const v = fitClear(1080, 1920, { l: 0, t: 0, r: 1280, b: 800 }, [], 13), w = fitView(1080, 1920, 1280, 800, 13);
+    expect(v).toEqual(w);
   });
 });
