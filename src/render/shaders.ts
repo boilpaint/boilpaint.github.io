@@ -250,6 +250,9 @@ uniform vec2 uChalk;
 uniform vec2 uShimmer;
 out vec4 outColor;
 const float TURN = 6.2831853;
+// How often a loop goes, said so that it can't be known ahead: compilers write a loop with a known number of turns out in
+// full, noise and all, and take seconds over it (up to 6 for a line with everything on top).
+#define TIMES(n) (uOpacity < 0.0 ? 0 : (n))
 
 // --- hashing (integer, precise on mobile GPUs) ---
 uint hashU(uint x) {
@@ -277,7 +280,7 @@ float vnoise(vec2 q) {
 float fbm(vec2 q) {
   float s = 0.0, amp = 1.0, norm = 0.0;
   // Each octave doubles frequency and rotates ~37° so the lattice never lines up (no grid look).
-  for (int k = 0; k < 4; k++) {
+  for (int k = 0; k < TIMES(4); k++) {
     s += amp * vnoise(q);
     norm += amp;
     q = mat2(1.6, 1.2, -1.2, 1.6) * q + vec2(3.7, 1.3);
@@ -312,7 +315,7 @@ vec2 moved(vec2 p, float salt) {
 vec4 src(vec2 p) {
   vec2 q = (uInv * vec3(p, 1.0)).xy;
   if (q.x < 0.0 || q.y < 0.0 || q.x > uSrcSize.x || q.y > uSrcSize.y) return vec4(0.0);
-  vec4 c = texture(uTex, q / uSrcSize);
+  vec4 c = textureLod(uTex, q / uSrcSize, 0.0); // (one size only: said so, loops needn't be unrolled, and are made ready sooner)
   if (uPost > 1.0 && c.a > 0.0) {
     float l = uPost - 1.0;
     vec3 u = clamp(c.rgb / c.a, 0.0, 1.0);
@@ -356,7 +359,7 @@ void main() {
     if (d < 1.0) len = max(len, drop * sqrt(1.0 - d * d * d * d));
     len = max(len, 0.16 * drop * exp(-d * d * 0.7)); // (where it leaves the line)
   }
-  if (len > 0.5) for (int k = 1; k <= 18; k++) {
+  if (len > 0.5) for (int k = 1; k <= TIMES(18); k++) {
     vec4 up = src(at - vec2(0.0, len * float(k) / 18.0));
     if (up.a > c.a) c = up;
   }
@@ -385,7 +388,7 @@ void main() {
   vec4 lamp = vec4(0.0);
   if (uGlow.x < 9.5) {
     // small: 12 taps, 6 at each of two radii (offset half a step), turned on each frame
-    for (int k = 0; k < 12; k++) {
+    for (int k = 0; k < TIMES(12); k++) {
       bool inner = k < 6;
       float ang = uGlow.z + float(k) * 1.0471976 + (inner ? 0.0 : 0.5235988);
       vec4 sc = src(at + uGlow.x * (inner ? 0.4444444 : 1.0) * vec2(cos(ang), sin(ang)));
@@ -395,7 +398,7 @@ void main() {
   } else {
     // wide: 4 rings of 8, each px turned its own way, so it fades out in a fine grain
     float turn = uGlow.z + TURN * hashCell(ivec2(p), 0x77u);
-    for (int k = 0; k < 32; k++) {
+    for (int k = 0; k < TIMES(32); k++) {
       float r = (float(k / 8) + hashCell(ivec2(p), uint(k / 8) + 3u)) / 4.0, ang = turn + float(k) * 0.7853982 + float(k / 8) * 0.39;
       vec4 sc = src(at + uGlow.x * r * vec2(cos(ang), sin(ang)));
       float w = (1.0 - r) * (1.0 - r);
@@ -413,35 +416,33 @@ void main() {
   uint s = floatBitsToUint(stay ? uRun : uSeed);
   ivec2 base = ivec2(floor(p / uSpark.x));
   vec4 glint = vec4(0.0);
-  for (int dy = -1; dy <= 1; dy++) {
-    for (int dx = -1; dx <= 1; dx++) {
-      ivec2 cc = base + ivec2(dx, dy);
-      if (hashCell(cc, s) <= 1.0 - uSpark.y) continue;
-      vec2 ctr = floor((vec2(cc) + vec2(hashCell(cc, s ^ 0x1234u), hashCell(cc, s ^ 0x5678u))) * uSpark.x) + 0.5, near = ctr;
-      if (uSparkHow.y > 0.0) { // around the line: where a step to a random side finds ink
-        float a = TURN * hashCell(cc, s ^ 0x3333u);
-        near += uSparkHow.y * sqrt(hashCell(cc, s ^ 0x4444u)) * vec2(cos(a), sin(a));
-      }
-      vec4 under = src(moved(near, 0.0));
-      if (under.a <= 0.0) continue;
-      float arm = mix(uSpark.z, uSpark.w, hashCell(cc, s ^ 0x9abcu)) + 0.5, on = 1.0, g = 0.0;
-      if (stay) { on = 0.5 + 0.5 * cos(TURN * (uPhase + hashCell(cc, s ^ 0x7777u))); arm *= 0.4 + 0.6 * on; }
-      vec2 d = p - ctr, q = abs(d);
-      if (uSparkHow.x < 0.5) { vec2 k = pow(q / arm, vec2(0.6)); g = clamp((1.0 - k.x - k.y) * arm * 0.6, 0.0, 1.0); }
-      else if (uSparkHow.x < 1.5) {
-        float wide = max(1.0, arm * 0.14);
-        if (q.y < wide) g = max(g, 1.0 - q.x / arm);
-        if (q.x < wide) g = max(g, 1.0 - q.y / arm);
-      }
-      else if (uSparkHow.x < 2.5) g = clamp(arm * 0.62 - length(d) + 0.5, 0.0, 1.0);
-      else { float t = (hashCell(cc, s ^ 0x2222u) - 0.5) * 0.9; g = clamp(0.5 - heartAt(mat2(cos(t), sin(t), -sin(t), cos(t)) * d / (arm * 0.86)) * arm * 1.3, 0.0, 1.0); }
-      g *= on;
-      if (g <= glint.a) continue;
-      vec3 ink = uSparkInk;
-      if (uSparkHow.w > 1.5) ink = 0.62 + 0.38 * cos(TURN * (hashCell(cc, s ^ 0x6666u) + vec3(0.0, 0.33, 0.67)));
-      else if (uSparkHow.w > 0.5) ink = mix(plain(under), vec3(1.0), 0.6);
-      glint = vec4(ink, g);
+  for (int n = 0; n < TIMES(9); n++) { // its cell and the ones around it
+    ivec2 cc = base + ivec2(n % 3 - 1, n / 3 - 1);
+    if (hashCell(cc, s) <= 1.0 - uSpark.y) continue;
+    vec2 ctr = floor((vec2(cc) + vec2(hashCell(cc, s ^ 0x1234u), hashCell(cc, s ^ 0x5678u))) * uSpark.x) + 0.5, near = ctr;
+    if (uSparkHow.y > 0.0) { // around the line: where a step to a random side finds ink
+      float a = TURN * hashCell(cc, s ^ 0x3333u);
+      near += uSparkHow.y * sqrt(hashCell(cc, s ^ 0x4444u)) * vec2(cos(a), sin(a));
     }
+    vec4 under = src(moved(near, 0.0));
+    if (under.a <= 0.0) continue;
+    float arm = mix(uSpark.z, uSpark.w, hashCell(cc, s ^ 0x9abcu)) + 0.5, on = 1.0, g = 0.0;
+    if (stay) { on = 0.5 + 0.5 * cos(TURN * (uPhase + hashCell(cc, s ^ 0x7777u))); arm *= 0.4 + 0.6 * on; }
+    vec2 d = p - ctr, q = abs(d);
+    if (uSparkHow.x < 0.5) { vec2 k = pow(q / arm, vec2(0.6)); g = clamp((1.0 - k.x - k.y) * arm * 0.6, 0.0, 1.0); }
+    else if (uSparkHow.x < 1.5) {
+      float wide = max(1.0, arm * 0.14);
+      if (q.y < wide) g = max(g, 1.0 - q.x / arm);
+      if (q.x < wide) g = max(g, 1.0 - q.y / arm);
+    }
+    else if (uSparkHow.x < 2.5) g = clamp(arm * 0.62 - length(d) + 0.5, 0.0, 1.0);
+    else { float t = (hashCell(cc, s ^ 0x2222u) - 0.5) * 0.9; g = clamp(0.5 - heartAt(mat2(cos(t), sin(t), -sin(t), cos(t)) * d / (arm * 0.86)) * arm * 1.3, 0.0, 1.0); }
+    g *= on;
+    if (g <= glint.a) continue;
+    vec3 ink = uSparkInk;
+    if (uSparkHow.w > 1.5) ink = 0.62 + 0.38 * cos(TURN * (hashCell(cc, s ^ 0x6666u) + vec3(0.0, 0.33, 0.67)));
+    else if (uSparkHow.w > 0.5) ink = mix(plain(under), vec3(1.0), 0.6);
+    glint = vec4(ink, g);
   }
   c = mix(c, vec4(glint.rgb, 1.0), clamp(glint.a, 0.0, 1.0));
 #endif

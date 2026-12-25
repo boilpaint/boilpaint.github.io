@@ -5,6 +5,7 @@ import { GestureTracker } from '../input/gestures';
 import { PenTracker, guardTouches } from '../input/pointer';
 import type { Sound } from '../model/types';
 import { FingerHold, FINGER_HOLD_MS, FINGER_HOLD_SLOP_PX } from '../input/finger-hold';
+import { ScreenClock } from '../input/screen-clock';
 import { boilName } from '../model/boils';
 import { floodFill, growFill } from '../model/flood';
 import { History, assetsInUse } from '../model/history';
@@ -206,7 +207,8 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
   let glLost = false; // the GL context is gone (Android drops it in the background) until 'webglcontextrestored'
   let hoverAt: [number, number] | null = null; // where the pen or mouse hovers (canvas px), for the size ring
   let pickPos: [number, number] | null = null; // last eyedropper sample (canvas px), for the loupe
-  let hold: { timer: number; x: number; y: number } | null = null; // pending long-press pick
+  const screens = new ScreenClock();
+  let hold: { x: number; y: number; /** When it began (screens.ms). */ at: number; owner: Live } | null = null; // pending long-press pick
   let sizing: { key: SettingsKey; pos: number } | null = null; // three-finger size slide in progress
   let leftHanded = safeStorage()?.getItem(HAND_KEY) === 'left';
   let focus = false; // everything but the canvas hidden
@@ -1889,25 +1891,19 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
   }
 
   /** Holding the pen still at the start of a stroke turns it into an eyedropper pick (the stroke is dropped). */
-  function armHold(x: number, y: number): void {
-    cancelHold();
-    const owner = live;
-    hold = {
-      x, y,
-      timer: window.setTimeout(() => {
-        hold = null;
-        if (closed || !owner || live !== owner) return;
-        live = { kind: 'pick' };
-        dropFresh(fresh);
-        if (lookShown) pushGL(); // the color is picked from the picture without it
-        pickAt(x, y);
-        overlayDirty = true;
-        try { navigator.vibrate?.(12); } catch { /* no vibration */ }
-      }, HOLD_MS),
-    };
-  }
-  function cancelHold(): void {
-    if (hold) { clearTimeout(hold.timer); hold = null; }
+  function armHold(x: number, y: number): void { hold = live && { x, y, at: screens.ms, owner: live }; }
+  function cancelHold(): void { hold = null; }
+  function holdDue(): void {
+    if (!hold || screens.ms - hold.at < HOLD_MS) return;
+    const { x, y, owner } = hold;
+    hold = null;
+    if (live !== owner) return;
+    live = { kind: 'pick' };
+    dropFresh(fresh);
+    if (lookShown) pushGL(); // the color is picked from the picture without it
+    pickAt(x, y);
+    overlayDirty = true;
+    try { navigator.vibrate?.(12); } catch { /* no vibration */ }
   }
 
   function startSelectPress(x: number, y: number): void {
@@ -2353,13 +2349,13 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
   // One finger held still picks a color: the loupe follows the finger, lifting keeps the color.
   const fingerHold = new FingerHold();
   const touchIds = new Set<number>();
-  let fingerTimer = 0;
-  function startFingerPick(): void {
+  /** A finger held still long enough picks a color. */
+  function fingerDue(): void {
     const at = fingerHold.start;
     if (closed || exporting || !at) return;
     const [x, y] = canvasAt(at[0], at[1]);
     if (x < 0 || y < 0 || x >= p.width || y >= p.height) { fingerHold.cancel(); return; } // off the artboard: stays a pan
-    if (!fingerHold.due(performance.now() + 1)) return; // +1: a timer may land a hair before the event clock says 450 ms
+    if (!fingerHold.due(screens.ms)) return;
     gesture.cancel(); // the held finger is no longer a pan, and lifting it is no tap
     pickPos = null;
     pickAt(x, y);
@@ -2367,7 +2363,6 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     try { navigator.vibrate?.(12); } catch { /* no vibration */ }
   }
   function endFingerPick(): void {
-    clearTimeout(fingerTimer);
     fingerHold.cancel();
     if (pickPos && live?.kind !== 'pick') { pickPos = null; }
     overlayDirty = true;
@@ -2389,10 +2384,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
       if (kind === 'down') {
         popover.close();
         touchIds.add(id);
-        if (fingerHold.down(id, x, y, t, touchIds.size)) {
-          clearTimeout(fingerTimer);
-          fingerTimer = window.setTimeout(startFingerPick, FINGER_HOLD_MS);
-        }
+        fingerHold.down(id, x, y, screens.ms, touchIds.size);
         if (!fingerHold.picking) gesture.down(id, x, y, t);
         return;
       }
@@ -2572,6 +2564,9 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
   const tick = (now: number) => {
     if (closed) return;
     raf = requestAnimationFrame(tick); // first, so a throw below can't stop the loop for good
+    screens.tick(now); // (where the pen and the fingers are by now has come in just before)
+    holdDue();
+    fingerDue();
     if (playing) {
       if (full.sound !== heardSound || full.anim !== heardAnim) startSound();
       const v = playV0 + Math.floor(((now - playT0) * 24) / 1000);
@@ -2634,7 +2629,6 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
       timeline.dispose();
       player.dispose();
       document.removeEventListener('visibilitychange', onHidden);
-      clearTimeout(fingerTimer);
       for (const u of unguard) u();
       tracker.dispose();
       studio?.dispose();

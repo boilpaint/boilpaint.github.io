@@ -14,7 +14,7 @@ import type { Finished } from './finisher';
 import { itemSpill, opItems } from './torn';
 import {
   createCanvasTexture, createImageTexture, createTarget, cssColorPremultiplied, deleteTarget, getGL,
-  uploadBitmap, uploadImage, uploadMask, type GL, type Target,
+  uploadBitmap, uploadImage, uploadMask, type GL, type Program, type Target,
 } from './gl';
 import { InkPainter } from './ink-paint';
 import { drawLookMask, lookRim, type Sheet } from './look-mask';
@@ -234,8 +234,8 @@ export class Compositor {
   warmLook(kind: LookKind): void { if (!this.disposed && !this.isLost()) this.painter.warm(kind); }
 
   /**
-   * Whether a look that isn't ready yet is left out of the picture instead of waited for (making one takes up to a few
-   * seconds). For the editor, which asks `looksArrived` on each frame; exports wait.
+   * Whether a look or a boil that isn't ready yet is left out of the picture instead of waited for (making one takes up
+   * to a few seconds). For the editor, which asks `looksArrived` on each frame; exports wait.
    */
   lazyLooks = false;
   private missed = new Set<LookKind>(); // looks left out of the pictures made so far
@@ -246,10 +246,20 @@ export class Compositor {
   }
   /** Whether the picture on show goes without this look for now. */
   missing(kind: LookKind): boolean { return this.missed.has(kind); }
-  /** True once more of the looks that were left out are ready: the pictures are then made again, on the next render. */
+  private missedBoils = new Set<BoilProgram>(); // ways to boil that the pictures made so far go without
+  /** What a boil setting is drawn with: while that is still being made, just how it moves (or standing still). */
+  private boilWith(boil: BoilSetting): Program {
+    const k = boilProgram(boil), { progs } = this;
+    if (!this.lazyLooks || progs.ready(k)) return progs.get(k) ?? progs.must('none');
+    this.missedBoils.add(k);
+    const move = k.split('+')[0] as BoilProgram;
+    return (move !== k && progs.ready(move) ? progs.get(move) : null) ?? progs.must('none');
+  }
+  /** True once more of what was left out is ready: the pictures are then made again, on the next render. */
   looksArrived(): boolean {
-    if (!this.missed.size || this.disposed || this.isLost()) return false;
+    if ((!this.missed.size && !this.missedBoils.size) || this.disposed || this.isLost()) return false;
     let more = false;
+    for (const k of [...this.missedBoils]) if (this.progs.ready(k)) { this.missedBoils.delete(k); more = true; }
     for (const k of [...this.missed]) if (this.painter.ready(k)) { this.missed.delete(k); more = true; }
     if (more) for (const s of this.slots) { s.frame = -1; s.stale = null; }
     return more;
@@ -977,6 +987,7 @@ export class Compositor {
       const r = runs[i];
       bk.keys.push(r.key);
       if (!r.bounds) continue;
+      this.progs.get(boilProgram(r.run.boil)); // a bake is made once: it waits for what it is drawn with
       const cropped = st.patches.get(r.key);
       let tex = cropped?.tex ?? st.textures.get(r.key)?.tex;
       if (!tex) {
@@ -1322,7 +1333,7 @@ export class Compositor {
       return;
     }
     // Still runs skip the effect: the 'none' program is a straight (transformed, posterized) copy.
-    const prog = this.progs.get(boilProgram(boil)) ?? this.progs.must('none');
+    const prog = this.boilWith(boil);
     gl.useProgram(prog.prog);
     gl.bindTexture(gl.TEXTURE_2D, tex);
     const u = prog.u;
