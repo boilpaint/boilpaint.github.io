@@ -298,6 +298,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
   let celClip: Item[] | null = null; // one copied drawing
   const wanted = new Set<Item[]>(); // drawings the layer list waits for a picture of
   let thumbTimer = 0;
+  let warmTimer = 0;
   let lastStickerKey = ''; // frame pictures waiting to be drawn (declared up here: refreshFrames runs during setup)
   let lastInkAt = 0;
   // The drawing's sound: heard in playback, seen in the timeline. (Declared up here: refreshFrames runs during setup.)
@@ -447,7 +448,19 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
   // No WebGL2 (or the canvas is over this GPU's limit): undo what was set up and let the caller recover.
   let compositor!: Compositor;
   /** The picture on screen never waits for a look to be made ready: it goes in once it is. */
-  const startGL = (): Compositor => { const c = new Compositor(glCanvas); c.lazyLooks = true; return c; };
+  const startGL = (): Compositor => {
+    const c = new Compositor(glCanvas);
+    c.lazyLooks = true;
+    clearTimeout(warmTimer);
+    warmTimer = window.setTimeout(warmUp, 3000);
+    return c;
+  };
+  /** The ways of moving that the drawing doesn't use are got ready while nothing happens. */
+  function warmUp(): void {
+    if (closed) return;
+    const busy = !!live || playing || exporting || glLost || document.hidden || performance.now() - lastInkAt < 1500;
+    if (busy || compositor.warmNext()) warmTimer = window.setTimeout(warmUp, busy ? 1000 : 250);
+  }
   try {
     compositor = startGL();
     pushGL();
@@ -2441,6 +2454,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
       clearTimeout(toastTimer);
       cancelHold();
       clearTimeout(thumbTimer);
+      clearTimeout(warmTimer);
       timeline.dispose();
       player.dispose();
       document.removeEventListener('visibilitychange', onHidden);

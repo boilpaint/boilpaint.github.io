@@ -1,8 +1,9 @@
 import type { RunOp } from '../model/runs';
 import { grainTile, TILE, type AssetCache } from './brushes';
-import { createImageTexture, createTarget, deleteTarget, finishProgram, startProgram, uploadBox, uploadImage, type GL, type PendingProgram, type Program, type Target } from './gl';
+import { createImageTexture, createTarget, deleteTarget, uploadBox, uploadImage, type GL, type Target } from './gl';
 import { Kept } from './kept';
 import { isLine, LAY_FLOATS, planInk, POINT_BYTES, type Batch, type Step } from './lines';
+import { Programs } from './programs';
 import { opsBounds, type Box } from './raster';
 import { drawOp } from './torn';
 
@@ -101,8 +102,7 @@ interface Painted { tex: WebGLTexture; box: Box }
 
 /** Paints a run's ops into a texture with the graphics chip; what it can't paint itself (see lines.ts), the canvas does. */
 export class InkPainter {
-  private starting: { piece: PendingProgram; lay: PendingProgram } | null;
-  private progs!: { piece: Program; lay: Program };
+  private progs: Programs<'piece' | 'lay'>;
   private pieceVao: WebGLVertexArrayObject;
   private layVao: WebGLVertexArrayObject;
   private points: WebGLBuffer;
@@ -114,7 +114,9 @@ export class InkPainter {
   private painted = new Kept<RunOp, Painted>(PAINTED_BYTES, (p) => this.gl.deleteTexture(p.tex)); // ops are never changed, only replaced
 
   constructor(private gl: GL) {
-    this.starting = { piece: startProgram(gl, PIECE_VS, PIECE_FS), lay: startProgram(gl, LAY_VS, LAY_FS) };
+    this.progs = new Programs(gl, (k) => (k === 'piece' ? { vs: PIECE_VS, fs: PIECE_FS, uniforms: ['uSize'] } : { vs: LAY_VS, fs: LAY_FS, uniforms: ['uSize', 'uSheet', 'uGrain'] }));
+    this.progs.warm('piece');
+    this.progs.warm('lay');
     this.pieceVao = gl.createVertexArray()!;
     this.layVao = gl.createVertexArray()!;
     this.points = gl.createBuffer()!;
@@ -127,20 +129,12 @@ export class InkPainter {
     gl.bindVertexArray(null);
   }
 
-  private ready(): void {
-    if (!this.starting) return;
-    const gl = this.gl, { piece, lay } = this.starting;
-    this.starting = null;
-    this.progs = { piece: finishProgram(gl, piece, ['uSize']), lay: finishProgram(gl, lay, ['uSize', 'uSheet', 'uGrain']) };
-  }
-
   /**
    * Paints ops, in order, over what a w x h texture holds, or (`fresh`) onto a clean one. Leaves no target bound, the
    * scissor off and blending on; the vertex array, blend function and viewport are the caller's to set again.
    */
   paint(tex: WebGLTexture, w: number, h: number, ops: readonly RunOp[], assets: AssetCache, fresh: boolean): void {
     const gl = this.gl, batches = planInk(ops, w, h);
-    this.ready();
     gl.activeTexture(gl.TEXTURE0);
     gl.disable(gl.SCISSOR_TEST);
     gl.enable(gl.BLEND);
@@ -201,7 +195,7 @@ export class InkPainter {
 
   /** Draws the pieces between `count` points from byte `at` on. */
   private pieces(at: number, count: number, w: number, h: number): void {
-    const gl = this.gl, { piece } = this.progs, n = POINT_BYTES;
+    const gl = this.gl, piece = this.progs.must('piece'), n = POINT_BYTES;
     if (count < 3) return;
     gl.useProgram(piece.prog);
     gl.uniform2f(piece.u.uSize, w, h);
@@ -251,7 +245,7 @@ export class InkPainter {
 
   /** Lays boxes down from a texture: `count` of the batch's lines from the `from`th on, or the one box given. */
   private lay(tex: WebGLTexture, one: Float32Array | null, from: number, count: number, w: number, h: number): void {
-    const gl = this.gl, { lay } = this.progs, n = LAY_FLOATS * 4, at = from * n;
+    const gl = this.gl, lay = this.progs.must('lay'), n = LAY_FLOATS * 4, at = from * n;
     if (!this.grain) { this.grain = createImageTexture(gl); uploadImage(gl, this.grain, grainTile()); }
     gl.useProgram(lay.prog);
     gl.uniform2f(lay.u.uSize, w, h);

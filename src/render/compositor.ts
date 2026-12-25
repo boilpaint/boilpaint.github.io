@@ -11,12 +11,13 @@ import { bakeCap, planBake } from './bake';
 import type { AssetCache } from './brushes';
 import { itemSpill, opItems } from './torn';
 import {
-  createCanvasTexture, createImageTexture, createProgram, createTarget, cssColorPremultiplied, deleteTarget, getGL,
-  uploadBitmap, uploadImage, uploadMask, type GL, type Program, type Target,
+  createCanvasTexture, createImageTexture, createTarget, cssColorPremultiplied, deleteTarget, getGL,
+  uploadBitmap, uploadImage, uploadMask, type GL, type Target,
 } from './gl';
 import { InkPainter } from './ink-paint';
 import { drawLookMask, lookRim, type Sheet } from './look-mask';
 import { LookPainter, needsMips } from './looks';
+import { Programs, type ProgramSource } from './programs';
 import { appendedFrom, opsBounds, opTokens, runCacheKey, type Box } from './raster';
 import { BOIL, BOIL_TYPES, FULLSCREEN_VS, LAYER_FS, MAX_STRENGTH, QUAD_FS, QUAD_VS, boilFragment, effectPad, uniformsIn } from './shaders';
 import { cutsTo, imageBounds } from './under';
@@ -70,6 +71,17 @@ function effectiveType(b: BoilSetting): BoilType {
   // An unknown type (a file from a newer version) draws still rather than failing.
   return b.type === 'none' || !(b.strength > 0) || !BOIL_TYPES.includes(b.type) ? 'none' : b.type;
 }
+
+/** What it draws with: a program for each way of moving, one that copies layers, one that shows the picture. */
+type ProgramName = BoilType | 'layer' | 'quad';
+const programOf = (k: ProgramName): ProgramSource =>
+  k === 'layer' ? { vs: FULLSCREEN_VS, fs: LAYER_FS, uniforms: uniformsIn(LAYER_FS) }
+    : k === 'quad' ? { vs: QUAD_VS, fs: QUAD_FS, uniforms: uniformsIn(QUAD_VS, QUAD_FS) }
+      : { vs: FULLSCREEN_VS, fs: boilFragment(k), uniforms: BOIL_UNIFORMS };
+/** The ways things move in a drawing. */
+const movesIn = (p: Project): Set<BoilType> => new Set(p.layers.flatMap((l) => (!l.visible ? []
+  : isPicture(l) ? [effectiveType(l.boil)]
+    : l.kind === 'drawing' ? l.items.flatMap((it) => (it.kind === 'erase' ? [] : [effectiveType(it.boil)])) : [])));
 
 /** A live run's picture on the GPU: the run it is of (its boil) and the tokens of the ops painted on it, in order. */
 interface RunTex { tex: WebGLTexture; run: string; tokens: string[] }
@@ -178,9 +190,8 @@ function mat3Of(m: Mat2D): Float32Array {
  */
 export class Compositor {
   private gl: GL;
-  private boilProgs = new Map<BoilType, Program>();
-  private layerProg: Program;
-  private quadProg: Program;
+  private progs: Programs<ProgramName>;
+  private warmed = 0; // ways of moving got ready ahead of time (see warmNext)
   private vao: WebGLVertexArrayObject;
 
   private project: Project | null = null;
@@ -204,12 +215,18 @@ export class Compositor {
 
   constructor(canvas: HTMLCanvasElement | OffscreenCanvas) {
     const gl = (this.gl = getGL(canvas));
-    for (const t of BOIL_TYPES) this.boilProgs.set(t, createProgram(gl, FULLSCREEN_VS, boilFragment(t), BOIL_UNIFORMS));
-    this.layerProg = createProgram(gl, FULLSCREEN_VS, LAYER_FS, ['uTex', 'uOpacity', 'uInk']);
-    this.quadProg = createProgram(gl, QUAD_VS, QUAD_FS, uniformsIn(QUAD_VS, QUAD_FS));
+    this.progs = new Programs(gl, programOf);
+    for (const k of ['quad', 'layer', 'none'] as const) this.progs.warm(k);
     this.vao = gl.createVertexArray()!;
     this.painter = new LookPainter(gl);
     this.ink = new InkPainter(gl);
+  }
+
+  /** Gets one more way of moving ready in the background, so that picking it later doesn't wait. False: there are no more. */
+  warmNext(): boolean {
+    if (this.disposed || this.isLost() || this.warmed >= BOIL_TYPES.length) return false;
+    if (this.progs.ready(BOIL_TYPES[this.warmed])) this.warmed++;
+    return true;
   }
 
   /** Gets a look ready in the background, before its first stroke. */
@@ -255,6 +272,7 @@ export class Compositor {
     const gl = this.gl;
     if (!this.project || this.project.width !== p.width || this.project.height !== p.height) this.resize(p.width, p.height);
     const was = this.project;
+    if (!was) for (const t of movesIn(p)) this.progs.warm(t); // (made while its lines are painted)
     this.project = p;
     this.configureSlots(p);
     // What this change touches: everything, unless only the strokes of drawing layers differ (then their boxes).
@@ -410,7 +428,7 @@ export class Compositor {
   private showOnion(scale: number): void {
     const o = this.onion, tex = this.work.get('onion')?.tex;
     if (!o || o.todo || !tex) return;
-    const gl = this.gl, q = this.quadProg;
+    const gl = this.gl, q = this.progs.must('quad');
     gl.bindTexture(gl.TEXTURE_2D, tex);
     if (scale < 0.999 && !o.mips) { gl.generateMipmap(gl.TEXTURE_2D); o.mips = true; }
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, scale < 0.999 ? gl.LINEAR_MIPMAP_LINEAR : gl.LINEAR);
@@ -479,7 +497,7 @@ export class Compositor {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, min);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, mag);
 
-    const q = this.quadProg;
+    const q = this.progs.must('quad');
     gl.useProgram(q.prog);
     gl.uniform1i(q.u.uTex, 0);
     gl.uniform2f(q.u.uCanvasSize, p.width, p.height);
@@ -555,13 +573,10 @@ export class Compositor {
     if (this.disposed) return;
     const gl = this.gl;
     this.releaseAll();
-    for (const prog of this.boilProgs.values()) gl.deleteProgram(prog.prog);
-    this.boilProgs.clear();
+    this.progs.dispose();
     this.painter.dispose();
     if (this.paper) { gl.deleteTexture(this.paper.tex); this.paper = null; }
     if (this.blankTex) { gl.deleteTexture(this.blankTex); this.blankTex = null; }
-    gl.deleteProgram(this.layerProg.prog);
-    gl.deleteProgram(this.quadProg.prog);
     gl.deleteVertexArray(this.vao);
     this.project = null;
     this.disposed = true;
@@ -1011,7 +1026,7 @@ export class Compositor {
 
   /** Draws a canvas-sized texture into the bound target, in the scissored part: as it is, or as a shape in `ink`. */
   private copyPass(tex: WebGLTexture, opacity: number, ink: readonly number[] = NO_INK): void {
-    const gl = this.gl, lp = this.layerProg;
+    const gl = this.gl, lp = this.progs.must('layer');
     gl.useProgram(lp.prog);
     gl.bindTexture(gl.TEXTURE_2D, tex);
     gl.uniform1i(lp.u.uTex, 0);
@@ -1245,7 +1260,7 @@ export class Compositor {
       return;
     }
     // Still runs skip the effect: the 'none' program is a straight (transformed, posterized) copy.
-    const prog = this.boilProgs.get(effectiveType(boil))!;
+    const prog = this.progs.get(effectiveType(boil)) ?? this.progs.must('none');
     gl.useProgram(prog.prog);
     gl.bindTexture(gl.TEXTURE_2D, tex);
     const u = prog.u;

@@ -54,10 +54,6 @@ export function finishProgram(gl: GL, { prog, v, f }: PendingProgram, uniforms: 
   return { prog, u };
 }
 
-export function createProgram(gl: GL, vs: string, fs: string, uniforms: string[]): Program {
-  return finishProgram(gl, startProgram(gl, vs, fs), uniforms);
-}
-
 function setSampling(gl: GL, filter: number): void {
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);

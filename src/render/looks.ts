@@ -1,8 +1,9 @@
 import { LOOKS } from '../model/looks';
 import type { BoilSetting, Look, LookKind, Mat2D, PaperType } from '../model/types';
-import { cssColorPremultiplied, finishProgram, startProgram, type GL, type PendingProgram, type Program } from './gl';
+import { cssColorPremultiplied, type GL } from './gl';
 import { LOOK_UNIFORMS, lookFragment } from './look-shaders';
 import { PAPER_TILE, paperTile } from './paper';
+import { Programs } from './programs';
 import type { Box } from './raster';
 import { BOIL, BOIL_TYPES, FULLSCREEN_VS, MAX_STRENGTH } from './shaders';
 
@@ -57,48 +58,24 @@ export interface LookDraw {
 
 /** Draws looks with WebGL: one program per look, made the first time it is used. */
 export class LookPainter {
-  private progs = new Map<LookKind, Program>();
-  private pending = new Map<LookKind, PendingProgram>();
-  private broken = new Set<LookKind>(); // looks this device can't make: they draw nothing
+  private progs: Programs<LookKind>; // (one this device can't make draws nothing)
   private papers = new Map<PaperType, WebGLTexture>();
-  private parallel: { COMPLETION_STATUS_KHR: number } | null | undefined;
 
-  constructor(private gl: GL) {}
+  constructor(private gl: GL) {
+    this.progs = new Programs(gl, (k) => ({ vs: FULLSCREEN_VS, fs: lookFragment(k as Exclude<LookKind, 'plain'>, BOIL.fbmGain), uniforms: LOOK_UNIFORMS }));
+  }
 
   /** Starts making a look's program in the background, so its first stroke doesn't stutter. */
-  warm(kind: LookKind): void {
-    if (kind === 'plain' || this.progs.has(kind) || this.pending.has(kind) || this.broken.has(kind)) return;
-    this.pending.set(kind, startProgram(this.gl, FULLSCREEN_VS, lookFragment(kind, BOIL.fbmGain)));
-  }
+  warm(kind: LookKind): void { if (kind !== 'plain') this.progs.warm(kind); }
 
   /** Whether a look can be drawn without waiting for its program; starts making it if it isn't there. */
-  ready(kind: LookKind): boolean {
-    if (kind === 'plain' || this.progs.has(kind) || this.broken.has(kind)) return true;
-    this.warm(kind);
-    if (this.parallel === undefined) this.parallel = this.gl.getExtension('KHR_parallel_shader_compile') as { COMPLETION_STATUS_KHR: number } | null;
-    return !this.parallel || !!this.gl.getProgramParameter(this.pending.get(kind)!.prog, this.parallel.COMPLETION_STATUS_KHR);
-  }
-
-  private program(kind: Exclude<LookKind, 'plain'>): Program | null {
-    let p = this.progs.get(kind);
-    if (p) return p;
-    if (this.broken.has(kind)) return null;
-    this.warm(kind);
-    const started = this.pending.get(kind)!;
-    this.pending.delete(kind);
-    try { p = finishProgram(this.gl, started, LOOK_UNIFORMS); } catch (e) {
-      if (!this.gl.isContextLost()) { this.broken.add(kind); console.error(`the ${kind} look does not work here`, e); }
-      return null;
-    }
-    this.progs.set(kind, p);
-    return p;
-  }
+  ready(kind: LookKind): boolean { return kind === 'plain' || this.progs.ready(kind); }
 
   /** Draws into the bound target (its scissor and blending are the caller's). Leaves texture unit 0 active. */
   draw(d: LookDraw): void {
     const { look } = d;
     if (look.kind === 'plain') return;
-    const gl = this.gl, made = this.program(look.kind), m = LOOKS[look.kind];
+    const gl = this.gl, made = this.progs.get(look.kind), m = LOOKS[look.kind];
     if (!made) return;
     const { prog, u } = made;
     gl.useProgram(prog);
@@ -163,9 +140,7 @@ export class LookPainter {
   }
 
   dispose(): void {
-    for (const p of [...this.progs.values(), ...this.pending.values()]) this.gl.deleteProgram(p.prog);
-    this.progs.clear();
-    this.pending.clear();
+    this.progs.dispose();
     for (const t of this.papers.values()) this.gl.deleteTexture(t);
     this.papers.clear();
   }
