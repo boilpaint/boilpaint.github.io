@@ -2,6 +2,7 @@ import { layerBoilFrame, slowestBoil } from '../model/timing';
 import { invert, itemBounds, mul } from '../model/geometry';
 import { MAX_LAYS, layAt } from '../model/lays';
 import { cutFrom, fxAreas, fxMoves, hasFx, layerLooksAt, lookBeat, needBox, spreadBox, strokeArea, zoomAnchor, type LookArea, type PlacedLook } from '../model/looks';
+import { onionOps, type Onion } from '../model/onion';
 import { splitRuns, type Run, type RunOp } from '../model/runs';
 import type { InsideBlend } from '../model/types';
 import type { BoilSetting, BoilType, Layer, LookKind, PictureLayer, Mat2D, Project } from '../model/types';
@@ -145,6 +146,7 @@ interface Slot { target: Target; frame: number; mips: boolean; stale: Box | null
 
 const IDENT3 = new Float32Array([1, 0, 0, 0, 1, 0, 0, 0, 1]);
 const NO_BOIL: BoilSetting = { type: 'none', strength: 0 };
+const NO_INK = [0, 0, 0, 0] as const;
 
 /** Canvas px -> px of a picture that covers `box` of a layer moved by dx, dy. */
 const intoBox = (b: Box, dx: number, dy: number): Float32Array => new Float32Array([1, 0, 0, 0, 1, 0, -b[0] - dx, -b[1] - dy, 1]);
@@ -203,7 +205,7 @@ export class Compositor {
   constructor(canvas: HTMLCanvasElement | OffscreenCanvas) {
     const gl = (this.gl = getGL(canvas));
     for (const t of BOIL_TYPES) this.boilProgs.set(t, createProgram(gl, FULLSCREEN_VS, boilFragment(t), BOIL_UNIFORMS));
-    this.layerProg = createProgram(gl, FULLSCREEN_VS, LAYER_FS, ['uTex', 'uOpacity']);
+    this.layerProg = createProgram(gl, FULLSCREEN_VS, LAYER_FS, ['uTex', 'uOpacity', 'uInk']);
     this.quadProg = createProgram(gl, QUAD_VS, QUAD_FS, uniformsIn(QUAD_VS, QUAD_FS));
     this.vao = gl.createVertexArray()!;
     this.painter = new LookPainter(gl);
@@ -344,6 +346,81 @@ export class Compositor {
     }
   }
 
+  /** The onion skin asked for. `todo`: what to paint, until it is on the 'onion' target; `waits`: fills whose picture is still loading. */
+  private onion: { key: string; todo: { groups: RunOp[][]; color: string; alpha: number }[] | null; all: RunOp[]; warmed: number; waits: string[]; mips: boolean } | null = null;
+
+  /**
+   * Shows other drawings faintly over the picture (null: none). Asked for on every frame: it is painted when its key
+   * changes, textured pieces a few at a time, so that changing frames never waits for them. True when the picture on
+   * show looks different now.
+   */
+  setOnion(skin: Onion | null, assets: AssetCache): boolean {
+    const p = this.project;
+    if (!p || this.disposed || this.isLost()) return false;
+    let o = this.onion, changed = false;
+    const arrived = !!o?.waits.length && o.waits.every((id) => assets.get(id)); // painted again with them
+    if (arrived || o?.key !== skin?.key) {
+      changed = !!o && !o.todo;
+      if (!skin) {
+        this.onion = null;
+        this.dropTarget('onion'); // (not while a drawing plays: that needs the memory)
+        return changed;
+      }
+      const todo = skin.steps.map((s) => ({ groups: onionOps(s.lists), color: s.color, alpha: s.alpha }));
+      const all = todo.flatMap((s) => s.groups.flat());
+      o = { key: skin.key, todo, all, warmed: 0, waits: all.flatMap((op) => (op.kind === 'fill' && !assets.get(op.mask) ? [op.mask] : [])), mips: false };
+      this.onion = o;
+    }
+    if (!o?.todo) return changed;
+    const t0 = performance.now();
+    o.warmed = this.ink.warm(o.all, o.warmed, p.width, p.height, assets, () => performance.now() - t0 < 8);
+    if (o.warmed < o.all.length) return changed;
+    this.paintOnion(o.todo, assets);
+    o.todo = null;
+    return true;
+  }
+
+  private paintOnion(steps: { groups: RunOp[][]; color: string; alpha: number }[], assets: AssetCache): void {
+    const gl = this.gl, p = this.project!, out = this.target('onion', true), one = this.target('work');
+    const onto = (t: Target, fresh: boolean) => {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbo);
+      gl.viewport(0, 0, p.width, p.height);
+      gl.disable(gl.SCISSOR_TEST);
+      if (fresh) { gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT); }
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+      gl.bindVertexArray(this.vao);
+    };
+    steps.forEach(({ groups, color, alpha }, i) => {
+      let shape = one;
+      groups.forEach((ops, k) => {
+        this.ink.paint(one.tex, p.width, p.height, ops, assets, true);
+        if (groups.length < 2) return;
+        shape = this.target('before');
+        onto(shape, k === 0);
+        this.copyPass(one.tex, 1);
+      });
+      onto(out, i === 0);
+      this.copyPass(shape.tex, alpha, cssColorPremultiplied(color));
+    });
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  }
+
+  /** Lays the onion skin over the picture just drawn, in the same place. */
+  private showOnion(scale: number): void {
+    const o = this.onion, tex = this.work.get('onion')?.tex;
+    if (!o || o.todo || !tex) return;
+    const gl = this.gl, q = this.quadProg;
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    if (scale < 0.999 && !o.mips) { gl.generateMipmap(gl.TEXTURE_2D); o.mips = true; }
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, scale < 0.999 ? gl.LINEAR_MIPMAP_LINEAR : gl.LINEAR);
+    for (const off of ['uPaperK', 'uScanK', 'uSheetOn', 'uDustOn', 'uTapeOn']) gl.uniform1f(q.u[off], 0);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    gl.disable(gl.BLEND);
+  }
+
   /**
    * Frees every texture, bake and composite but keeps the programs and the GL context (e.g. while an export
    * needs the memory). The canvas keeps showing its last frame; the next setProject rebuilds everything.
@@ -453,6 +530,7 @@ export class Compositor {
     gl.uniformMatrix3fv(q.u.uToClip, false, toClip);
     gl.bindVertexArray(this.vao);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    this.showOnion(v.scale);
   }
 
   /** Composited artboard pixel at canvas (x, y) for the last rendered boil frame, unpremultiplied 0..255. */
@@ -647,6 +725,7 @@ export class Compositor {
     this.layerTarget = null;
     for (const t of this.work.values()) deleteTarget(gl, t);
     this.work.clear();
+    this.onion = null;
     this.ink.release();
   }
 
@@ -917,6 +996,11 @@ export class Compositor {
     return t;
   }
 
+  private dropTarget(name: string): void {
+    const t = this.work.get(name);
+    if (t) { deleteTarget(this.gl, t); this.work.delete(name); }
+  }
+
   /** Copies box b of one target into another; `from` is the bound framebuffer afterwards. */
   private copyTo(from: Target, to: Target, b: Box): void {
     const gl = this.gl;
@@ -925,13 +1009,14 @@ export class Compositor {
     gl.copyTexSubImage2D(gl.TEXTURE_2D, 0, b[0], b[1], b[0], b[1], b[2] - b[0], b[3] - b[1]);
   }
 
-  /** Draws a canvas-sized texture into the bound target as it is, in the scissored part. */
-  private copyPass(tex: WebGLTexture, opacity: number): void {
+  /** Draws a canvas-sized texture into the bound target, in the scissored part: as it is, or as a shape in `ink`. */
+  private copyPass(tex: WebGLTexture, opacity: number, ink: readonly number[] = NO_INK): void {
     const gl = this.gl, lp = this.layerProg;
     gl.useProgram(lp.prog);
     gl.bindTexture(gl.TEXTURE_2D, tex);
     gl.uniform1i(lp.u.uTex, 0);
     gl.uniform1f(lp.u.uOpacity, opacity);
+    gl.uniform4f(lp.u.uInk, ink[0], ink[1], ink[2], ink[3]);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
 

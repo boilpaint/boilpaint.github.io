@@ -1,5 +1,5 @@
 import type { RunOp } from '../model/runs';
-import type { Mat2D, ShapeItem, StrokeItem } from '../model/types';
+import type { EraseItem, Mat2D, ShapeItem, StrokeItem } from '../model/types';
 import { mulberry32 } from '../model/rng';
 import { at, PENCIL_ALPHA, shapePoints, TILE } from './brushes';
 import { cssColorPremultiplied } from './gl';
@@ -42,12 +42,17 @@ function curveInto(out: number[], p: number[], r: number): void {
   out.push(p[n * 2 - 2], p[n * 2 - 1], r);
 }
 
+/** Whether an item is a line the graphics chip can paint. Pure. */
+export function isLine(op: RunOp): boolean {
+  if (op.kind !== 'stroke' && op.kind !== 'shape' && op.kind !== 'erase') return false;
+  if (op.kind === 'erase' ? op.tape !== undefined : op.brush !== 'pen' && op.brush !== 'pencil' && op.brush !== 'marker') return false;
+  return !!evenScale(op.transform);
+}
+
 /** An item as a chain of pieces, or null when it isn't a line the graphics chip can paint. Pure. */
-export function chainOf(op: RunOp): Chain | null {
-  if (op.kind !== 'stroke' && op.kind !== 'shape' && op.kind !== 'erase') return null;
-  if (op.kind === 'erase' ? op.tape !== undefined : op.brush !== 'pen' && op.brush !== 'pencil' && op.brush !== 'marker') return null;
-  const t = op.transform, sc = evenScale(t);
-  if (!sc) return null;
+export function chainOf(item: RunOp): Chain | null {
+  if (!isLine(item)) return null;
+  const op = item as StrokeItem | ShapeItem | EraseItem, t = op.transform, sc = evenScale(t);
   const from = op.kind === 'shape' ? shapePoints(op.shape, op.a, op.b) : op.points;
   const n = Math.floor(from.length / 2), p: number[] = [];
   for (let i = 0; i < n; i++) {

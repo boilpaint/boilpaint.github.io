@@ -14,11 +14,12 @@ import { boilFrameAt, slowestBoil } from '../model/timing';
 import {
   MAX_ANIM_FRAMES, animHold, animOf, atFrame, copyFrame, deleteFrame, frameCount, frameSig, frameTag, insertFrame, insertFrameAt, insertHold,
   isAnimated, moveFrame, pasteFrame, setFrameTag, type FrameClip,
-  isVideo, layerHasContent, modifyLayer, setAnim, setAnimated, skinOf, storeFrame, undoFps,
+  isVideo, layerHasContent, modifyLayer, setAnim, setAnimated, storeFrame, undoFps,
 } from '../model/anim';
 import {
-  beginDrawing, deleteRun, endHere, holdBlanks, isHeld, onionRuns, pasteRun, playFrameAt, playRange, repeatToEnd, runAt, runsOf, setExposure,
+  beginDrawing, deleteRun, endHere, holdBlanks, isHeld, pasteRun, playFrameAt, playRange, repeatToEnd, runAt, runsOf, setExposure,
 } from '../model/cels';
+import { onionAt, type Onion } from '../model/onion';
 import { addVideoLayer, atMoment, playMoment, smoothRate, videoAssetsAt, videoPlaces, videosIn } from '../model/video';
 import { isLookBrush, isLookItem, kindOf, plainItem } from '../model/looks';
 import {
@@ -142,9 +143,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
   let preparedFor = -1, prepareMs = 0; // the frame whose next one was built ahead during playback; how long that took
   let playU = 0, shownVideo = ''; // how far through the frame shown a full-speed video is, and its picture on screen
   let playing = false, playT0 = 0, playV0 = 0; // playback clock: started at playT0 from video frame playV0
-  let onions: { key: string; canvas: OffscreenCanvas | null }[] = []; // onion-skin images, newest first (see onionImage)
-  let onionTimer = 0;
-  let onionPlan: { of: Project; cur: number; key: string; steps: { items: Item[]; color: string; alpha: number }[] } | null = null; // (asked for on every pen move)
+  let onionPlan: { of: Project; cur: number; skin: Onion | null } | null = null; // (asked for on every screen refresh)
   const settings = loadSettings();
   let curve: PressureCurve = loadCurve(safeStorage()); // pen pressure curve, shared by all brushes
   const savedTool = loadToolState();
@@ -650,7 +649,6 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     timeline.refresh();
     if (animView && !playing) remapThumbs();
     scheduleThumbs();
-    scheduleOnion();
     if (!animView) (frameList.children[cur] as HTMLElement | undefined)?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
   }
   playBtn.addEventListener('click', () => (playing ? stopPlay() : startPlay()));
@@ -884,70 +882,11 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     timeline.refresh();
   }
 
-  /** Faint copies of the drawings before (red) and after (blue), fainter further away, drawn over the canvas while not playing. */
-  function onionImage(full_: Project = full): OffscreenCanvas | null {
-    if (frameCount(full_) < 2 || !animOf(full_).onion || playing) return null;
-    if (onionPlan?.of !== full_ || onionPlan.cur !== cur || onionPlan.key.includes('loading')) onionPlan = { of: full_, cur, ...onionSteps(full_) };
-    const { key, steps } = onionPlan;
-    const i = onions.findIndex((o) => o.key === key);
-    if (i >= 0) { if (i) onions.unshift(...onions.splice(i, 1)); return onions[0].canvas; }
-    const canvas = drawOnion(steps);
-    onions = [{ key, canvas }, ...onions].slice(0, 2);
-    return canvas;
-  }
-  /** The drawings to show and how, and a key for them: drawing on this frame changes neither, so the image is kept. */
-  function onionSteps(full: Project): { key: string; steps: { items: Item[]; color: string; alpha: number }[] } {
-    const skin = skinOf(full);
-    const animated = full.layers.filter((l) => l.visible && isAnimated(l));
-    // Each layer counts its own drawings, so a held one is one step however long it lasts.
-    const around = animated.map((l) => (isAnimated(l) ? { l, ...onionRuns(l, cur, skin.before, skin.after) } : null));
-    const steps = [3, 2, 1].flatMap((d) => [['before', d, '#ff3d6e', 0.32], ['after', d, '#2f7bff', 0.22]] as const); // the nearest on top
-    const out: { items: Item[]; color: string; alpha: number }[] = [];
-    let key = '';
-    for (const [when, d, color, most] of steps) {
-      const lists = around.flatMap((x) => (x && x[when][d - 1] !== undefined ? [x.l.frames[x[when][d - 1]]] : []));
-      const items = lists.flat().map((it) => (isLookItem(it) ? plainItem(it) : it)); // modifiers as outlines
-      if (!items.length) continue;
-      const alpha = Math.min(1, ((most * skin.strength) / 60) * [1, 0.6, 0.38][d - 1]);
-      out.push({ items, color, alpha });
-      const loading = items.some((it) => it.kind === 'fill' && !deps.assets.get(it.mask)); // drawn again once it is here
-      key += `${color},${alpha}${loading ? ',loading' : ''}:${sigKey(lists)};`;
-    }
-    return { key, steps: out };
-  }
-  function drawOnion(steps: { items: Item[]; color: string; alpha: number }[]): OffscreenCanvas | null {
-    if (!steps.length) return null;
-    let canvas: OffscreenCanvas | null = null;
-    const tmp = new OffscreenCanvas(full.width, full.height);
-    const tg = tmp.getContext('2d')!;
-    for (const { items, color, alpha } of steps) {
-      tg.globalCompositeOperation = 'source-over';
-      tg.clearRect(0, 0, tmp.width, tmp.height);
-      for (const op of mergeLayout(items)) drawOp(tg, op, deps.assets);
-      tg.globalCompositeOperation = 'source-in';
-      tg.fillStyle = color;
-      tg.fillRect(0, 0, tmp.width, tmp.height);
-      canvas ??= new OffscreenCanvas(full.width, full.height);
-      const cg = canvas.getContext('2d')!;
-      cg.globalAlpha = alpha;
-      cg.drawImage(tmp, 0, 0);
-    }
-    return canvas;
-  }
-  /**
-   * On a held frame the first stroke starts a new drawing, and the held one turns into onion skin: its image is made
-   * while you pause there, so that the stroke doesn't wait for it.
-   */
-  function scheduleOnion(): void {
-    clearTimeout(onionTimer);
-    if (!newOnHeld || playing || closed) return;
-    onionTimer = window.setTimeout(() => {
-      const l = getLayer(full, full.activeLayerId);
-      if (closed || live || playing || exporting || !l || !isAnimated(l) || !isHeld(l, cur)) return;
-      const shown = onionImage();
-      onionImage(beginDrawing(full, l.id, cur));
-      if (shown) onionImage(); // the one on show stays the newest
-    }, 200);
+  /** Faint copies of the drawings before and after, over the picture while it isn't playing. */
+  function onionSkin(): Onion | null {
+    if (playing) return null;
+    if (onionPlan?.of !== full || onionPlan.cur !== cur) onionPlan = { of: full, cur, skin: onionAt(full, cur) };
+    return onionPlan.skin;
   }
   const undo = () => {
     if (exporting) return;
@@ -2078,13 +2017,6 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
       ctx.drawImage(stickerGhost(moving), 0, 0, moving.w, moving.h);
       ctx.restore();
     }
-    const skin = onionImage();
-    if (skin) {
-      ctx.save();
-      ctx.setTransform(...viewMatrix(view));
-      ctx.drawImage(skin, 0, 0);
-      ctx.restore();
-    }
     if (live && (live.kind === 'stroke' || live.kind === 'erase' || live.kind === 'shape')) {
       const t = viewMatrix(view);
       if (live.kind === 'shape') {
@@ -2483,6 +2415,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
         lookMs = performance.now() - t0;
       }
       if (compositor.looksArrived()) { dirty = true; overlayDirty = true; }
+      if (compositor.setOnion(onionSkin(), deps.assets)) dirty = true;
     }
     // On a drawing too large to keep every boil step ready, the boil rests while the pen is down, so the stroke keeps up.
     const inking = live?.kind === 'stroke' || live?.kind === 'erase' || live?.kind === 'shape' || live?.kind === 'lassofill';
@@ -2508,7 +2441,6 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
       clearTimeout(toastTimer);
       cancelHold();
       clearTimeout(thumbTimer);
-      clearTimeout(onionTimer);
       timeline.dispose();
       player.dispose();
       document.removeEventListener('visibilitychange', onHidden);

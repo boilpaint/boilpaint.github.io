@@ -2,7 +2,7 @@ import type { RunOp } from '../model/runs';
 import { grainTile, TILE, type AssetCache } from './brushes';
 import { createImageTexture, createTarget, deleteTarget, finishProgram, startProgram, uploadBox, uploadImage, type GL, type PendingProgram, type Program, type Target } from './gl';
 import { Kept } from './kept';
-import { LAY_FLOATS, planInk, POINT_BYTES, type Batch, type Step } from './lines';
+import { isLine, LAY_FLOATS, planInk, POINT_BYTES, type Batch, type Step } from './lines';
 import { opsBounds, type Box } from './raster';
 import { drawOp } from './torn';
 
@@ -165,6 +165,23 @@ export class InkPainter {
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.fbo);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, null, 0);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  }
+
+  /**
+   * Gets the pieces the canvas paints ready, from the `from`th op on, for as long as `more()` says so (at least one).
+   * Returns the first op still to do: after the last one, painting them all is quick.
+   */
+  warm(ops: readonly RunOp[], from: number, w: number, h: number, assets: AssetCache, more: () => boolean): number {
+    let i = from, made = 0;
+    for (; i < ops.length; i++) {
+      const op = ops[i];
+      if (isLine(op) || this.painted.get(op)) continue;
+      if (made && !more()) break;
+      this.byCanvas(op, op.kind === 'erase', w, h, assets);
+      made++;
+    }
+    this.painted.settle();
+    return i;
   }
 
   /** Sends a batch's points over, and gives where each list starts (bytes). */

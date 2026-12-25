@@ -100,13 +100,17 @@ void main() {
 /** The names of the settings (uniforms) these shaders take. Pure. */
 export const uniformsIn = (...sources: string[]): string[] => [...new Set(sources.flatMap((s) => [...s.matchAll(/^uniform \w+ (\w+);/gm)].map((m) => m[1])))];
 
-/** Copies a canvas-sized premultiplied texture 1:1, scaled by opacity (layer → composite). */
+/** Copies a canvas-sized premultiplied texture 1:1, scaled by opacity (layer → composite); with uInk (alpha above 0), as a shape in that color. */
 export const LAYER_FS = /* glsl */ `#version 300 es
 precision highp float;
 uniform sampler2D uTex;
 uniform float uOpacity;
+uniform vec4 uInk;
 out vec4 outColor;
-void main() { outColor = texelFetch(uTex, ivec2(gl_FragCoord.xy), 0) * uOpacity; }`;
+void main() {
+  vec4 c = texelFetch(uTex, ivec2(gl_FragCoord.xy), 0);
+  outColor = (uInk.a > 0.0 ? uInk * c.a : c) * uOpacity;
+}`;
 
 /** Every boil type a shader draws, in the order the pickers show them. Its TYPE number is the index here. */
 export const BOIL_TYPES: BoilType[] = ['boil', 'wiggle', 'scratch', 'shake', 'chalk', 'echo', 'shimmer', 'sparkle', 'glow', 'none'];
