@@ -1,7 +1,7 @@
 import type { LookOp } from '../model/runs';
 import type { AssetCache } from './brushes';
 import type { Box } from './raster';
-import { can, canvasPts, cut, dropCans, fillWith, scaleOf, sweep, tear, tornParams } from './tear';
+import { blurOnto, can, canvasPts, cut, dropCans, fillWith, scaleOf, sweep, tear, tornParams } from './tear';
 
 // The two halves of a modifier stroke that are drawn like any other paper: the mask that says where the picture changes
 // (white on clear) and the rim around it. Both are worked out on a sheet just big enough for them.
@@ -120,20 +120,16 @@ export function lookRim(op: LookOp, w: number, h: number, assets: AssetCache, ma
   }
   const dx = e.depth * 0.32, dy = e.depth * 0.55, hole = op.look.kind === 'reveal';
   if (e.depth > 0) {
-    const sh = can('look-shadow', W, H), sg = sh.getContext('2d')!;
+    const sh = can('look-shadow', W, H);
     if (hole) {
       const open = e.band ? inner : whole, lid = can('look-lid', W, H), lg = lid.getContext('2d')!;
       lg.fillStyle = '#000';
       lg.fillRect(0, 0, W, H);
       cut(lid, open, 'destination-out', dx * 1.4, dy * 1.4);
-      sg.filter = `blur(${Math.max(0.6, e.depth * 0.45)}px)`;
-      sg.drawImage(lid, 0, 0);
-      sg.filter = 'none';
+      blurOnto(sh, lid, W, H, Math.max(0.6, e.depth * 0.45));
       cut(sh, open, 'destination-in');
     } else {
-      sg.filter = `blur(${Math.max(0.6, e.depth * 0.5)}px)`;
-      sg.drawImage(whole, dx, dy);
-      sg.filter = 'none';
+      blurOnto(sh, whole, W, H, Math.max(0.6, e.depth * 0.5), dx, dy);
       fillWith(sh, W, H, '#000');
       cut(sh, whole, 'destination-out');
     }

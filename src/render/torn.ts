@@ -7,7 +7,7 @@ import type { DrawItem, EraseItem, InsideBlend, Mat2D, StrokeItem } from '../mod
 import { drawItem, type AssetCache } from './brushes';
 import { drawLookRim, lookSpill } from './look-mask';
 import { paperTile } from './paper';
-import { can, canvasPts, cut, dropCans, fillWith, scaleOf, sweep, tear, tornParams } from './tear';
+import { blurOnto, can, canvasPts, cut, dropCans, fillWith, scaleOf, sweep, tear, tornParams } from './tear';
 
 export { tornParams };
 
@@ -130,10 +130,7 @@ function makePiece(members: StrokeItem[], cuts: EraseItem[][], ox: number, oy: n
     piece.getContext('2d')!.drawImage(paper, 0, 0);
     if (!two) cut(piece, holeRim, 'destination-out');
     const sh = can('torn-shadow', W, H);
-    const sg = sh.getContext('2d')!;
-    sg.filter = `blur(${depth * 0.8}px)`;
-    sg.drawImage(piece, depth * 0.5, depth * 0.8);
-    sg.filter = 'none';
+    blurOnto(sh, piece, W, H, depth * 0.8, depth * 0.5, depth * 0.8);
     fillWith(sh, W, H, '#000');
     cut(sh, piece, 'destination-out');
     o.globalAlpha = 0.35;
@@ -165,10 +162,7 @@ function makePiece(members: StrokeItem[], cuts: EraseItem[][], ox: number, oy: n
     fg.globalAlpha = 1;
     cut(fl, col, 'destination-in');
     const inner = can('torn-inner', W, H); // keep flecks off the middle of a wide band
-    const ig = inner.getContext('2d')!;
-    ig.filter = `blur(${Math.max(1, band * 0.35)}px)`;
-    ig.drawImage(col, 0, 0);
-    ig.filter = 'none';
+    blurOnto(inner, col, W, H, Math.max(1, band * 0.35));
     cut(fl, inner, 'destination-out');
     o.drawImage(fl, 0, 0);
     // a soft dark line just inside the torn edge gives the paper some thickness

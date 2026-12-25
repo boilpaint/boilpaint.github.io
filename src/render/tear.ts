@@ -46,7 +46,10 @@ export function noiseTile(): Float32Array {
 }
 
 const cans = new Map<string, OffscreenCanvas>();
-/** A scratch canvas by name, clear all over, at least w x h (shared: use it before asking for the same name again). */
+/**
+ * A scratch canvas by name, clear all over, at least w x h (shared: use it before asking for the same name again). Only
+ * its w x h corner can be painted on: it stays as big as the biggest piece so far.
+ */
 export function can(what: string, w: number, h: number): OffscreenCanvas {
   const name = sketch.on ? `${what} sketch` : what;
   let c = cans.get(name);
@@ -55,12 +58,28 @@ export function can(what: string, w: number, h: number): OffscreenCanvas {
     cans.set(name, c);
   }
   const g = c.getContext('2d', { willReadFrequently: sketch.on })!;
+  g.restore(); // the clip from last time
   g.setTransform(1, 0, 0, 1, 0, 0);
   g.globalAlpha = 1;
   g.globalCompositeOperation = 'source-over';
   g.filter = 'none';
-  g.clearRect(0, 0, c.width, c.height); // all of it: a blur would pick up what an earlier, bigger piece left beyond w x h
+  g.clearRect(0, 0, c.width, c.height);
+  g.save();
+  g.beginPath();
+  g.rect(0, 0, w, h);
+  g.clip();
   return c;
+}
+
+/**
+ * Draws the W x H corner of a scratch canvas onto another, blurred by `px` and moved by dx, dy. Just the corner: blurring
+ * all of a bigger canvas takes longer and comes out a little different.
+ */
+export function blurOnto(c: OffscreenCanvas, of: OffscreenCanvas, W: number, H: number, px: number, dx = 0, dy = 0): void {
+  const g = c.getContext('2d')!;
+  g.filter = `blur(${px}px)`;
+  g.drawImage(of, 0, 0, W, H, dx, dy, W, H);
+  g.filter = 'none';
 }
 
 /** A stroke's points where they are on the canvas. */
@@ -173,10 +192,8 @@ export function tear(shapes: readonly { of: OffscreenCanvas; blur: number }[], W
   g.fillRect(0, 0, W, H);
   g.globalCompositeOperation = 'lighter';
   shapes.forEach(({ of, blur }, i) => {
-    const b = can('torn-blur', W, H), bg = b.getContext('2d')!;
-    bg.filter = `blur(${Math.max(0.5, blur)}px)`;
-    bg.drawImage(of, 0, 0);
-    bg.filter = 'none';
+    const b = can('torn-blur', W, H);
+    blurOnto(b, of, W, H, Math.max(0.5, blur));
     fillWith(b, W, H, i ? '#0f0' : '#f00');
     g.drawImage(b, 0, 0, W, H, 0, 0, W, H);
   });

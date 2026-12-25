@@ -37,16 +37,26 @@ export interface Paint {
 const MOST = 2.8e5, MOST_LIVE = 2.6e4;
 
 const sheets: OffscreenCanvas[] = [], sketchSheets: OffscreenCanvas[] = [];
+/** How much of a sheet is in use: a sheet stays as big as the biggest stroke so far. */
+const used = new WeakMap<OffscreenCanvas, [number, number]>();
+/** The size of what is being painted on: of a sheet, the part in use. */
+export const sizeOn = (g: Ctx): [number, number] => used.get(g.canvas) ?? [g.canvas.width, g.canvas.height];
 function sheet(i: number, w: number, h: number, fill?: string): Ctx {
   const all = sketch.on ? sketchSheets : sheets;
   let c = all[i];
   if (!c || c.width < w || c.height < h) { c = new OffscreenCanvas(Math.max(w, c?.width ?? 0), Math.max(h, c?.height ?? 0)); all[i] = c; }
   const g = c.getContext('2d', { willReadFrequently: sketch.on || i < 4 })!; // the first four are read or written pixel by pixel
+  used.set(c, [w, h]);
+  g.restore(); // the clip from last time
   g.setTransform(1, 0, 0, 1, 0, 0);
   g.globalAlpha = 1;
   g.globalCompositeOperation = 'source-over';
   g.filter = 'none';
   g.clearRect(0, 0, c.width, c.height);
+  g.save();
+  g.beginPath();
+  g.rect(0, 0, w, h);
+  g.clip();
   if (fill) { g.fillStyle = fill; g.fillRect(0, 0, w, h); }
   return g as unknown as Ctx;
 }

@@ -6,7 +6,7 @@ import type { Bits, MaterialBrush, StrokeItem } from '../model/types';
 import { layered, pointsBounds, pressurePath, sketch, strokePath, type Bounds, type Ctx } from './brushes';
 import { live } from './mixed';
 import { SHAPES, piece, type PieceKind, type RGB, type Sprite } from './pieces';
-import { layPaint, type Paint } from './relief';
+import { layPaint, sizeOn, type Paint } from './relief';
 
 // The craft materials (model/materials.ts): wet paint, scattered pieces, and things laid along the stroke.
 
@@ -143,7 +143,7 @@ function stretches(g: Ctx, t: Trail, r: number): [number, number][] {
 
 /** Whether something within r drawing px of a point shows on g's sheet, or in `area` of it. */
 function shows(g: Ctx, area: Bounds | null = null): (x: number, y: number, r: number) => boolean {
-  const t = g.getTransform(), k = Math.hypot(t.a, t.b) || 1, [x0, y0, x1, y1] = area ?? [0, 0, g.canvas.width, g.canvas.height];
+  const t = g.getTransform(), k = Math.hypot(t.a, t.b) || 1, [x0, y0, x1, y1] = area ?? [0, 0, ...sizeOn(g)];
   return (x, y, r) => { const X = t.a * x + t.c * y + t.e, Y = t.b * x + t.d * y + t.f, R = r * k; return X > x0 - R && Y > y0 - R && X < x1 + R && Y < y1 + R; };
 }
 
