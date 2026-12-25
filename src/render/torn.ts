@@ -60,6 +60,9 @@ function remember(key: object, pc: Piece): void {
   }
 }
 
+/** Lets go of the finished pieces. */
+export function dropPieces(): void { pieces.clear(); piecePx = 0; }
+
 /**
  * Torn paper for one stroke or a merged group, into ctx (whatever its transform). part 'all' draws everything (a
  * two-tone middle blends into ctx); 'edge' leaves out a two-tone middle; 'inside' draws only that middle, plain (the

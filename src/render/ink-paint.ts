@@ -1,11 +1,11 @@
 import type { RunOp } from '../model/runs';
 import { grainTile, TILE, type AssetCache } from './brushes';
-import { createImageTexture, createTarget, deleteTarget, uploadBox, uploadImage, type GL, type Target } from './gl';
+import { Easel, isSlow } from './easel';
+import { createImageTexture, createTarget, deleteTarget, uploadBox, uploadImage, uploadPainted, type GL, type Target } from './gl';
 import { Kept } from './kept';
 import { isLine, LAY_FLOATS, planInk, POINT_BYTES, type Batch, type Step } from './lines';
 import { Programs } from './programs';
-import { opsBounds, type Box } from './raster';
-import { drawOp } from './torn';
+import type { Box } from './raster';
 
 /**
  * One round-ended piece of a line per instance, from the point before last (aA) to the last one (aB). Coordinates are
@@ -110,7 +110,7 @@ export class InkPainter {
   private fbo: WebGLFramebuffer;
   private grain: WebGLTexture | null = null;
   private sheet: Target | null = null; // lines that are laid down whole are painted here first
-  private easel: OffscreenCanvas | null = null; // what the canvas paints is painted here first
+  private easel = new Easel(); // what the canvas paints is painted here first
   private painted = new Kept<RunOp, Painted>(PAINTED_BYTES, (p) => this.gl.deleteTexture(p.tex)); // ops are never changed, only replaced
 
   constructor(private gl: GL) {
@@ -273,21 +273,28 @@ export class InkPainter {
   private byCanvas(op: RunOp, cut: boolean, w: number, h: number, assets: AssetCache): Painted | null {
     const had = this.painted.get(op);
     if (had) return had;
-    const box = op.kind === 'fill' && !assets.get(op.mask) ? null : opsBounds([op], w, h); // (a fill still loading shows nothing)
-    if (!box) return null;
-    if (this.easel?.width !== w || this.easel.height !== h) this.easel = new OffscreenCanvas(w, h);
-    const g = this.easel.getContext('2d')!;
-    g.setTransform(1, 0, 0, 1, 0, 0);
-    g.globalAlpha = 1;
-    g.globalCompositeOperation = 'source-over';
-    g.fillStyle = '#000';
-    const [x0, y0, x1, y1] = box;
-    if (cut) g.fillRect(x0, y0, x1 - x0, y1 - y0); else g.clearRect(x0, y0, x1 - x0, y1 - y0);
-    drawOp(g, op, assets);
-    const made = { tex: createImageTexture(this.gl), box };
-    uploadBox(this.gl, made.tex, this.easel, box);
-    this.painted.put(op, made, (x1 - x0) * (y1 - y0) * 4);
+    const done = this.easel.paint(op, cut, w, h, assets);
+    if (!done) return null;
+    const made = { tex: createImageTexture(this.gl), box: done.box };
+    uploadBox(this.gl, made.tex, done.canvas, done.box);
+    this.keep(op, made);
     return made;
+  }
+
+  private keep(op: RunOp, p: Painted): void {
+    const [x0, y0, x1, y1] = p.box;
+    this.painted.put(op, p, (x1 - x0) * (y1 - y0) * 4);
+  }
+
+  /** The ops among these that take long to paint and aren't kept from before. */
+  slow(ops: readonly RunOp[]): RunOp[] { return ops.filter((op) => isSlow(op) && !this.painted.get(op)); }
+
+  /** Takes an op painted beside the app (see hand-worker.ts), finished: `pic` is its `box`. */
+  take(op: RunOp, pic: ImageBitmap, box: Box): void {
+    if (this.painted.get(op)) return; // the app didn't wait for it
+    const made = { tex: createImageTexture(this.gl), box };
+    uploadPainted(this.gl, made.tex, pic);
+    this.keep(op, made);
   }
 
   /** Frees everything but the programs (it comes back on the next paint). */
@@ -295,7 +302,7 @@ export class InkPainter {
     const gl = this.gl;
     deleteTarget(gl, this.sheet);
     this.sheet = null;
-    this.easel = null;
+    this.easel = new Easel();
     this.painted.clear();
   }
 }

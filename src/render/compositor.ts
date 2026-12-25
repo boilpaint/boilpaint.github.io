@@ -7,8 +7,9 @@ import { splitRuns, type Run, type RunOp } from '../model/runs';
 import type { InsideBlend } from '../model/types';
 import type { BoilSetting, BoilType, Layer, LookKind, PictureLayer, Mat2D, Project } from '../model/types';
 import { isPicture, type Item } from '../model/types';
-import { bakeCap, planBake } from './bake';
+import { bakeCap, planBake, type BakePlan } from './bake';
 import type { AssetCache } from './brushes';
+import type { Finished } from './finisher';
 import { itemSpill, opItems } from './torn';
 import {
   createCanvasTexture, createImageTexture, createTarget, cssColorPremultiplied, deleteTarget, getGL,
@@ -18,7 +19,7 @@ import { InkPainter } from './ink-paint';
 import { drawLookMask, lookRim, type Sheet } from './look-mask';
 import { LookPainter, needsMips } from './looks';
 import { Programs, type ProgramSource } from './programs';
-import { appendedFrom, opsBounds, opTokens, runCacheKey, type Box } from './raster';
+import { goesOnFrom, leftToPaint, opsBounds, opTokens, runCacheKey, type Box } from './raster';
 import { BOIL, BOIL_TYPES, FULLSCREEN_VS, LAYER_FS, MAX_STRENGTH, QUAD_FS, QUAD_VS, boilFragment, effectPad, uniformsIn } from './shaders';
 import { cutsTo, imageBounds } from './under';
 import type { View } from './view';
@@ -770,11 +771,9 @@ export class Compositor {
    */
   private paintRun(st: LayerState, run: Run, key: string, assets: AssetCache): { from: string; ops: RunOp[] } | null {
     if (st.textures.has(key)) return null;
-    const p = this.project!, tokens = opTokens(run, assets);
-    for (const [from, rt] of st.textures) {
-      const n = rt.run === run.key ? appendedFrom(rt.tokens, tokens) : -1;
-      if (n < 0) continue;
-      const ops = run.ops.slice(n);
+    const p = this.project!, tokens = opTokens(run, assets), on = goesOnFrom(st.textures, run.key, tokens);
+    if (on) {
+      const [from, n] = on, rt = st.textures.get(from)!, ops = run.ops.slice(n);
       this.ink.paint(rt.tex, p.width, p.height, ops, assets, false);
       st.textures.delete(from);
       st.textures.set(key, { ...rt, tokens });
@@ -786,6 +785,32 @@ export class Compositor {
     return null;
   }
 
+  /** A layer's runs with these items, and which of them bake. */
+  private static runsOf(st: LayerState | undefined, items: Item[], frames: number, assets: AssetCache): { keyed: { run: Run; key: string }[]; plan: BakePlan } {
+    const keyed = splitRuns(items, frames).map((run) => ({ run, key: runCacheKey(run, assets) }));
+    const firstBlend = keyed.findIndex((r) => r.run.blend), firstLook = keyed.findIndex((r) => r.run.look);
+    return { keyed, plan: planBake(st?.bake ?? null, keyed.map((r) => r.key), frames, undefined, bakeCap(keyed.length, firstBlend, firstLook)) };
+  }
+
+  /**
+   * What `p` needs painted before it can show and takes long, so that it can be painted beside the app (see finisher.ts)
+   * and handed over with `take`. Nothing changes until setProject.
+   */
+  slowIn(p: Project, assets: AssetCache): RunOp[] {
+    if (this.disposed) return [];
+    const frames = Math.max(1, Math.floor(p.timing.frames)), same = this.project?.width === p.width && this.project.height === p.height;
+    return p.layers.flatMap((l) => {
+      if (!l.visible || l.kind !== 'drawing') return [];
+      const st = same ? this.layers.get(Compositor.stateKey(l)) : undefined;
+      if (st && Compositor.upToDate(st, l.items, frames)) return [];
+      const { keyed, plan } = Compositor.runsOf(st, l.items, frames, assets);
+      return this.ink.slow(leftToPaint(keyed, assets, st, plan));
+    });
+  }
+
+  /** Takes a piece that was painted beside the app: it is there when a drawing needs it. */
+  take(op: RunOp, done: Finished): void { if (!this.disposed) this.ink.take(op, done.pic, done.box); }
+
   /**
    * Paints a drawing layer's live runs, and bakes its oldest runs when it is over the run budget.
    * Returns where the picture looks different now, given what changed under the layer (`from`).
@@ -795,9 +820,7 @@ export class Compositor {
     const p = this.project!;
     const before = st.runs, bakedBefore = st.bake?.keys.length ?? 0, fresh = !st.items;
     const prevRuns = new Map(st.runs.map((r) => [r.key, r]));
-    const keyed = splitRuns(items, frames).map((run) => ({ run, key: runCacheKey(run, assets) }));
-    const firstBlend = keyed.findIndex((r) => r.run.blend), firstLook = keyed.findIndex((r) => r.run.look);
-    const plan = planBake(st.bake, keyed.map((r) => r.key), frames, undefined, bakeCap(keyed.length, firstBlend, firstLook));
+    const { keyed, plan } = Compositor.runsOf(st, items, frames, assets), firstLook = keyed.findIndex((r) => r.run.look);
     const wanted = new Set(keyed.slice(plan.count).map((r) => r.key));
     const unused = [...st.patches].filter(([k]) => !wanted.has(k));
 

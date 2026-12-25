@@ -1,6 +1,7 @@
 import { apply, itemBounds } from '../model/geometry';
 import type { Run, RunOp } from '../model/runs';
 import type { Item } from '../model/types';
+import type { BakePlan } from './bake';
 import type { AssetCache } from './brushes';
 import { itemSpill, opItems } from './torn';
 
@@ -36,6 +37,32 @@ export function appendedFrom(prev: readonly string[], next: readonly string[]): 
   if (prev.length === 0 || prev.length >= next.length) return -1;
   for (let i = 0; i < prev.length; i++) if (prev[i] !== next[i]) return -1;
   return prev.length;
+}
+
+/** What a picture of a run shows: the run (its boil) and the tokens of the ops painted on it, in order. */
+export interface RunPic { run: string; tokens: string[] }
+
+/** The picture that a run which only gained ops at its end goes on from, and the first op to add; null: there is none. Pure. */
+export function goesOnFrom(pics: ReadonlyMap<string, RunPic>, runKey: string, tokens: readonly string[]): [string, number] | null {
+  for (const [key, pic] of pics) {
+    const n = pic.run === runKey ? appendedFrom(pic.tokens, tokens) : -1;
+    if (n >= 0) return [key, n];
+  }
+  return null;
+}
+
+/**
+ * The ops a layer has to paint before it can show these runs, given the pictures it has and which runs bake. Modifiers
+ * are left out: their masks are made with the picture. Pure.
+ */
+export function leftToPaint(runs: readonly { run: Run; key: string }[], assets: AssetCache,
+  have: { textures: ReadonlyMap<string, RunPic>; patches: { has(key: string): boolean } } | undefined, plan: BakePlan): RunOp[] {
+  return runs.flatMap(({ run, key }, i) => {
+    if (i < plan.from && i < plan.count) return []; // in the bake
+    if (run.ops[0].kind === 'look' || have?.textures.has(key) || have?.patches.has(key)) return [];
+    const on = have && i >= plan.count ? goesOnFrom(have.textures, run.key, opTokens(run, assets)) : null;
+    return on ? run.ops.slice(on[1]) : run.ops;
+  });
 }
 
 /** Canvas box the ops can paint (or erase), brush width and stamp slop included; null if empty. Pure. */

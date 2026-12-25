@@ -40,6 +40,11 @@ import { drawItem, type AssetCache } from '../render/brushes';
 import { mergeLayout } from '../model/merge';
 import { drawOp } from '../render/torn';
 import { Compositor } from '../render/compositor';
+import { isSlowBrush } from '../render/easel';
+import { Finisher } from '../render/finisher';
+import { Hand } from '../render/hand';
+import HandWorker from '../render/hand-worker?worker&inline';
+import type { RunOp } from '../model/runs';
 import { canvasToScreen, fitClear, zoomAround, type View } from '../render/view';
 import { openImageImport } from './import-image';
 import { MAX_LAYERS, openLayersPanel, type LayersCtx } from './layers-panel';
@@ -49,6 +54,7 @@ import { buildCompact, COMPACT_W, type Compact } from './compact';
 import { curveEditor } from './pressure-ui';
 import { buildPalette, rgbToHex, wheelPanel } from './palette-panel';
 import { LiveStroke } from './live-stroke';
+import { Settling } from './settling';
 import { TRACE_MOTIONS, traceStroke, type TraceMode, type TraceMotion, type TraceSpeed } from '../model/trace';
 import { openExportDialog } from './export-dialog';
 import { Popover } from './popover';
@@ -108,6 +114,7 @@ const HOLD_MS = FINGER_HOLD_MS; // pen held still this long at the start of a st
 const HOLD_SLOP_PX = FINGER_HOLD_SLOP_PX; // CSS px the pen may wander and still count as held
 const SIZE_SLIDE_PX = 400; // CSS px of three-finger slide that covers the whole size range
 const SLIDER_STEPS = 1000; // matches tools.ts sliderToSize
+const MOST_SETTLING = 6; // strokes that may wait to be finished; with more, the picture catches up first
 
 /**
  * What the pen is doing. `preview` draws ink on the overlay; a modifier has none (it changes the picture itself, see
@@ -123,6 +130,10 @@ type Live =
   | { kind: 'filltap'; x: number; y: number }
   | { kind: 'lasso' }
   | { kind: 'seldrag' };
+/** What the pen leaves ink with (or takes it away). */
+type Ink = Extract<Live, { kind: 'stroke' | 'erase' | 'shape' | 'lassofill' }>;
+/** Draws ink that isn't in the picture yet. */
+type Still = (ctx: OffscreenCanvasRenderingContext2D) => void;
 
 const r2 = (v: number) => Math.round(v * 100) / 100;
 /** Keeps a small choice for next time. */
@@ -397,8 +408,26 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
 
   const octx = overlay.getContext('2d')! as unknown as OffscreenCanvasRenderingContext2D;
 
-  /** Selected items are drawn by the selection overlay while they move, so GL gets the project without them. */
-  function pushGL(): void {
+  // Ink that takes long to paint (torn paper, paint, sequins...) is finished beside the app: it goes on showing as it did
+  // under the pen, and goes into the picture once it is done.
+  const settling = new Settling<Project, RunOp, Still>();
+  const finishing = new Hand(() => new HandWorker());
+  const finisher = new Finisher(finishing, (op, done) => {
+    if (!closed && !exporting && !glLost) {
+      if (done) compositor.take(op, done);
+      settling.got(op);
+      const q = settling.land();
+      if (q) { compositor.setProject(q, deps.assets); dirty = overlayDirty = true; }
+    }
+    done?.pic.close();
+  });
+
+  /**
+   * Shows the drawing as it is now. Selected items are drawn by the selection overlay while they move, so GL gets the
+   * project without them. `still`: the change is new ink, and this shows it until it is finished; without it, everything
+   * goes into the picture at once.
+   */
+  function pushGL(still?: Still): void {
     let q = previewed ?? p;
     lookDue = false;
     const on = getLayer(q, q.activeLayerId);
@@ -422,6 +451,11 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     shownVideo = videoAssetsAt(full, cur, playing ? playU : undefined).join();
     q = expandStickers(q, stickerClock());
     lastStickerKey = stickerKey(stickerClock());
+    if (still && settling.size < MOST_SETTLING) {
+      const slow = compositor.slowIn(q, deps.assets);
+      if (slow.length && finisher.paint(slow, q.width, q.height)) { settling.add(q, slow, still); return; }
+    }
+    if (settling.size) { settling.clear(); overlayDirty = true; }
     compositor.setProject(q, deps.assets);
     wantVideo();
   }
@@ -513,37 +547,37 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
   // ---------- project changes ----------
   let refreshPopLayers: (() => void) | null = null;
   const refreshLayers = () => { refreshPopLayers?.(); studio?.refreshLayers(); };
-  function changed(): void {
+  function changed(still?: Still): void {
     previewed = null;
     syncPeel();
     preparedFor = -1; // an edit while playing: build the next drawing again
     deps.onChange(full);
     refreshFrames();
     if (sel.isImage && !sel.dragging) sel.clear(); // the layer or its transform may have changed
-    pushGL();
+    pushGL(still);
     syncSelect();
     updateUndo();
     refreshLayers();
   }
 
-  /** An edit of the frame being drawn (`next` is a frame view): one undo step. */
-  function commitProject(next: Project): void {
+  /** An edit of the frame being drawn (`next` is a frame view): one undo step. `still`: it is new ink (see pushGL). */
+  function commitProject(next: Project, still?: Still): void {
     if (next === p) return;
     full = storeFrame(next, cur);
     p = atFrame(full, cur);
     history.push(full);
-    changed();
+    changed(still);
   }
 
   /** An edit of the whole project (frames added, removed, moved…): one undo step. */
-  function commitFull(next: Project): void {
+  function commitFull(next: Project, still?: Still): void {
     if (next === full) return;
     endSelection(true);
     full = next;
     cur = Math.min(cur, frameCount(full) - 1);
     p = atFrame(full, cur);
     history.push(full);
-    changed();
+    changed(still);
   }
 
   /** Timing, speed and onion skin are settings, not edits: undo/redo keep the current ones. */
@@ -1073,13 +1107,19 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     stage.dataset.tool = t;
     syncSelect();
     try { safeStorage()?.setItem(TOOL_KEY, JSON.stringify({ tool: t === 'eyedropper' ? lastBrush : t, lastBrush, shape: shapeKind, lasso: lassoLook })); } catch { /* ignore */ }
+    // Ready by the time it is drawn with:
     const m = modifierInHand();
-    if (m && !glLost) compositor.warmLook(kindOf(m)); // ready by the time it is drawn with
+    if (m && !glLost) compositor.warmLook(kindOf(m));
+    if (isSlowBrush(inHand())) finishing.wake();
     refreshSize();
+  }
+  /** What the tool in hand paints with ('': nothing of its own). */
+  function inHand(): string {
+    return tool === 'lasso' ? (isLassoPaper(lassoLook) ? LASSO_PAPER[lassoLook] : lassoLook) : isBrush(tool) ? tool : tool === 'shape' ? lastBrush : '';
   }
   /** The modifier the tool in hand paints, if it is one. */
   function modifierInHand(): LookBrush | null {
-    const k = tool === 'lasso' ? lassoLook : isBrush(tool) ? tool : tool === 'shape' ? lastBrush : '';
+    const k = inHand();
     return isLookBrush(k) ? k : null;
   }
 
@@ -1654,15 +1694,15 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     if (!l || !now || !old || !isAnimated(l) || !isAnimated(now) || !isAnimated(old) || l.frames !== now.frames) return;
     showFresh({ ...full, layers: full.layers.map((x) => (x === l ? { ...l, frames: old.frames, held: old.held } : x)) });
   }
-  /** Puts new ink on frame f of a layer (its own drawing there, when the frame was held): one undo step. */
-  function addInk(layerId: string, item: Item, f = cur): void {
+  /** Puts new ink on frame f of a layer (its own drawing there, when the frame was held): one undo step. `still`: see pushGL. */
+  function addInk(layerId: string, item: Item, f = cur, still?: Still): void {
     if (fresh && fresh.now.activeLayerId !== layerId) dropFresh(fresh);
     endSelection(true);
     if (f >= frameCount(full)) return;
     const q = newOnHeld ? beginDrawing(full, layerId, f) : full;
     if (!getLayer(q, layerId)) return;
     const note = fresh?.note;
-    commitFull(storeFrame(appendItem(atFrame(q, f), layerId, item), f));
+    commitFull(storeFrame(appendItem(atFrame(q, f), layerId, item), f), still);
     if (note) say(note);
   }
   /** The drawing colors that show in new ink go to the recent ones. */
@@ -1852,13 +1892,14 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     cancelHold();
     if (!l || closed) return;
     if (l.kind === 'filltap') { void fillAt(l.x, l.y); return; }
+    const color = palette.color(), still: Still = (ctx) => drawInk(ctx, l as Ink, [], color);
     if (l.kind === 'lassofill') {
       if (l.points.length < 6 || isTapPoints(l.points)) return;
-      if (!l.as) return lassoFill(l.points);
+      if (!l.as) return lassoFill(l.points, still);
       const on = activeDrawingLayer();
       if (!on) return;
       const piece: StrokeItem = { ...l.as, points: l.points, closed: true };
-      addInk(on.id, piece);
+      addInk(on.id, piece, cur, still);
       inkUsed(piece);
       pickUp(piece);
       return;
@@ -1894,9 +1935,9 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
       item = l.as ? { ...l.as, ...shapeArea(l.item.shape, l.item.a, l.item.b) } : l.item;
     }
     if (!item || (dismissPress && isTap(item))) return;
-    if (item.kind === 'erase') commitProject(appendItem(p, layer.id, item));
+    if (item.kind === 'erase') commitProject(appendItem(p, layer.id, item), still);
     else if (trace && l.kind === 'stroke') addTrace(layer.id, l.item, l.times, trace);
-    else { addInk(layer.id, item); pickUp(item); }
+    else { addInk(layer.id, item, cur, still); pickUp(item); }
     if (item.kind !== 'erase') inkUsed(item);
   }
 
@@ -1915,6 +1956,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
   function pickAt(x: number, y: number): void {
     if (x < 0 || y < 0 || x >= p.width || y >= p.height || glLost) return;
     pickPos = [x, y];
+    if (settling.size) pushGL(); // the color is picked from the finished picture
     const [r, g, b, a] = compositor.readPixel(x, y);
     palette.setColor(a === 0 ? p.background : rgbToHex(r, g, b));
   }
@@ -1952,7 +1994,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
   }
 
   /** Fills the inside of a freehand loop (closed back to its start; crossings still fill). */
-  async function lassoFill(pts: number[]): Promise<void> {
+  async function lassoFill(pts: number[], still: Still): Promise<void> {
     const layer = activeDrawingLayer();
     if (!layer || filling) return;
     const box = pointsBox(pts, p.width, p.height, 1);
@@ -1961,7 +2003,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
       // the torn paper brushes, as one closed piece along the loop
       const brush = LASSO_PAPER[lassoLook];
       const item = lassoPaperItem({ id: newId(), look: lassoLook, loop: pts.map(r2), color: palette.color(), color2: palette.color2(), seed: randomSeed(), settings: settings[brush] });
-      addInk(layer.id, item);
+      addInk(layer.id, item, cur, still);
       inkUsed(item);
       return;
     }
@@ -2030,21 +2072,14 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
       ctx.drawImage(stickerGhost(moving), 0, 0, moving.w, moving.h);
       ctx.restore();
     }
-    if (live && (live.kind === 'stroke' || live.kind === 'erase' || live.kind === 'shape')) {
-      const t = viewMatrix(view);
-      if (live.kind === 'shape') {
-        // a few dozen points at most; torn paper shows as a plain band until it is put down (tearing is too slow per move)
-        const torn = live.item.brush === 'torn' || live.item.brush === 'torn2';
-        if (live.as && live.item.shape !== 'line') drawLoop(ctx, shapeArea(live.item.shape, live.item.a, live.item.b).points, !isLookBrush(live.as.brush));
-        else drawItem(ctx, { ...live.item, transform: t, ...(torn || live.as ? { brush: 'marker' as const, opacity: live.item.opacity * (torn ? 0.8 : 0.45) } : {}) }, deps.assets);
-      } else if (live.preview) live.preview.render(ctx, t, live.predicted); // incremental: only the new segment is drawn each frame
-      else if (live.kind === 'stroke' && compositor.missing(kindOf(live.item.brush as LookBrush))) drawItem(ctx, { ...plainItem(live.item), transform: t }, deps.assets); // its look isn't ready yet
-    }
+    settling.draw((still) => still(ctx)); // ink that is being finished
+    if (live?.kind === 'stroke' || live?.kind === 'erase') drawInk(ctx, live, live.predicted);
+    else if (live?.kind === 'shape') drawInk(ctx, live);
     if (eraseQueue.length) {
       const t = viewMatrix(view);
       for (const e of eraseQueue) drawItem(ctx, { ...e.look, transform: t }, deps.assets); // cuts still being made
     }
-    if (live?.kind === 'lassofill') drawLoop(ctx, live.points, !live.as || !isLookBrush(live.as.brush));
+    if (live?.kind === 'lassofill') drawInk(ctx, live);
     const pathLine = live?.kind === 'path' ? live.points : (() => { const a = getLayer(p, p.activeLayerId); return a?.kind === 'sticker' && !playing ? a.path?.pts : undefined; })();
     if (pathLine && pathLine.length >= 4) {
       ctx.save();
@@ -2068,6 +2103,19 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     placeBar();
   }
 
+  /** Ink on its way, over the picture. `color`: what a loop is filled with. */
+  function drawInk(ctx: OffscreenCanvasRenderingContext2D, l: Ink, predicted: number[] = [], color = palette.color()): void {
+    const t = viewMatrix(view);
+    if (l.kind === 'lassofill') drawLoop(ctx, l.points, !l.as || !isLookBrush(l.as.brush), color);
+    else if (l.kind === 'shape') {
+      // a few dozen points at most; torn paper shows as a plain band until it is put down (tearing is too slow per move)
+      const torn = l.item.brush === 'torn' || l.item.brush === 'torn2';
+      if (l.as && l.item.shape !== 'line') drawLoop(ctx, shapeArea(l.item.shape, l.item.a, l.item.b).points, !isLookBrush(l.as.brush), color);
+      else drawItem(ctx, { ...l.item, transform: t, ...(torn || l.as ? { brush: 'marker' as const, opacity: l.item.opacity * (torn ? 0.8 : 0.45) } : {}) }, deps.assets);
+    } else if (l.preview) l.preview.render(ctx, t, predicted); // incremental: only the new segment is drawn each frame
+    else if (l.kind === 'stroke' && compositor.missing(kindOf(l.item.brush as LookBrush))) drawItem(ctx, { ...plainItem(l.item), transform: t }, deps.assets); // its look isn't ready yet
+  }
+
   let ghost: { layer: StickerLayer; frame: number; canvas: OffscreenCanvas } | null = null;
   /** A sticker as it shows now, drawn once at up to 1024 px (the overlay shows it while it is being moved). */
   function stickerGhost(l: StickerLayer): OffscreenCanvas {
@@ -2084,7 +2132,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
   }
 
   /** The loop being drawn, dashed; `filled`: with the color it will be (a modifier shows in the picture itself). */
-  function drawLoop(ctx: OffscreenCanvasRenderingContext2D, pts: number[], filled: boolean): void {
+  function drawLoop(ctx: OffscreenCanvasRenderingContext2D, pts: number[], filled: boolean, color: string): void {
     if (pts.length < 4) return;
     const path = () => {
       ctx.setTransform(...viewMatrix(view));
@@ -2097,7 +2145,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     path();
     if (filled) {
       ctx.globalAlpha = 0.45;
-      ctx.fillStyle = palette.color();
+      ctx.fillStyle = color;
       ctx.fill('nonzero');
       ctx.globalAlpha = 1;
     }
@@ -2455,6 +2503,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
       cancelHold();
       clearTimeout(thumbTimer);
       clearTimeout(warmTimer);
+      finishing.dispose();
       timeline.dispose();
       player.dispose();
       document.removeEventListener('visibilitychange', onHidden);

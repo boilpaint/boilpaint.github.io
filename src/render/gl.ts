@@ -134,6 +134,13 @@ export function uploadBitmap(gl: GL, tex: WebGLTexture, bmp: ImageBitmap): void 
   uploadImage(gl, tex, c);
 }
 
+/** Upload a picture cut from a canvas with createImageBitmap: it is premultiplied and top-down as it is. */
+export function uploadPainted(gl: GL, tex: WebGLTexture, pic: ImageBitmap): void {
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  setUnpack(gl);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, pic);
+}
+
 export interface Target { tex: WebGLTexture; fbo: WebGLFramebuffer; w: number; h: number; levels: number }
 
 /** An RGBA8 render target; with mips = true the texture gets a full mip chain (level 0 is the render target). */

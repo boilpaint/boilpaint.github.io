@@ -28,7 +28,7 @@ export class LiveStroke {
   private prefix: OffscreenCanvas;
   private pctx: Ctx;
   private scratch: OffscreenCanvas | null = null;
-  private drawn = 0; // points (x, y pairs) already in the prefix
+  private drawn = 0; // points (x, y pairs) already in the prefix (materials: all of them, the last bit still to change)
   private segments = 0;
   private lenDrawn = 0; // drawing px along the stroke up to the last point in the prefix
   private tapeDone = 0; // tape strips already in the prefix
@@ -129,6 +129,18 @@ export class LiveStroke {
   private renderMaterial(out: Ctx, vm: Mat2D, predicted: number[]): void {
     const L = this.look, pts = L.points, n = pts.length / 2;
     if (!n) return;
+    if (n !== this.drawn || predicted.length || this.tail.ahead.length) this.paintMaterial(vm, predicted);
+    this.drawn = n;
+    out.save();
+    out.setTransform(1, 0, 0, 1, 0, 0);
+    out.globalAlpha = 1;
+    out.globalCompositeOperation = 'source-over';
+    this.blit(out);
+    out.restore();
+  }
+
+  private paintMaterial(vm: Mat2D, predicted: number[]): void {
+    const L = this.look, pts = L.points, n = pts.length / 2;
     let from = n - 1;
     for (let len = 0; from > 0 && len < L.size * 1.8; from--) len += Math.hypot(pts[from * 2] - pts[from * 2 - 2], pts[from * 2 + 1] - pts[from * 2 - 1]);
     const moving = pts.slice(Math.min(from, this.tail.from) * 2).concat(this.tail.ahead, predicted);
@@ -155,12 +167,6 @@ export class LiveStroke {
       const b = this.box;
       b[0] = Math.min(b[0], x0); b[1] = Math.min(b[1], y0); b[2] = Math.max(b[2], x1); b[3] = Math.max(b[3], y1);
     }
-    out.save();
-    out.setTransform(1, 0, 0, 1, 0, 0);
-    out.globalAlpha = 1;
-    out.globalCompositeOperation = 'source-over';
-    this.blit(out);
-    out.restore();
   }
 
   /** Widens the screen box of what is in the prefix to cover these points, padded by `pad` drawing px. */
