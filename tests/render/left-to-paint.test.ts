@@ -10,7 +10,7 @@ const s = (id: string, brush: BrushId = 'pen', b = boil, more: Partial<StrokeIte
 const none = { get: () => undefined };
 const keyed = (items: Item[]) => splitRuns(items, 3).map((run) => ({ run, key: runCacheKey(run, none) }));
 /** The pictures a layer has once it shows these items. */
-const shows = (items: Item[]) => new Map(keyed(items).map(({ run, key }) => [key, { run: run.key, tokens: opTokens(run, none) }]));
+const shows = (items: Item[]) => new Map(keyed(items).map(({ run, key }) => [key, { run: run.key, tokens: opTokens(run, none), ops: run.ops }]));
 const ids = (ops: RunOp[]) => ops.map((o) => o.id);
 const live = { count: 0, from: 0 };
 
@@ -18,32 +18,32 @@ describe('leftToPaint: what a layer needs before it can show its strokes', () =>
   const a = s('a'), b = s('b'), c = s('c', 'pen', still);
 
   test('all of them, for a layer that shows nothing yet', () => {
-    expect(ids(leftToPaint(keyed([a, b, c]), none, undefined, live))).toEqual(['a', 'b', 'c']);
+    expect(ids(leftToPaint(keyed([a, b, c]), none, undefined, live, 100, 100))).toEqual(['a', 'b', 'c']);
   });
   test('only the new stroke, when one was added at the end', () => {
-    expect(ids(leftToPaint(keyed([a, b]), none, { textures: shows([a]), patches: new Set() }, live))).toEqual(['b']);
+    expect(ids(leftToPaint(keyed([a, b]), none, { textures: shows([a]), patches: new Set() }, live, 100, 100))).toEqual(['b']);
   });
   test('nothing, when nothing changed', () => {
-    expect(leftToPaint(keyed([a, b, c]), none, { textures: shows([a, b, c]), patches: new Set() }, live)).toEqual([]);
+    expect(leftToPaint(keyed([a, b, c]), none, { textures: shows([a, b, c]), patches: new Set() }, live, 100, 100)).toEqual([]);
   });
   test('all of a run that changed further down', () => {
-    expect(ids(leftToPaint(keyed([a, b]), none, { textures: shows([b]), patches: new Set() }, live))).toEqual(['a', 'b']);
+    expect(ids(leftToPaint(keyed([a, b]), none, { textures: shows([b]), patches: new Set() }, live, 100, 100))).toEqual(['a', 'b']);
   });
   test('nothing for runs that are baked already, and all of one that is baked next and has no picture', () => {
     const runs = keyed([a, c, b]);
-    expect(ids(leftToPaint(runs, none, { textures: shows([]), patches: new Set() }, { count: 2, from: 2 }))).toEqual(['b']);
-    expect(ids(leftToPaint(runs, none, { textures: shows([]), patches: new Set() }, { count: 2, from: 1 }))).toEqual(['c', 'b']);
+    expect(ids(leftToPaint(runs, none, { textures: shows([]), patches: new Set() }, { count: 2, from: 2 }, 100, 100))).toEqual(['b']);
+    expect(ids(leftToPaint(runs, none, { textures: shows([]), patches: new Set() }, { count: 2, from: 1 }, 100, 100))).toEqual(['c', 'b']);
   });
   test('a run that grew and is baked at once is painted whole', () => {
-    expect(ids(leftToPaint(keyed([a, b, c]), none, { textures: shows([a]), patches: new Set() }, { count: 1, from: 0 }))).toEqual(['a', 'b', 'c']);
+    expect(ids(leftToPaint(keyed([a, b, c]), none, { textures: shows([a]), patches: new Set() }, { count: 1, from: 0 }, 100, 100))).toEqual(['a', 'b', 'c']);
   });
   test('nothing for a run whose picture was cut down to what it paints', () => {
     const runs = keyed([a, c]);
-    expect(ids(leftToPaint(runs, none, { textures: new Map(), patches: new Set([runs[0].key]) }, live))).toEqual(['c']);
+    expect(ids(leftToPaint(runs, none, { textures: new Map(), patches: new Set([runs[0].key]) }, live, 100, 100))).toEqual(['c']);
   });
   test('a modifier is made with the picture, never ahead of it', () => {
-    expect(ids(leftToPaint(keyed([a, s('m', 'look-halftone' as BrushId)]), none, undefined, live)).includes('a')).toBe(true);
-    expect(leftToPaint(keyed([a, s('m', 'look-halftone' as BrushId)]), none, undefined, live).some((o) => o.kind === 'look')).toBe(false);
+    expect(ids(leftToPaint(keyed([a, s('m', 'look-halftone' as BrushId)]), none, undefined, live, 100, 100)).includes('a')).toBe(true);
+    expect(leftToPaint(keyed([a, s('m', 'look-halftone' as BrushId)]), none, undefined, live, 100, 100).some((o) => o.kind === 'look')).toBe(false);
   });
 });
 

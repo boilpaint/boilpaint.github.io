@@ -19,7 +19,7 @@ import { InkPainter } from './ink-paint';
 import { drawLookMask, lookRim, type Sheet } from './look-mask';
 import { LookPainter, needsMips } from './looks';
 import { Programs, type ProgramSource } from './programs';
-import { allInside, asDrawn, goesOnFrom, leftToPaint, opTokens, opsBounds, runCacheKey, unpremultiplied, type Box } from './raster';
+import { allInside, asDrawn, leftToPaint, opTokens, opsBounds, runCacheKey, unpremultiplied, wayToPaint, type Box, type RunPic, type Way } from './raster';
 import { BOIL, BOIL_TYPES, FULLSCREEN_VS, LAYER_FS, MAX_STRENGTH, QUAD_FS, QUAD_VS, boilFragment, effectPad, uniformsIn } from './shaders';
 import { cutsTo, imageBounds } from './under';
 import type { View } from './view';
@@ -84,10 +84,10 @@ const movesIn = (p: Project): Set<BoilType> => new Set(p.layers.flatMap((l) => (
   : isPicture(l) ? [effectiveType(l.boil)]
     : l.kind === 'drawing' ? l.items.flatMap((it) => (it.kind === 'erase' ? [] : [effectiveType(it.boil)])) : [])));
 
-/** A live run's picture on the GPU: the run it is of (its boil) and the tokens of the ops painted on it, in order. */
-interface RunTex { tex: WebGLTexture; run: string; tokens: string[] }
+/** A live run's picture on the GPU, and what it shows. */
+interface RunTex extends RunPic { tex: WebGLTexture }
 /** `area`: a modifier's run: where it shows and what it reads; `anchor`, `back`: what Zoom in and Cut-out need (see LookDraw). */
-interface LayerRun { run: Run; key: string; hash: number; bounds: Box | null; added?: { from: string; box: Box | null }; area?: LookArea; anchor?: [number, number]; back?: Mat2D }
+interface LayerRun { run: Run; key: string; hash: number; bounds: Box | null; redone?: { from: string; box: Box | null }; area?: LookArea; anchor?: [number, number]; back?: Mat2D }
 /** A run on the GPU that covers only `box` of the canvas: a modifier's mask or rim, or an older run cut down to what it paints. */
 interface Patch { tex: WebGLTexture; box: Box; kind: 'mask' | 'rim' | 'crop' }
 /**
@@ -128,15 +128,16 @@ const carried = (c: Change, looks: readonly LookArea[]): Change => (!c || c === 
 
 /**
  * Where a layer looks different after its runs went from `prev` to `next`: runs are compared place by place, and one
- * that differs touches the bounds of both. `added` gives the smaller box of a run that only gained strokes. `from`: what
- * changed under the layer. A modifier's run (`area`) carries what changed under it as far as it reads. Pure.
+ * that differs touches the bounds of both. `redone`: the only part of a run that looks different from run `from` of
+ * before; all of it does once it wobbles another way (`hash`). `from`: what changed under the layer. A modifier's run
+ * (`area`) carries what changed under it as far as it reads. Pure.
  */
-export function changedBox(prev: readonly { key: string; bounds: Box | null }[],
-  next: readonly { key: string; bounds: Box | null; added?: { from: string; box: Box | null }; area?: LookArea }[], from: Change = null): Change {
+export function changedBox(prev: readonly { key: string; bounds: Box | null; hash?: number }[],
+  next: readonly { key: string; bounds: Box | null; hash?: number; redone?: { from: string; box: Box | null }; area?: LookArea }[], from: Change = null): Change {
   let box = from;
   for (let i = 0; i < Math.max(prev.length, next.length); i++) {
     const a = prev[i], b = next[i];
-    if (a && b?.added && b.added.from === a.key) box = joined(box, b.added.box);
+    if (a && b?.redone && b.redone.from === a.key && b.hash === a.hash) box = joined(box, b.redone.box);
     else if (!a || !b || a.key !== b.key) box = joined(box, unionBox(a?.bounds ?? null, b?.bounds ?? null));
     if (b?.area) box = carried(box, [b.area]);
   }
@@ -804,24 +805,15 @@ export class Compositor {
     return !st.missing && st.items === items && st.frames === frames;
   }
 
-  /**
-   * Sees that a live run has its picture. A run that only gained strokes at its end (the usual pen lift) is painted on
-   * where it was left off; `from` is then the key it had, and `ops` what was added.
-   */
-  private paintRun(st: LayerState, run: Run, key: string, assets: AssetCache): { from: string; ops: RunOp[] } | null {
+  /** Sees that a live run has its picture. Returns how it got it, if it had none. `taken`: see wayToPaint. */
+  private paintRun(st: LayerState, run: Run, key: string, assets: AssetCache, taken: (key: string) => boolean): Way | null {
     if (st.textures.has(key)) return null;
-    const p = this.project!, tokens = opTokens(run, assets), on = goesOnFrom(st.textures, run.key, tokens);
-    if (on) {
-      const [from, n] = on, rt = st.textures.get(from)!, ops = run.ops.slice(n);
-      this.ink.paint(rt.tex, p.width, p.height, ops, assets, false);
-      st.textures.delete(from);
-      st.textures.set(key, { ...rt, tokens });
-      return { from, ops };
-    }
-    const tex = this.allocTexture();
-    this.ink.paint(tex, p.width, p.height, run.ops, assets, true);
-    st.textures.set(key, { tex, run: run.key, tokens });
-    return null;
+    const p = this.project!, tokens = opTokens(run, assets), way = wayToPaint(st.textures, run, tokens, taken, p.width, p.height);
+    const { from, ops, box } = way, tex = from === null ? this.allocTexture() : st.textures.get(from)!.tex;
+    if (box !== null) this.ink.paint(tex, p.width, p.height, ops, assets, from === null || !!box, box);
+    if (from !== null) st.textures.delete(from);
+    st.textures.set(key, { tex, run: run.key, tokens, ops: run.ops });
+    return way;
   }
 
   /** A layer's runs with these items, and which of them bake. */
@@ -843,7 +835,7 @@ export class Compositor {
       const st = same ? this.layers.get(Compositor.stateKey(l)) : undefined;
       if (st && Compositor.upToDate(st, l.items, frames)) return [];
       const { keyed, plan } = Compositor.runsOf(st, l.items, frames, assets);
-      return this.ink.slow(leftToPaint(keyed, assets, st, plan));
+      return this.ink.slow(leftToPaint(keyed, assets, st, plan, p.width, p.height));
     });
   }
 
@@ -902,17 +894,17 @@ export class Compositor {
         next.push(made);
         continue;
       }
-      const grew = this.paintRun(st, run, key, assets);
+      const way = this.paintRun(st, run, key, assets, (k) => wanted.has(k)), was = way?.from ? prevRuns.get(way.from) : undefined;
       liveKeys.add(key);
-      let bounds: Box | null, added: LayerRun['added'];
-      if (prev) bounds = prev.bounds;
-      else if (grew && prevRuns.has(grew.from)) {
-        const d = opsBounds(grew.ops, p.width, p.height), pad = effectPad(run.boil);
-        const box = d ? clampBox(d[0] - pad, d[1] - pad, d[2] + pad, d[3] + pad, p.width, p.height) : null;
-        bounds = unionBox(prevRuns.get(grew.from)!.bounds, box);
-        added = { from: grew.from, box };
-      } else bounds = runBounds(run, p.width, p.height);
-      next.push({ run, key, hash, bounds, added });
+      let bounds = prev?.bounds ?? null, redone: LayerRun['redone'];
+      if (!prev) {
+        if (way && was) {
+          const d = way.box === undefined ? opsBounds(way.ops, p.width, p.height) : way.box, pad = effectPad(run.boil);
+          redone = { from: was.key, box: d ? clampBox(d[0] - pad, d[1] - pad, d[2] + pad, d[3] + pad, p.width, p.height) : null };
+        }
+        bounds = redone && way?.box === undefined ? unionBox(was!.bounds, redone.box) : runBounds(run, p.width, p.height);
+      }
+      next.push({ run, key, hash, bounds, redone });
     }
 
     if (plan.count === 0) this.dropBake(st);

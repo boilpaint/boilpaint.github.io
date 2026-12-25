@@ -134,10 +134,11 @@ export class InkPainter {
   }
 
   /**
-   * Paints ops, in order, over what a w x h texture holds, or (`fresh`) onto a clean one. Leaves no target bound, the
-   * scissor off and blending on; the vertex array, blend function and viewport are the caller's to set again.
+   * Paints ops, in order, over what a w x h texture holds, or (`fresh`) onto a clean one. `only`: nothing changes outside
+   * this box. Leaves no target bound, the scissor off and blending on; the vertex array, blend function and viewport are
+   * the caller's to set again.
    */
-  paint(tex: WebGLTexture, w: number, h: number, ops: readonly RunOp[], assets: AssetCache, fresh: boolean): void {
+  paint(tex: WebGLTexture, w: number, h: number, ops: readonly RunOp[], assets: AssetCache, fresh: boolean, only: Box | null = null): void {
     const gl = this.gl, batches = planInk(ops, w, h);
     gl.activeTexture(gl.TEXTURE0);
     gl.disable(gl.SCISSOR_TEST);
@@ -147,6 +148,7 @@ export class InkPainter {
     const onto = () => {
       gl.bindFramebuffer(gl.FRAMEBUFFER, this.fbo);
       gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+      if (only) { gl.enable(gl.SCISSOR_TEST); gl.scissor(only[0], only[1], only[2] - only[0], only[3] - only[1]); } // (not on the sheets: things lie elsewhere there)
       if (fresh) gl.clear(gl.COLOR_BUFFER_BIT);
       fresh = false;
     };
@@ -168,6 +170,7 @@ export class InkPainter {
       }
     }
     if (fresh) onto();
+    gl.disable(gl.SCISSOR_TEST);
     // The texture is let go: a framebuffer would keep a deleted one alive.
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.fbo);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, null, 0);
@@ -223,6 +226,7 @@ export class InkPainter {
   private fillSheet(b: Batch, at: { full: number; vary: number[] }, w: number, h: number): void {
     const gl = this.gl;
     if (!this.sheet || this.sheet.w !== w || this.sheet.h !== h) { deleteTarget(gl, this.sheet); this.sheet = createTarget(gl, w, h); }
+    gl.disable(gl.SCISSOR_TEST);
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.sheet.fbo);
     gl.clear(gl.COLOR_BUFFER_BIT);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_COLOR); // each channel on its own

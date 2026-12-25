@@ -39,8 +39,8 @@ export function appendedFrom(prev: readonly string[], next: readonly string[]): 
   return prev.length;
 }
 
-/** What a picture of a run shows: the run (its boil) and the tokens of the ops painted on it, in order. */
-export interface RunPic { run: string; tokens: string[] }
+/** What a picture of a run shows: the run (its boil) and the ops painted on it, in order, with their tokens. */
+export interface RunPic { run: string; tokens: string[]; ops: readonly RunOp[] }
 
 /** The picture that a run which only gained ops at its end goes on from, and the first op to add; null: there is none. Pure. */
 export function goesOnFrom(pics: ReadonlyMap<string, RunPic>, runKey: string, tokens: readonly string[]): [string, number] | null {
@@ -52,16 +52,44 @@ export function goesOnFrom(pics: ReadonlyMap<string, RunPic>, runKey: string, to
 }
 
 /**
+ * How a run gets its picture: `ops` are painted on top of picture `from`, or (`box`) in just that part of it, which is
+ * wiped first (null: the picture is right as it is). Without a picture to go on from they are painted on a clean one.
+ */
+export interface Way { from: string | null; ops: readonly RunOp[]; box?: Box | null }
+
+/**
+ * The least there is to paint for a run, given the pictures a layer has. `taken`: a picture that another run shows. When
+ * ops went, came or changed, only the part of the page they touch is painted again. Pure.
+ */
+export function wayToPaint(pics: ReadonlyMap<string, RunPic>, run: Run, tokens: readonly string[], taken: (key: string) => boolean, w: number, h: number): Way {
+  const on = goesOnFrom(pics, run.key, tokens);
+  if (on) return { from: on[0], ops: run.ops.slice(on[1]) };
+  const now = new Set(tokens);
+  let from: string | null = null, like: RunPic | null = null, stayed: string[] = [];
+  for (const [key, pic] of pics) {
+    const same = pic.run === run.key && !taken(key) ? pic.tokens.filter((t) => now.has(t)) : [];
+    if (same.length > stayed.length) { from = key; like = pic; stayed = same; }
+  }
+  const had = new Set(stayed);
+  if (!like || !tokens.filter((t) => had.has(t)).every((t, i) => t === stayed[i])) return { from: null, ops: run.ops };
+  const { tokens: old, ops } = like;
+  const box = opsBounds([...ops.filter((_, i) => !now.has(old[i])), ...run.ops.filter((_, i) => !had.has(tokens[i]))], w, h);
+  return { from, box, ops: box ? run.ops.filter((op) => overlap(opsBounds([op], w, h), box)) : [] };
+}
+
+const overlap = (a: Box | null, b: Box): boolean => !!a && a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3];
+
+/**
  * The ops a layer has to paint before it can show these runs, given the pictures it has and which runs bake. Modifiers
  * are left out: their masks are made with the picture. Pure.
  */
 export function leftToPaint(runs: readonly { run: Run; key: string }[], assets: AssetCache,
-  have: { textures: ReadonlyMap<string, RunPic>; patches: { has(key: string): boolean } } | undefined, plan: BakePlan): RunOp[] {
+  have: { textures: ReadonlyMap<string, RunPic>; patches: { has(key: string): boolean } } | undefined, plan: BakePlan, w: number, h: number): RunOp[] {
+  const shown = new Set(runs.map((r) => r.key));
   return runs.flatMap(({ run, key }, i) => {
     if (i < plan.from && i < plan.count) return []; // in the bake
     if (run.ops[0].kind === 'look' || have?.textures.has(key) || have?.patches.has(key)) return [];
-    const on = have && i >= plan.count ? goesOnFrom(have.textures, run.key, opTokens(run, assets)) : null;
-    return on ? run.ops.slice(on[1]) : run.ops;
+    return have && i >= plan.count ? [...wayToPaint(have.textures, run, opTokens(run, assets), (k) => shown.has(k), w, h).ops] : run.ops;
   });
 }
 
