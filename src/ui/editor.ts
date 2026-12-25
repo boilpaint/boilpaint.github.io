@@ -56,7 +56,7 @@ import { curveEditor } from './pressure-ui';
 import { buildPalette, rgbToHex, wheelPanel } from './palette-panel';
 import { LiveStroke, spares } from './live-stroke';
 import { Settling } from './settling';
-import { TRACE_MOTIONS, traceStroke, type TraceMode, type TraceMotion, type TraceSpeed } from '../model/trace';
+import { TRACE_MOTIONS, type TraceMode, type TraceMotion } from '../model/trace';
 import { openExportDialog } from './export-dialog';
 import { Popover } from './popover';
 import { SelectionOverlay } from './selection';
@@ -65,6 +65,7 @@ import { looksReady, withoutLooks } from '../render/small';
 import { group, heading, panel, segment, setIcon, slider } from './dom';
 import { foldTab } from './fold-tab';
 import { linesGroup, type LinesHost } from './lines-panel';
+import { keepWritings, type LineSpeed } from './writings';
 import { addMenu, drawingMenu, framesMenu, moreMenu, onionMenu, speedMenu, UI_MAX, UI_MIN, viewMenu, type FramesHost, type Layout, type Menu } from './menus';
 import { buildTopBar } from './topbar';
 import { drawingPic, frameThumb, paintDrawingPic, paintLayers } from '../storage/thumb';
@@ -177,11 +178,15 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
   let lookAt = 0, lookMs = 0; // when the picture last followed it, and how long that took
   let pathFor: string | null = null; // a sticker waiting for its path: the next line drawn is the path
   /** Brush strokes become animations along themselves (see model/trace.ts). Off each time a drawing opens. */
-  let trace: TraceMode | null = null, traceSpeed: TraceSpeed = 'mine';
+  let trace: TraceMode | null = null, traceSpeed: LineSpeed = 'mine';
   const MOTION_KEY = 'boilpaint.linemotion.v1';
   let traceMotion: TraceMotion = TRACE_MOTIONS.find((m) => m === safeStorage()?.getItem(MOTION_KEY)) ?? 'hand';
-  /** The last moving line, while nothing else has changed since: new settings remake it. */
-  let traced: { before: Project; after: Project; layerId: string; item: StrokeItem; times: number[]; at: number } | null = null;
+  const writings = keepWritings({
+    project: () => full, frame: () => cur, mode: () => trace, motion: () => traceMotion, speed: () => traceSpeed, setSpeed: (s) => { traceSpeed = s; },
+    commit: (next, instead) => { if (instead) history.undo(); commitFull(next); },
+    go: (f) => goFrame(f), say: (msg) => say(msg),
+    changed: () => { timeline.refresh(); if (studioOn) studio?.refreshTool(); },
+  });
   let peelBtn: HTMLButtonElement | null = null; // shows while the layer you're on has masking tape on this frame
   /** Shows "Peel tape" when there is masking tape on the layer and frame you're on (not while playing). */
   function syncPeel(): void {
@@ -357,6 +362,8 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     cel: (items) => drawingPic(full, items),
     range: () => (animOf(full).range && frameCount(full) > 1 ? playRange(full) : null),
     setRange: (r) => { stopPlay(); setAnimSetting({ range: r ?? undefined }); },
+    writings: () => writings.shown(),
+    moveWriting: (w, from, to) => { if (!exporting) writings.move(w, from, to); },
     go: (f) => goFrame(f),
     pick: (id, f) => { stopPlay(); layersCtx.activate(id); goFrame(f); },
     settle: () => endSelection(true),
@@ -398,7 +405,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
   tracePill.type = 'button';
   tracePill.title = 'Back to normal lines';
   tracePill.hidden = true;
-  tracePill.addEventListener('click', () => { popover.close(); setTrace(null); });
+  tracePill.addEventListener('click', () => { popover.close(); setTrace(null); timeline.refresh(); });
   topBar.left.after(tracePill);
   topBar.right.before(peelBtn);
   shell.append(stage, stepper, top, rail.root, palette.root, frameBar, timeline.root, bar, toast, unfocusBtn);
@@ -616,6 +623,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     full = next;
     cur = Math.min(cur, frameCount(full) - 1);
     p = atFrame(full, cur);
+    writings.undone();
     changed();
   }
 
@@ -1084,34 +1092,18 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     if (m && !isBrush(tool)) setTool(lastBrush);
     if (studioOn) studio?.refreshTool(); // its panel says so too
   }
+  /** How lines move has changed: the ones drawn last follow. */
+  const again = () => { if (!exporting) writings.again(); };
   const linesHost: LinesHost = {
-    mode: () => trace, setMode: (m) => { setTrace(m); retrace(); },
-    motion: () => traceMotion, setMotion: (m) => { traceMotion = m; remember(MOTION_KEY, m); retrace(); },
-    speed: () => traceSpeed, setSpeed: (s) => { traceSpeed = s; retrace(); },
-    times: () => traced?.times,
+    mode: () => trace, setMode: (m) => { setTrace(m); again(); },
+    motion: () => traceMotion, setMotion: (m) => { traceMotion = m; remember(MOTION_KEY, m); again(); },
+    speed: () => traceSpeed, setSpeed: (s) => { traceSpeed = s; again(); },
+    times: () => writings.times(),
+    span: () => { const w = writings.current(); return w && { from: w.from, to: w.to, count: frameCount(full), at: cur, fps: animOf(full).fps }; },
+    setSpan: (from, to) => { const w = writings.current(); if (w && !exporting) writings.move(w, from, to); },
+    go: (f) => { if (f !== cur && f < frameCount(full)) goFrame(f); },
+    next: () => { if (!exporting) writings.next(); },
   };
-  /** Remakes the line just drawn with the settings as they are now; still one undo step. */
-  function retrace(): void {
-    const t = traced;
-    if (!trace || !t || full !== t.after || exporting) return;
-    const r = traceStroke(t.before, t.layerId, t.item, t.times, t.at, trace, traceSpeed, traceMotion);
-    if (!r) return;
-    history.undo();
-    commitFull(r.project);
-    traced = { ...t, after: full };
-    goFrame(r.end);
-  }
-  /** A finished stroke becomes its animation, from this frame on; you end up on the frame where it is complete. */
-  function addTrace(layerId: string, item: StrokeItem, times: number[], mode: TraceMode): void {
-    endSelection(true);
-    const before = full, at = cur;
-    const r = traceStroke(before, layerId, item, times, at, mode, traceSpeed, traceMotion);
-    if (!r) return;
-    commitFull(r.project);
-    traced = { before, after: full, layerId, item, times, at };
-    goFrame(r.end);
-    if (r.cut) say(`Sped up to fit: an animation has up to ${MAX_ANIM_FRAMES} frames`);
-  }
 
   function setTiming(t: Timing): void {
     full = { ...full, timing: t, updatedAt: Date.now() };
@@ -1972,7 +1964,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     }
     if (!item || (dismissPress && isTap(item))) return;
     if (item.kind === 'erase') commitProject(appendItem(p, layer.id, item), still);
-    else if (trace && l.kind === 'stroke') addTrace(layer.id, l.item, l.times, trace);
+    else if (trace && l.kind === 'stroke') { endSelection(true); writings.add(layer.id, { item: l.item, times: l.times }); }
     else { addInk(layer.id, item, cur, still); pickUp(item); }
     if (item.kind !== 'erase') inkUsed(item);
   }

@@ -715,13 +715,33 @@ label.bp-line { cursor: pointer; }
 .bp-tl-ruler { position: relative; height: 24px; cursor: ew-resize; background: repeating-linear-gradient(90deg, var(--bp-line2) 0 1.5px, transparent 1.5px var(--bp-tl-cell)) bottom / 100% 6px no-repeat; }
 .bp-tl-dense .bp-tl-ruler { background: none; }
 .bp-tl-tick { position: absolute; bottom: 0; height: 12px; border-left: 1.5px solid var(--bp-line2); pointer-events: none; }
-.bp-tl-tick.major { height: 15px; padding-left: var(--bp-g2); color: var(--bp-soft); font-size: var(--bp-t-sm); font-weight: 500; line-height: 9px; white-space: nowrap; }
+.bp-tl-tick.major { z-index: 1; height: 15px; padding: 0 3px 0 var(--bp-g2); background: linear-gradient(color-mix(in srgb, var(--bp-panel) 85%, transparent) 0 0) 1px 0 / 100% 10px no-repeat; color: var(--bp-soft); font-size: var(--bp-t-sm); font-weight: 500; line-height: 9px; white-space: nowrap; }
 /* the part being looped: a band on the ruler with a mark at each end */
 .bp-tl-band { position: absolute; top: 8px; bottom: 0; background: color-mix(in srgb, var(--bp-accent) 26%, transparent); border-radius: var(--bp-r-xs); }
 .bp-tl-band-h { position: absolute; top: -8px; bottom: 0; left: -8px; width: 20px; cursor: ew-resize; }
 .bp-tl-band-h.end { left: auto; right: -8px; }
 .bp-tl-band-h::after { content: ''; position: absolute; top: 8px; bottom: 0; left: 8px; width: 6px; border-radius: var(--bp-r-xs); background: var(--bp-accent); }
 .bp-tl-band-h.end::after { left: auto; right: 8px; }
+/* where lines draw themselves: a squiggle from its start to its end, with a mark at each; `ink`: what is there on the frame shown */
+.bp-wr { position: absolute; box-sizing: border-box; background: color-mix(in srgb, var(--bp-ink) 9%, transparent); border-radius: var(--bp-r-xs); }
+.bp-wr-line { position: absolute; inset: 0 7px; background: color-mix(in srgb, var(--bp-ink) 30%, transparent); pointer-events: none;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 12'%3E%3Cpath d='M0 6c3-5 6-5 9 0s3 5 0 5-3-10 6-10 6 10 9 5' fill='none' stroke='%23000' stroke-width='2'/%3E%3C/svg%3E") 0 50% / 24px 12px repeat-x;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 12'%3E%3Cpath d='M0 6c3-5 6-5 9 0s3 5 0 5-3-10 6-10 6 10 9 5' fill='none' stroke='%23000' stroke-width='2'/%3E%3C/svg%3E") 0 50% / 24px 12px repeat-x; }
+.bp-wr-line.ink { background: var(--bp-ink); }
+.bp-wr-h { position: absolute; top: -8px; bottom: 0; left: -8px; width: 22px; cursor: ew-resize; }
+.bp-wr-h.end { left: auto; right: -8px; }
+.bp-wr-h::after { content: ''; position: absolute; top: 8px; bottom: 0; left: 8px; width: 6px; border-radius: var(--bp-r-xs); background: var(--bp-ink); }
+.bp-wr-h.end::after { left: auto; right: 8px; }
+.bp-tl-ruler .bp-wr { top: 8px; bottom: 0; }
+.bp-tl-ruler .bp-wr-h, .bp-tl-band-h { z-index: 2; }
+.bp-tl-ruler .bp-wr:not(.on) { opacity: 0.6; }
+.bp-span { display: grid; gap: var(--bp-g2); }
+.bp-span-track { position: relative; height: 40px; background: var(--bp-fill); border-radius: var(--bp-r-in); overflow: hidden; cursor: grab; touch-action: none; }
+.bp-span-track .bp-wr { top: 0; bottom: 0; }
+.bp-span-track .bp-wr-h { pointer-events: none; }
+.bp-span-row { display: grid; grid-template-columns: 1fr 1fr; gap: var(--bp-g1); }
+.bp-span-row > :last-child { grid-column: 1 / -1; }
+.bp-span-now { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--bp-accent); pointer-events: none; }
 /* a frame: its number and its picture, side by side where there is room */
 .bp-tl-row { display: flex; }
 .bp-tl-cell { position: relative; flex: none; width: var(--bp-tl-cell); height: var(--bp-tl-cellh); overflow: hidden; contain: strict; }

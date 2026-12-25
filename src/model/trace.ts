@@ -23,7 +23,7 @@ export function ease(m: Exclude<TraceMotion, 'hand'>, u: number): number {
 }
 
 /** How much of the stroke's length the travelling piece covers. */
-const PIECE = 0.3;
+export const PIECE = 0.3;
 /** A quick flick still takes this many frames, or it would just appear. */
 const LEAST = 3;
 const STRETCH: Record<Exclude<TraceSpeed, 'whole'>, number> = { mine: 1, slow: 2, fast: 0.5 };
@@ -32,7 +32,7 @@ const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
 const r2 = (v: number) => Math.round(v * 100) / 100;
 
 /** Where `v` falls in the rising list `xs`, as an index with a fraction. */
-function indexAt(xs: number[], v: number): number {
+export function indexAt(xs: number[], v: number): number {
   const last = xs.length - 1;
   if (v >= xs[last]) return last;
   if (v <= xs[0]) return 0;
@@ -40,7 +40,7 @@ function indexAt(xs: number[], v: number): number {
   while (hi - lo > 1) { const m = (lo + hi) >> 1; if (xs[m] <= v) lo = m; else hi = m; }
   return lo + (v - xs[lo]) / (xs[hi] - xs[lo]);
 }
-function valueAt(xs: number[], i: number): number {
+export function valueAt(xs: number[], i: number): number {
   const k = Math.min(xs.length - 1, Math.floor(i));
   return k + 1 < xs.length ? lerp(xs[k], xs[k + 1], i - k) : xs[k];
 }
