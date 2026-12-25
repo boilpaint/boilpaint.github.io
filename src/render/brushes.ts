@@ -2,6 +2,7 @@ import { isLookBrush } from '../model/looks';
 import { isMaterial } from '../model/mixed-media';
 import { mulberry32 } from '../model/rng';
 import { drawMixedBrush, drawMixedFill, drawTapeCut, live } from './mixed';
+import { drawShaped } from './shape-looks';
 import { drawTorn, isTorn } from './torn';
 import { drawMaterial } from './materials';
 import { paintLine } from './paint-line';
@@ -17,7 +18,6 @@ type Bounds = [number, number, number, number]; // x0 y0 x1 y1 (device pixels, i
 
 const TILE = 64;
 let grain: OffscreenCanvas | null = null;
-let waxTile: OffscreenCanvas | null = null;
 
 function makeTile(seed: number, alphaOf: (rnd: Rng, x: number, y: number) => number): OffscreenCanvas {
   const c = new OffscreenCanvas(TILE, TILE);
@@ -38,14 +38,6 @@ function makeTile(seed: number, alphaOf: (rnd: Rng, x: number, y: number) => num
 /** Fine noise used to roughen the pencil edge (its alpha). */
 export function grainTile(): OffscreenCanvas {
   return (grain ??= makeTile(0x9e3779b1, (r) => (r() < 0.22 ? r() * 0.35 : 0.7 + r() * 0.3)));
-}
-
-/** Waxy, slightly streaky noise used for crayon stamps. */
-function getWax(): OffscreenCanvas {
-  return (waxTile ??= makeTile(0x85ebca6b, (r, x, y) => {
-    const streak = 0.5 + 0.5 * Math.sin(x * 0.9 + y * 0.15 + r() * 0.6);
-    return r() < 0.28 ? r() * 0.3 : 0.45 + 0.55 * streak * (0.6 + 0.4 * r());
-  }));
 }
 
 /**
@@ -78,7 +70,7 @@ function pointsBounds(pts: number[], pad: number): [number, number, number, numb
 }
 
 /** Device-space integer bounds of a local-space box under the ctx transform, clamped to the canvas. */
-function deviceBounds(ctx: Ctx, b: [number, number, number, number]): Bounds | null {
+export function deviceBounds(ctx: Ctx, b: [number, number, number, number]): Bounds | null {
   const m = ctx.getTransform();
   const xs: number[] = [], ys: number[] = [];
   for (const [x, y] of [[b[0], b[1]], [b[2], b[1]], [b[0], b[3]], [b[2], b[3]]]) {
@@ -185,7 +177,7 @@ const at = (f: number[] | undefined, i: number) => { const v = f?.[i]; return ty
 const lerpAt = (f: number[] | undefined, i: number, t: number) => (f ? at(f, i - 1) + (at(f, i) - at(f, i - 1)) * t : 1);
 
 /** How wide a stroke is at point i, from its middle. `grow`: that much wider all round. */
-const pressRadius = (size: number, pr: Press, i: number, grow: number) => (grow ? Math.max(0, (size * at(pr.w, i)) / 2 + grow) : Math.max(size * at(pr.w, i), 0.5) / 2);
+export const pressRadius = (size: number, pr: Press, i: number, grow: number) => (grow ? Math.max(0, (size * at(pr.w, i)) / 2 + grow) : Math.max(size * at(pr.w, i), 0.5) / 2);
 
 /** A stroke whose width and strength follow the pen, in the current fillStyle. With pressure opacity `ctx` must be a layer of its own. */
 export function pressurePath(ctx: Ctx, pts: number[], size: number, pr: Press, grow = 0): void {
@@ -254,62 +246,6 @@ function drawMarker(ctx: Ctx, pts: number[], color: string, size: number, opacit
   });
 }
 
-const CRAYON_VARIANTS = 4;
-const CRAYON_CACHE_MAX = 16;
-/** Tinted crayon stamp variants by color and size, most recently used last (a small LRU). */
-const crayonCache = new Map<string, OffscreenCanvas[]>();
-
-/** A few tinted stamp variants (different wax texture offsets) for this color and size, cached. */
-function crayonVariants(color: string, size: number, side: number): OffscreenCanvas[] {
-  const key = `${color}|${size}`;
-  const hit = crayonCache.get(key);
-  if (hit) { crayonCache.delete(key); crayonCache.set(key, hit); return hit; }
-  const wax = getWax();
-  const variants: OffscreenCanvas[] = [];
-  for (let v = 0; v < CRAYON_VARIANTS; v++) {
-    const c = new OffscreenCanvas(side, side);
-    const g = c.getContext('2d')!;
-    g.fillStyle = color;
-    g.beginPath();
-    g.arc(side / 2, side / 2, size / 2 > 0.5 ? size / 2 : 0.5, 0, Math.PI * 2);
-    g.fill();
-    const pat = g.createPattern(wax, 'repeat');
-    if (pat) {
-      pat.setTransform(new DOMMatrix().translate((v * 23 + 5) % TILE, (v * 41 + 11) % TILE));
-      g.globalCompositeOperation = 'destination-in';
-      g.fillStyle = pat;
-      g.fillRect(0, 0, side, side);
-    }
-    variants.push(c);
-  }
-  crayonCache.set(key, variants);
-  if (crayonCache.size > CRAYON_CACHE_MAX) crayonCache.delete(crayonCache.keys().next().value!);
-  return variants;
-}
-
-function drawCrayon(ctx: Ctx, pts: number[], color: string, size: number, opacity: number, seed: number, pr?: Press): void {
-  const rnd = mulberry32(seed);
-  const side = Math.max(2, Math.ceil(size) + 2);
-  const variants = crayonVariants(color, size, side);
-  // The variants used to take their texture offsets from this stream: skip those draws so each stroke keeps its stamp order.
-  for (let i = 0; i < CRAYON_VARIANTS * 2; i++) rnd();
-  ctx.globalAlpha = opacity;
-  const step = Math.max(size * 0.25, 0.5);
-  if (!hasPress(pr)) {
-    walk(pts, step, (x, y) => {
-      const v = variants[Math.floor(rnd() * variants.length)];
-      ctx.drawImage(v, x - side / 2, y - side / 2);
-    });
-    return;
-  }
-  walk(pts, step, (x, y, i, t) => {
-    const v = variants[Math.floor(rnd() * variants.length)];
-    const d = side * lerpAt(pr.w, i, t);
-    ctx.globalAlpha = opacity * lerpAt(pr.a, i, t);
-    ctx.drawImage(v, x - d / 2, y - d / 2, d, d);
-  });
-}
-
 function drawSpray(ctx: Ctx, pts: number[], color: string, size: number, opacity: number, seed: number, pr?: Press): void {
   const rnd = mulberry32(seed);
   ctx.globalAlpha = opacity;
@@ -366,10 +302,9 @@ function drawBrush(
     case 'pen': drawPen(ctx, pts, color, size, opacity, smooth, pr); break;
     case 'pencil': drawPencil(ctx, pts, color, size, opacity, seed, smooth, pr); break;
     case 'marker': drawMarker(ctx, pts, color, size, opacity, smooth, pr); break;
-    case 'crayon': drawCrayon(ctx, pts, color, size, opacity, seed, pr); break;
     case 'spray': drawSpray(ctx, pts, color, size, opacity, seed, pr); break;
     case 'pixel': drawPixel(ctx, pts, color, size, opacity, pr?.w?.length ? pr.w : undefined); break;
-    default: drawMixedBrush(ctx, brush, pts, color, size, opacity, seed, smooth, pr);
+    default: if (!drawShaped(ctx, brush, pts, color, size, opacity, seed, smooth, pr)) drawMixedBrush(ctx, brush, pts, color, size, opacity, seed, smooth, pr);
   }
 }
 

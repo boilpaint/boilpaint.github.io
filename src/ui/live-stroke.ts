@@ -1,12 +1,14 @@
-import { PENCIL_ALPHA, applyPencilGrain, drawItem, pressurePath, strokePath, type AssetCache } from '../render/brushes';
-import { applyCharcoalGrain, drawTapeStrip, live, tapeRuns } from '../render/mixed';
+import { drawItem, strokePath, type AssetCache } from '../render/brushes';
+import { drawTapeStrip, live, tapeRuns } from '../render/mixed';
 import { Follower, unpainted, type Followed } from '../render/follower';
 import type { Hand } from '../render/hand';
 import { LiveMaterial } from '../render/live-material';
 import { plainLine } from '../render/materials';
 import type { Box } from '../render/raster';
+import { shapeLook } from '../render/shape-looks';
 import { invert, mul } from '../model/geometry';
 import { isMaterial, polylineLength, strokeSpill } from '../model/mixed-media';
+import { LiveShape } from './live-shape';
 import { Spares } from './spare-canvas';
 import type { BrushId, Mat2D, StrokeItem } from '../model/types';
 
@@ -14,30 +16,21 @@ type Ctx = OffscreenCanvasRenderingContext2D;
 /** One thing between where the pen went down and where it is now: cheap, so redrawn whole each frame. */
 const WHOLE = new Set<BrushId>(['staple', 'coffee', 'masking', 'washi']);
 /** Scattered marks: each piece gets its own seed so the pieces don't repeat the same pattern. */
-const RESEED = new Set<BrushId>(['spray', 'glitter', 'photocopy', 'linocut']);
-/** See-through brushes drawn at full strength piece by piece and faded once at blit time, so the joins don't bead. */
-// brush -> how see-through its preview is (watercolor's finished wash is thinned in the middle, so about half)
-const FADE_AT_BLIT = new Map<BrushId, number>([['watercolor', 0.5], ['charcoal', 1]]);
+const RESEED = new Set<BrushId>(['spray', 'glitter', 'photocopy']);
 /** What strokes are kept on while they are drawn: the next one uses it again. */
-export const spares = new Spares(2);
+export const spares = new Spares(3);
 const viewKeyOf = (vm: Mat2D, w: number, h: number): string => `${w}x${h}:${vm.join(',')}`;
 
 /**
- * Incremental preview of the stroke under the pen. A screen-sized "prefix" canvas accumulates the stroke so far;
- * each frame only the points added since the last frame are drawn onto it (starting from the last drawn point so
- * segments join), then the prefix is blitted and the predicted tail is drawn on top. Per-frame cost is the new
- * segment plus one blit, independent of stroke length.
- *
- * Brushes whose look depends on drawing the whole stroke at once (pen, marker, pencil, pixel: one opaque pass,
- * then opacity / grain applied once) are accumulated opaque and get opacity (and pencil grain) at blit time, the
- * same way drawItem's layered() does it, so overlaps never darken. Crayon and spray stamp with per-stamp alpha
- * in drawItem too, so they are drawn as they are; each segment restarts the brush's stamp walk, so the live
- * preview can differ slightly at segment joins. The committed stroke is always drawItem on the full item.
+ * The stroke under the pen, before it is done. What it has so far is kept on a canvas of its own, so that a frame takes as
+ * long however long the stroke is. A brush that is one line goes on as one (live-shape.ts). The others lay marks along the
+ * way: each frame draws those of its bit onto the canvas, and what the pen is expected to do next on top. Each bit starts
+ * their pattern again, so they can differ a little from the finished stroke, which is always drawItem on the whole item.
  */
 export class LiveStroke {
   private prefix!: OffscreenCanvas; // there from the first time it is drawn (see reset)
   private pctx!: Ctx;
-  private scratch: OffscreenCanvas | null = null;
+  private shape: LiveShape | null = null;
   private drawn = 0; // points (x, y pairs) already in the prefix (materials: all of them, the last bit still to change)
   private segments = 0;
   private lenDrawn = 0; // drawing px along the stroke up to the last point in the prefix
@@ -65,13 +58,8 @@ export class LiveStroke {
   done(): void {
     if (this.over) return;
     this.over = true;
-    if (this.viewKey) spares.give(this.prefix);
-    if (this.scratch) spares.give(this.scratch);
-  }
-
-  private get accumulatesOpaque(): boolean {
-    const b = this.look.brush;
-    return b === 'pen' || b === 'marker' || b === 'pencil' || b === 'pixel';
+    if (this.shape) this.shape.done();
+    else if (this.viewKey) spares.give(this.prefix);
   }
 
   /** Draw the preview onto `out` through view matrix `vm`. It draws on top of what is there (the onion skin). */
@@ -80,6 +68,11 @@ export class LiveStroke {
     if (this.follower && !this.follower.lost) { this.renderFollowed(out, vm, predicted); return; }
     const W = out.canvas.width, H = out.canvas.height;
     const key = viewKeyOf(vm, W, H);
+    if (shapeLook(this.look.brush)) {
+      if (key !== this.viewKey) { this.shape?.done(); this.shape = new LiveShape(this.look, vm, W, H, spares); this.viewKey = key; }
+      this.shape!.render(out, predicted);
+      return;
+    }
     if (key !== this.viewKey) this.reset(W, H, key); // view or size changed: rebuild once from the start
     const pts = this.look.points;
     const n = pts.length / 2;
@@ -108,8 +101,7 @@ export class LiveStroke {
     if (predicted.length && n > 0) {
       const m = predicted.length / 2 + 1;
       const last = (f: number[] | undefined) => (f ? new Array(m).fill(f[n - 1] ?? 1) : undefined);
-      const tail: StrokeItem = { ...this.look, points: [pts[n * 2 - 2], pts[n * 2 - 1], ...predicted], w: last(this.look.w), a: last(this.look.a), transform: vm ,
-        opacity: this.look.opacity * (FADE_AT_BLIT.get(this.look.brush) ?? 1) };
+      const tail: StrokeItem = { ...this.look, points: [pts[n * 2 - 2], pts[n * 2 - 1], ...predicted], w: last(this.look.w), a: last(this.look.a), transform: vm };
       live.on = true; live.from = this.lenDrawn;
       try { drawItem(out, tail, this.assets); } finally { live.on = false; }
     }
@@ -235,23 +227,12 @@ export class LiveStroke {
     const L = this.look;
     const end = from + points.length / 2;
     const w = L.w?.slice(from, end), a = L.a?.slice(from, end);
-    if (a?.length && this.accumulatesOpaque && L.brush !== 'pixel') {
-      // Opacity follows pressure: each piece replaces what's under it right in the prefix, so joins never darken.
-      this.pctx.save();
-      this.pctx.setTransform(...vm);
-      this.pctx.fillStyle = L.color;
-      pressurePath(this.pctx, points, L.size, { w, a });
-      this.pctx.restore();
-    } else {
-      const seg: StrokeItem = this.accumulatesOpaque
-        // pixel keeps its square stamps; pen, marker and pencil all share the round stroked path
-        ? { ...L, brush: L.brush === 'pixel' ? 'pixel' : 'pen', opacity: 1, points, transform: vm, w, a: undefined }
-        // scattered marks (spray, glitter...): vary the seed per segment so segments don't repeat the same pattern
-        : { ...L, points, seed: RESEED.has(L.brush) ? (L.seed + this.segments * 0x9e3779b9) >>> 0 : L.seed, transform: vm, w, a,
-          opacity: FADE_AT_BLIT.has(L.brush) ? 1 : L.opacity };
-      live.on = true; live.from = this.lenDrawn; // dashed brushes carry on from here; watercolor holds its pooled edge
-      try { drawItem(this.pctx, seg, this.assets); } finally { live.on = false; }
-    }
+    const seg: StrokeItem = L.brush === 'pixel' // solid, and see-through as a whole (see blit): its squares overlap
+      ? { ...L, opacity: 1, points, transform: vm, w, a: undefined }
+      // scattered marks (spray, glitter...): vary the seed per segment so segments don't repeat the same pattern
+      : { ...L, points, seed: RESEED.has(L.brush) ? (L.seed + this.segments * 0x9e3779b9) >>> 0 : L.seed, transform: vm, w, a };
+    live.on = true; live.from = this.lenDrawn; // dashed brushes carry on from here
+    try { drawItem(this.pctx, seg, this.assets); } finally { live.on = false; }
     this.segments++;
     this.lenDrawn += polylineLength(points);
 
@@ -271,25 +252,8 @@ export class LiveStroke {
     const x0 = Math.max(0, Math.floor(this.box[0])), y0 = Math.max(0, Math.floor(this.box[1]));
     const x1 = Math.min(W, Math.ceil(this.box[2])), y1 = Math.min(H, Math.ceil(this.box[3]));
     if (x1 <= x0 || y1 <= y0) return;
-    const w = x1 - x0, h = y1 - y0;
-    let src: OffscreenCanvas = this.prefix;
-    const fade = FADE_AT_BLIT.get(this.look.brush);
-    let alpha = this.accumulatesOpaque ? this.look.opacity : fade ? this.look.opacity * fade : 1;
-    if (this.look.brush === 'pencil' || this.look.brush === 'charcoal') {
-      // grain is cut on a copy so the prefix stays a clean opaque path for the next segments
-      const sc = (this.scratch ??= spares.take(W, H));
-      if (sc.width !== W || sc.height !== H) { sc.width = W; sc.height = H; }
-      const s = sc.getContext('2d')!;
-      s.setTransform(1, 0, 0, 1, 0, 0);
-      s.globalCompositeOperation = 'copy';
-      s.drawImage(this.prefix, x0, y0, w, h, x0, y0, w, h);
-      s.globalCompositeOperation = 'source-over';
-      if (this.look.brush === 'pencil') { applyPencilGrain(s, this.look.seed, x0, y0, x1, y1); alpha *= PENCIL_ALPHA; }
-      else applyCharcoalGrain(s, this.look.seed, [x0, y0, x1, y1]);
-      src = sc;
-    }
-    out.globalAlpha = alpha;
-    out.drawImage(src, x0, y0, w, h, x0, y0, w, h);
+    out.globalAlpha = this.look.brush === 'pixel' ? this.look.opacity : 1;
+    out.drawImage(this.prefix, x0, y0, x1 - x0, y1 - y0, x0, y0, x1 - x0, y1 - y0);
     out.globalAlpha = 1;
   }
 }
