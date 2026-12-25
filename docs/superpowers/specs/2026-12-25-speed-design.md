@@ -77,6 +77,8 @@ Until a drawing shows, in seconds: 600 lines 7.1, now 2.7 to 3.1; full of craft 
 What still takes long: a drawing full of craft pieces is painted in one go when it opens. It could show its small picture
 first and fill in bit by bit. A native engine is not needed for any of the above.
 
-Looks: of 42 brushes 40 are the same to the pixel, torn paper is 1 step of 255 off at most, yarn differs between two runs
-of the same version too. PNG exports are the same byte for byte. Frames of a GIF differ by at most 8 steps of 255, only in
-the shade along torn edges. Nothing was measured on a tablet.
+Looks, against 1.0.10: lines differ only in the smoothing of their edges. In exported pictures of 600 mixed lines and of a
+drawing full of craft pieces, 0.1 to 0.15 % of the pixels are more than 16 steps of 255 off, none more than 56, all of them
+along the edges of lines; enlarged five times the two look the same. Textured and craft brushes are the same, torn edges
+differ in their shade by at most 8 steps. A drawing without lines exports to the same PNG byte for byte. Within this branch,
+painting only the changed part gives the same picture as painting all of it. Nothing was measured on a tablet.
