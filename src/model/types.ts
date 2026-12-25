@@ -93,7 +93,9 @@ export type BoilSpeed = 'half' | 'quarter' | 'still';
 /** `held`: frames that go on showing the drawing of the frame before them (see model/cels.ts). */
 /** `shift`: render-only (never saved): a sticker piece on a path, drawn moved by this many canvas px. */
 /** `at` / `outer`: render-only: a sticker piece's own frame and frame count (its looks go by those), and the looks put on the whole sticker. */
-export interface DrawingLayer { kind: 'drawing'; id: string; name: string; visible: boolean; opacity: number; items: Item[]; frames?: Item[][]; held?: boolean[]; boilSpeed?: BoilSpeed; shift?: [number, number]; fx?: LayerFx; at?: [number, number]; outer?: LayerFx }
+/** A keyframe that a linked copy follows, or that is one: the frame it starts on, and which one it follows (model/links.ts). */
+export interface CelLink { id: string; f: number; from?: string }
+export interface DrawingLayer { kind: 'drawing'; id: string; name: string; visible: boolean; opacity: number; items: Item[]; frames?: Item[][]; held?: boolean[]; links?: CelLink[]; boilSpeed?: BoilSpeed; shift?: [number, number]; fx?: LayerFx; at?: [number, number]; outer?: LayerFx }
 export interface ImageLayer { kind: 'image'; id: string; name: string; visible: boolean; opacity: number; asset: string; w: number; h: number; transform: Mat2D; boil: BoilSetting; posterize: number /* 0 = off, else 2..32 */; fx?: LayerFx; at?: [number, number]; outer?: LayerFx }
 /**
  * An imported video: one picture asset per animation frame (`frames` always has the animation's frame count; short

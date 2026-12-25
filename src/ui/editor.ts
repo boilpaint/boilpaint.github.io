@@ -60,7 +60,8 @@ import { TRACE_MOTIONS, type TraceMode, type TraceMotion } from '../model/trace'
 import { openExportDialog } from './export-dialog';
 import { Popover } from './popover';
 import { SelectionOverlay } from './selection';
-import { FRAME_TAGS, TAG_COLORS, buildTimeline } from './timeline';
+import { LINKED, FRAME_TAGS, TAG_COLORS, buildTimeline } from './timeline';
+import { followersOf, keepLinks, linkedCopy, linksAt, unlink } from '../model/links';
 import { looksReady, withoutLooks } from '../render/small';
 import { group, heading, panel, segment, setIcon, slider } from './dom';
 import { foldTab } from './fold-tab';
@@ -183,7 +184,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
   let traceMotion: TraceMotion = TRACE_MOTIONS.find((m) => m === safeStorage()?.getItem(MOTION_KEY)) ?? 'hand';
   const writings = keepWritings({
     project: () => full, frame: () => cur, mode: () => trace, motion: () => traceMotion, speed: () => traceSpeed, setSpeed: (s) => { traceSpeed = s; },
-    commit: (next, instead) => { if (instead) history.undo(); commitFull(next); },
+    commit: (next, instead) => { if (instead) history.undo(); commitFull(next, undefined, false); }, // (later keyframes have the finished lines already)
     go: (f) => goFrame(f), say: (msg) => say(msg),
     changed: () => { timeline.refresh(); if (studioOn) studio?.refreshTool(); },
   });
@@ -278,11 +279,12 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
   const frameList = el('div', 'bp-frames');
   const addFrameBtn = iconButton('plus', 'New frame after this one');
   const dupFrameBtn = iconButton('copy', 'New frame, copying this one');
+  const linkFrameBtn = iconButton('link', LINKED);
   const moreFrameBtn = iconButton('more', 'More about frames');
   let pulledUp = false;
   const openTab = foldTab('the timeline', () => setAnimView(true), (by) => { if (by) pulledUp = by.y < 0; else if (pulledUp) setAnimView(true); });
   openTab.set('bottom', true);
-  frameBar.append(openTab.root, playBtn, frameList, addFrameBtn, dupFrameBtn, moreFrameBtn);
+  frameBar.append(openTab.root, playBtn, frameList, addFrameBtn, dupFrameBtn, linkFrameBtn, moreFrameBtn);
 
   // ‹ 3/24 ›: steps through the frames from just under the canvas, where the pen already is.
   const stepper = el('div', 'bp-framestep');
@@ -378,6 +380,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     step: (by) => goFrame(cur + by),
     add: () => addFrame(false),
     copy: () => addFrame(true, copyOnlyLayer),
+    link: () => addLinked(),
     menu: (f, anchor) => openFrameMenu(f, anchor),
     showLayer: (id) => { const l = getLayer(p, id); if (l) commitProject(updateLayer(p, id, { visible: !l.visible })); },
     onion: () => !!animOf(full).onion,
@@ -592,20 +595,30 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     refreshLayers();
   }
 
+  let toldLinks = false;
+  /** An edit with what it does to linked copies (model/links.ts). `follow` false: they stay as they are. */
+  function passedOn(next: Project, follow = true): Project {
+    const q = keepLinks(full, next, follow), l = getLayer(q, q.activeLayerId), was = getLayer(next, q.activeLayerId);
+    if (follow && !toldLinks && l !== was && l?.kind === 'drawing' && was?.kind === 'drawing' && isAnimated(l) && isAnimated(was)) {
+      const n = followersOf(l, cur).filter((f) => l.frames[f] !== was.frames[f]).length;
+      if (n) { toldLinks = true; say(n > 1 ? `Changed on its ${n} linked copies too` : 'Changed on its linked copy too'); }
+    }
+    return q;
+  }
   /** An edit of the frame being drawn (`next` is a frame view): one undo step. `still`: it is new ink (see pushGL). */
   function commitProject(next: Project, still?: Still): void {
     if (next === p) return;
-    full = storeFrame(next, cur);
+    full = passedOn(storeFrame(next, cur));
     p = atFrame(full, cur);
     history.push(full);
     changed(still);
   }
 
   /** An edit of the whole project (frames added, removed, moved…): one undo step. */
-  function commitFull(next: Project, still?: Still): void {
+  function commitFull(next: Project, still?: Still, follow = true): void {
     if (next === full) return;
     endSelection(true);
-    full = next;
+    full = passedOn(next, follow);
     cur = Math.min(cur, frameCount(full) - 1);
     p = atFrame(full, cur);
     history.push(full);
@@ -695,6 +708,19 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     goFrame(cur + 1);
     if (frameCount(full) === 2 && !copy) say(newOnHeld ? 'Frame 2 — draw on it to make a keyframe' : 'Frame 2 — the layer you draw on is now animated');
   }
+  /** A linked copy of the drawing you see (or of the last one before this empty frame): here, or on the next frame. */
+  function addLinked(id = full.activeLayerId, f = cur): void {
+    stopPlay();
+    endSelection(true);
+    const l = getLayer(full, id);
+    if (l?.kind !== 'drawing') { say('Pick a drawing layer first'); return; }
+    const r = linkedCopy(full, l.id, f);
+    if (!r) { say(frameCount(full) >= MAX_ANIM_FRAMES ? `Frame limit reached (${MAX_ANIM_FRAMES})` : 'Draw something first'); return; }
+    const src = linksAt(getLayer(r.project, l.id) as DrawingLayer, r.frame).from!;
+    commitFull(r.project);
+    goFrame(r.frame);
+    say(`Frame ${r.frame + 1} follows frame ${src + 1}: draw on it freely`);
+  }
   let lastFramesKey = '';
   function refreshFrames(): void {
     const n = frameCount(full);
@@ -734,6 +760,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
   playBtn.addEventListener('click', () => (playing ? stopPlay() : startPlay()));
   addFrameBtn.addEventListener('click', () => addFrame(false));
   dupFrameBtn.addEventListener('click', () => addFrame(true, copyOnlyLayer));
+  linkFrameBtn.addEventListener('click', () => addLinked());
   /** A menu about frames, over its button; tapped again it closes. */
   function openFramesMenu(anchor: HTMLElement, menu: () => Menu): void {
     if (popover.isFor(anchor)) { popover.close(); return; }
@@ -899,10 +926,20 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
       about.push(heading(l.name), el('p', 'bp-note', 'This layer is the same on every frame.'));
       act('Animate this layer', () => commitFull(setAnimated(full, id, true)), frameCount(full) < 2);
     } else {
-      const r = runAt(l, f), items = l.frames[f], long = r.end - r.start;
-      about.push(heading(`${l.name}: ${r.blank ? '◇ empty keyframe' : '◆ keyframe'} on frame ${r.start + 1}${long > 1 ? `, holds to ${r.end}` : ''}`));
+      const r = runAt(l, f), items = l.frames[f], long = r.end - r.start, { from } = linksAt(l, f), along = followersOf(l, f);
+      about.push(heading(`${l.name}: ${from !== null ? 'linked copy' : r.blank ? '◇ empty keyframe' : '◆ keyframe'} on frame ${r.start + 1}${long > 1 ? `, holds to ${r.end}` : ''}`));
       if (f > r.start) act('Empty keyframe here', () => commitFull(beginDrawing(full, id, f)));
       if (!r.blank && f > r.start) act('Copy of it here', () => commitFull(pasteRun(full, id, f, items.slice())));
+      act('Linked copy', () => addLinked(id, f), r.blank && !l.frames.slice(0, f).some((x) => x.length));
+      const kin = [
+        ...(from !== null ? [`It follows frame ${from + 1}.`] : []),
+        ...(along.length ? [along.length > 5 ? `${along.length} linked copies follow it.` : `Frame${along.length > 1 ? 's' : ''} ${along.map((x) => x + 1).join(', ')} follow${along.length > 1 ? '' : 's'} ${from !== null ? 'this one' : 'it'}.`] : []),
+      ];
+      if (kin.length) about.push(el('p', 'bp-note', kin.join(' ')));
+      if (from !== null) {
+        act(`Go to frame ${from + 1}`, () => goFrame(from));
+        act('Unlink', () => commitFull(unlink(full, id, f)));
+      }
       act('Copy', () => { celClip = items; say('Keyframe copied'); }, r.blank);
       act('Paste here', () => { if (celClip) commitFull(pasteRun(full, id, f, celClip)); }, !celClip || celClip === items);
       act('Repeat to the end', () => {

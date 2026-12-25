@@ -2,6 +2,7 @@ import { frameCount, isAnimated, MAX_ANIM_FRAMES, nextTagged } from '../model/an
 import { evenHold, isHeld, moveEdge, runAt, runsOf, slideRun } from '../model/cels';
 import { peakBetween } from '../model/sound';
 import type { FrameTag, Item, Layer, Project } from '../model/types';
+import { followersOf, linksAt } from '../model/links';
 import type { Writing } from '../model/writing';
 import { caret, el, group, iconButton, segment, setIcon, slider, switchRow, wordButton } from './dom';
 import { foldTab } from './fold-tab';
@@ -14,6 +15,8 @@ export const TAG_COLORS: Record<FrameTag, string> = {
 };
 export const FRAME_TAGS = Object.keys(TAG_COLORS) as FrameTag[];
 
+/** What the button for a linked copy says. */
+export const LINKED = 'Linked copy: what you change on this drawing changes there too, not the other way round';
 const ZOOM_KEY = 'boilpaint.timeline.cell.v1';
 const MAX_CELL = 120;
 /** Below this width a frame is a plain cell: no picture. */
@@ -131,6 +134,8 @@ export interface TimelineHost {
   add(): void;
   /** New frame after this one, copying it. */
   copy(): void;
+  /** A linked copy of this drawing: what changes on it changes there too. */
+  link(): void;
   /** An empty keyframe here, on the layer you are on. */
   addKey(): void;
   /** On 1s, 2s or 3s: each drawing lasts k frames. */
@@ -189,6 +194,7 @@ export function buildTimeline(host: TimelineHost): Timeline {
 
   const add = tap(wordButton('plus', 'New', 'New frame after this one'), () => host.add());
   const dup = tap(wordButton('copy', 'Copy', 'New frame, copying this one'), () => host.copy());
+  const link = tap(wordButton('link', 'Linked', LINKED), () => host.link());
   const keyBtn = tap(wordButton('empty', 'Empty', 'Empty keyframe here'), () => host.addKey());
   const ones = segment(['1', '2', '3'] as const, { 1: '1s', 2: '2s', 3: '3s' }, null, (k) => { host.exposure(+k); showOnes(); });
   [...ones.children].forEach((b, i) => { (b as HTMLElement).title = `On ${i + 1}s: a keyframe every ${i ? `${i + 1} frames` : 'frame'} on this layer`; });
@@ -201,7 +207,7 @@ export function buildTimeline(host: TimelineHost): Timeline {
     const r = l && isAnimated(l) ? runAt(l, f) : { start: f, end: f + 1 };
     host.setRange(r.end - r.start > 1 && r.end - r.start < n ? [r.start, r.end - 1] : [f, Math.min(n - 1, f + host.fps() - 1)]);
   });
-  const edits = part('bp-tl-mid', part('bp-tl-part', add, dup, keyBtn), sep(), part('bp-tl-part', el('span', 'bp-tl-ones', 'On'), ones), sep(), part('bp-tl-part', part('bp-tl-split', onion, onionMore), loop));
+  const edits = part('bp-tl-mid', part('bp-tl-part', add, dup, link, keyBtn), sep(), part('bp-tl-part', el('span', 'bp-tl-ones', 'On'), ones), sep(), part('bp-tl-part', part('bp-tl-split', onion, onionMore), loop));
 
   // Marking frames: the colors take the place of the buttons in the middle, so they can be tapped along while it plays.
   const dots = FRAME_TAGS.map((t) => {
@@ -534,7 +540,7 @@ export function buildTimeline(host: TimelineHost): Timeline {
         r = { root: rowEl, eye, name: name.say, track, key: [], blocks: [] };
         rows.set(l.id, r);
       }
-      const key = [l.name, l.visible, n, cell, ...(isAnimated(l) ? [l.frames, l.held] : [l.kind, l.kind === 'sticker' ? l.start : 0, l.kind === 'drawing' ? l.items : 0])];
+      const key = [l.name, l.visible, n, cell, ...(isAnimated(l) ? [l.frames, l.held, l.links] : [l.kind, l.kind === 'sticker' ? l.start : 0, l.kind === 'drawing' ? l.items : 0])];
       if (key.length !== r.key.length || key.some((x, i) => x !== r.key[i])) { r.key = key; fillRow(r, l, n); }
       order.push(r.root);
     }
@@ -567,7 +573,8 @@ export function buildTimeline(host: TimelineHost): Timeline {
     };
     r.track.replaceChildren();
     r.blocks = [];
-    if (isAnimated(l)) for (const run of runsOf(l)) add_(run.start, run.end, `key${run.blank ? ' blank' : ''}${run.end === n ? ' last' : ''}`, run.blank ? null : l.frames[run.start]);
+    const copies = new Set(l.kind === 'drawing' ? l.links?.filter((k) => k.from).map((k) => k.f) : []);
+    if (isAnimated(l)) for (const run of runsOf(l)) add_(run.start, run.end, `key${run.blank ? ' blank' : ''}${copies.has(run.start) ? ' linked' : ''}${run.end === n ? ' last' : ''}`, run.blank ? null : l.frames[run.start]);
     else if (l.kind === 'drawing') add_(0, n, 'still', l.items, 'Same on every frame');
     else add_(l.kind === 'sticker' ? Math.min(n - 1, l.start ?? 0) : 0, n, 'still', null);
   }
@@ -576,10 +583,11 @@ export function buildTimeline(host: TimelineHost): Timeline {
   function mark(): void {
     const id = shownProject().activeLayerId, f = host.current();
     const set = (e: HTMLElement, cls: string, on: boolean) => { if (e.classList.contains(cls) !== on) e.classList.toggle(cls, on); };
+    const l = shownProject().layers.find((x) => x.id === id), from = l?.kind === 'drawing' ? linksAt(l, f).from : null, along = l?.kind === 'drawing' ? followersOf(l, f) : [];
     for (const [lid, r] of rows) {
       const on = lid === id;
       set(r.root, 'active', on);
-      for (const b of r.blocks) set(b.el, 'sel', on && f >= b.start && f < b.end);
+      for (const b of r.blocks) { set(b.el, 'sel', on && f >= b.start && f < b.end); set(b.el, 'kin', on && (from !== null || along.length > 0) && (b.start === from || along.includes(b.start) || (f >= b.start && f < b.end))); }
     }
   }
 
