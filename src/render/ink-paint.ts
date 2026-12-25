@@ -1,6 +1,7 @@
 import type { RunOp } from '../model/runs';
 import { grainTile, TILE, type AssetCache } from './brushes';
 import { createImageTexture, createTarget, deleteTarget, finishProgram, startProgram, uploadBox, uploadImage, type GL, type PendingProgram, type Program, type Target } from './gl';
+import { Kept } from './kept';
 import { LAY_FLOATS, planInk, POINT_BYTES, type Batch, type Step } from './lines';
 import { opsBounds, type Box } from './raster';
 import { drawOp } from './torn';
@@ -94,6 +95,10 @@ void main() {
   outColor = vC * c;
 }`;
 
+/** Graphics memory for what the canvas has painted (textured brushes, fills): painting that again only lays it down. */
+export const PAINTED_BYTES = 128 * 1024 * 1024;
+interface Painted { tex: WebGLTexture; box: Box }
+
 /** Paints a run's ops into a texture with the graphics chip; what it can't paint itself (see lines.ts), the canvas does. */
 export class InkPainter {
   private starting: { piece: PendingProgram; lay: PendingProgram } | null;
@@ -106,7 +111,7 @@ export class InkPainter {
   private grain: WebGLTexture | null = null;
   private sheet: Target | null = null; // lines that are laid down whole are painted here first
   private easel: OffscreenCanvas | null = null; // what the canvas paints is painted here first
-  private pics: WebGLTexture[] = []; // ...and goes over in one of these
+  private painted = new Kept<RunOp, Painted>(PAINTED_BYTES, (p) => this.gl.deleteTexture(p.tex)); // ops are never changed, only replaced
 
   constructor(private gl: GL) {
     this.starting = { piece: startProgram(gl, PIECE_VS, PIECE_FS), lay: startProgram(gl, LAY_VS, LAY_FS) };
@@ -149,14 +154,13 @@ export class InkPainter {
     };
     if (fresh && !batches.length) onto();
     for (const b of batches) {
-      const pics = b.steps.map((s) => (s.kind === 'ops' ? this.byCanvas(s, w, h, assets) : null));
+      const painted = b.steps.map((s) => (s.kind === 'ops' ? s.ops.map((op) => this.byCanvas(op, s.cut, w, h, assets)) : []));
       const at = this.load(b);
       if (b.lays.count) this.fillSheet(b, at, w, h);
       onto();
-      b.steps.forEach((s, i) => this.step(s, at.direct, pics[i], w, h));
-      this.pics.push(...pics.flatMap((p) => (p ? [p.tex] : [])));
+      b.steps.forEach((s, i) => this.step(s, at.direct, painted[i], w, h));
     }
-    while (this.pics.length > 2) gl.deleteTexture(this.pics.pop()!);
+    this.painted.settle();
     // The texture is let go: a framebuffer would keep a deleted one alive.
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.fbo);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, null, 0);
@@ -208,7 +212,7 @@ export class InkPainter {
     gl.colorMask(true, true, true, true);
   }
 
-  private step(s: Step, direct: number, pic: { tex: WebGLTexture; box: Box } | null, w: number, h: number): void {
+  private step(s: Step, direct: number, painted: (Painted | null)[], w: number, h: number): void {
     const gl = this.gl;
     if (s.kind === 'lines') {
       gl.blendFunc(s.cut ? gl.ZERO : gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
@@ -216,11 +220,12 @@ export class InkPainter {
       return;
     }
     if (s.kind === 'ops') {
-      if (!pic) return;
-      // Erasers are painted as what they leave.
       if (s.cut) gl.blendFunc(gl.ZERO, gl.SRC_ALPHA); else gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-      const [x0, y0, x1, y1] = pic.box;
-      this.lay(pic.tex, new Float32Array([x0, y0, x1, y1, -x0, -y0, 4, -1, -1, 0, 0, 0, 0]), 0, 1, w, h);
+      for (const p of painted) {
+        if (!p) continue;
+        const [x0, y0, x1, y1] = p.box;
+        this.lay(p.tex, new Float32Array([x0, y0, x1, y1, -x0, -y0, 4, -1, -1, 0, 0, 0, 0]), 0, 1, w, h);
+      }
       return;
     }
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
@@ -250,9 +255,14 @@ export class InkPainter {
   }
   private oneBox: WebGLBuffer | null = null;
 
-  /** Has the canvas paint ops on a clean sheet, and puts the part they cover on the graphics chip. */
-  private byCanvas(s: { ops: RunOp[]; cut: boolean }, w: number, h: number, assets: AssetCache): { tex: WebGLTexture; box: Box } | null {
-    const box = opsBounds(s.ops, w, h);
+  /**
+   * An op the canvas paints, finished and cut out; painted only when it isn't kept from before. An eraser (`cut`) is
+   * painted as what it leaves.
+   */
+  private byCanvas(op: RunOp, cut: boolean, w: number, h: number, assets: AssetCache): Painted | null {
+    const had = this.painted.get(op);
+    if (had) return had;
+    const box = op.kind === 'fill' && !assets.get(op.mask) ? null : opsBounds([op], w, h); // (a fill still loading shows nothing)
     if (!box) return null;
     if (this.easel?.width !== w || this.easel.height !== h) this.easel = new OffscreenCanvas(w, h);
     const g = this.easel.getContext('2d')!;
@@ -261,20 +271,20 @@ export class InkPainter {
     g.globalCompositeOperation = 'source-over';
     g.fillStyle = '#000';
     const [x0, y0, x1, y1] = box;
-    if (s.cut) g.fillRect(x0, y0, x1 - x0, y1 - y0); else g.clearRect(x0, y0, x1 - x0, y1 - y0);
-    for (const op of s.ops) drawOp(g, op, assets);
-    const tex = this.pics.pop() ?? createImageTexture(this.gl);
-    uploadBox(this.gl, tex, this.easel, box);
-    return { tex, box };
+    if (cut) g.fillRect(x0, y0, x1 - x0, y1 - y0); else g.clearRect(x0, y0, x1 - x0, y1 - y0);
+    drawOp(g, op, assets);
+    const made = { tex: createImageTexture(this.gl), box };
+    uploadBox(this.gl, made.tex, this.easel, box);
+    this.painted.put(op, made, (x1 - x0) * (y1 - y0) * 4);
+    return made;
   }
 
-  /** Frees what is only needed while painting (it comes back on the next paint). */
+  /** Frees everything but the programs (it comes back on the next paint). */
   release(): void {
     const gl = this.gl;
     deleteTarget(gl, this.sheet);
     this.sheet = null;
     this.easel = null;
-    for (const t of this.pics) gl.deleteTexture(t);
-    this.pics = [];
+    this.painted.clear();
   }
 }
