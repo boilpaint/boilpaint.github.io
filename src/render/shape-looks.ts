@@ -2,6 +2,7 @@ import { mulberry32 } from '../model/rng';
 import type { BrushId } from '../model/types';
 import { deviceBounds, grainTile, hasPress, makeTile, pointsBounds, pressurePath, scratch, strokePath, type Bounds, type Ctx, type Press } from './brushes';
 import { Gouges } from './gouges';
+import { Streaks, type StreakKind } from './streaks';
 import { TOOTH, tooth, waxParts } from './tooth';
 
 /**
@@ -22,7 +23,8 @@ export interface Drawn {
   k: number;
   /** From the finished drawing's px to where it is painted: patterns belong to the paper. */
   paper: DOMMatrix;
-  cuts: Gouges | null;
+  /** What lies along the line. */
+  marks: Gouges | Streaks | null;
 }
 
 export interface ShapeLook {
@@ -134,6 +136,34 @@ function wash(o: Ctx, s: Pic, b: Bounds, d: Drawn): void {
   pattern(o, getSpeck(), b, d, 'destination-out', 0.5);
 }
 
+/** Box b in drawing px, and `o` set to draw in those (it is to be restored after). */
+function inDrawing(o: Ctx, b: Bounds, d: Drawn): (box: readonly number[]) => boolean {
+  const back = d.m.inverse(), xs: number[] = [], ys: number[] = [];
+  for (const [x, y] of [[b[0], b[1]], [b[2], b[1]], [b[0], b[3]], [b[2], b[3]]]) { xs.push(back.a * x + back.c * y + back.e); ys.push(back.b * x + back.d * y + back.f); }
+  const x0 = Math.min(...xs), y0 = Math.min(...ys), x1 = Math.max(...xs), y1 = Math.max(...ys);
+  o.save();
+  o.transform(d.m.a, d.m.b, d.m.c, d.m.d, d.m.e, d.m.f);
+  return (k) => k[0] <= x1 && k[2] >= x0 && k[1] <= y1 && k[3] >= y0;
+}
+
+/** Fills the streaks of one kind that box b shows, all of them at once so that no seams show in between. */
+function streaks(o: Ctx, b: Bounds, d: Drawn, kind: StreakKind, op: GlobalCompositeOperation, color: string, alpha: number): void {
+  if (!(d.marks instanceof Streaks)) return;
+  const seen = inDrawing(o, b, d);
+  o.globalCompositeOperation = op;
+  o.globalAlpha = alpha;
+  o.fillStyle = color;
+  o.beginPath();
+  for (const all of [d.marks.marks, d.marks.end()]) for (const m of all) {
+    if (m.kind !== kind || !seen(m.box)) continue;
+    o.moveTo(m.at[0], m.at[1]);
+    for (let i = 2; i < 8; i += 2) o.lineTo(m.at[i], m.at[i + 1]);
+    o.closePath();
+  }
+  o.fill();
+  o.restore();
+}
+
 const LOOKS: Partial<Record<BrushId, ShapeLook>> = {
   pen: {},
   marker: {},
@@ -185,21 +215,28 @@ const LOOKS: Partial<Record<BrushId, ShapeLook>> = {
     paint(o, s, b, d) { soften(o, s, b, d.size * d.k * 0.25, 'source-over', 0.25); put(o, s); pattern(o, getCharcoal(), b, d, 'destination-in'); },
   },
 
+  /** Gouache: flat, matt paint. The hairs show in it a little, and those at the brush's edges run dry. */
+  gouache: {
+    paint(o, s, b, d) {
+      put(o, s);
+      streaks(o, b, d, 'dark', 'source-atop', '#000', 0.09);
+      streaks(o, b, d, 'light', 'source-atop', '#fff', 0.13);
+      pattern(o, getSpeck(), b, d, 'destination-out', 0.35);
+      streaks(o, b, d, 'bare', 'destination-out', '#000', 1);
+    },
+  },
+
   /** Linocut: bold ink with white gouge marks carved along the stroke. */
   linocut: {
     paint(o, s, b, d) {
       put(o, s);
-      if (!d.cuts?.marks.length) return;
-      o.save();
+      if (!(d.marks instanceof Gouges)) return;
+      const seen = inDrawing(o, b, d);
       o.globalCompositeOperation = 'destination-out';
       o.globalAlpha = 1;
       o.fillStyle = '#000';
-      const back = d.m.inverse(), xs: number[] = [], ys: number[] = [];
-      for (const [x, y] of [[b[0], b[1]], [b[2], b[1]], [b[0], b[3]], [b[2], b[3]]]) { xs.push(back.a * x + back.c * y + back.e); ys.push(back.b * x + back.d * y + back.f); }
-      const x0 = Math.min(...xs), y0 = Math.min(...ys), x1 = Math.max(...xs), y1 = Math.max(...ys);
-      o.transform(d.m.a, d.m.b, d.m.c, d.m.d, d.m.e, d.m.f);
-      for (const { at: p, box } of d.cuts.marks) {
-        if (box[0] > x1 || box[2] < x0 || box[1] > y1 || box[3] < y0) continue;
+      for (const { at: p, box } of d.marks.marks) {
+        if (!seen(box)) continue;
         o.beginPath();
         o.moveTo(p[0], p[1]);
         if (p.length === 6) { o.lineTo(p[2], p[3]); o.lineTo(p[4], p[5]); o.closePath(); }
@@ -213,7 +250,7 @@ const LOOKS: Partial<Record<BrushId, ShapeLook>> = {
 
 /** The look of a brush that is one line, or nothing for the others. */
 export const shapeLook = (brush: BrushId): ShapeLook | undefined => LOOKS[brush];
-export const cutsFor = (brush: BrushId, size: number, seed: number): Gouges | null => (brush === 'linocut' ? new Gouges(size, seed) : null);
+export const marksFor = (brush: BrushId, size: number, seed: number): Gouges | Streaks | null => (brush === 'linocut' ? new Gouges(size, seed) : brush === 'gouache' ? new Streaks(size, seed) : null);
 
 /** Cauliflower blooms (backruns): where wet paint crept back into drying paint, a pale patch with a dark frilly rim. */
 function blooms(o: Ctx, pts: number[], { size, seed, color }: Drawn): void {
@@ -258,13 +295,13 @@ export function drawShaped(ctx: Ctx, brush: BrushId, pts: number[], color: strin
   if (!how) return false;
   const m = ctx.getTransform(), b = deviceBounds(ctx, pointsBounds(pts, size / 2 + size * (how.reach ?? 0) + 2));
   if (!b) return true;
-  const s = layer('shape', b), o = layer('shaped', b), cuts = cutsFor(brush, size, seed);
+  const s = layer('shape', b), o = layer('shaped', b), marks = marksFor(brush, size, seed);
   s.g.transform(m.a, m.b, m.c, m.d, m.e, m.f);
   s.g.fillStyle = s.g.strokeStyle = color;
   if (hasPress(pr)) pressurePath(s.g, pts, size * (how.wide ?? 1), pr);
   else strokePath(s.g, pts, size * (how.wide ?? 1), smooth);
-  if (cuts) for (let i = 0; i + 1 < pts.length; i += 2) cuts.to(pts[i], pts[i + 1]);
-  const d: Drawn = { color, size, seed, m, k: Math.hypot(m.a, m.b) || 1, paper: new DOMMatrix(), cuts };
+  if (marks) for (let i = 0; i + 1 < pts.length; i += 2) marks.to(pts[i], pts[i + 1]);
+  const d: Drawn = { color, size, seed, m, k: Math.hypot(m.a, m.b) || 1, paper: new DOMMatrix(), marks };
   if (how.paint) how.paint(o.g, s.pic, b, d);
   if (how.dry) { o.g.transform(m.a, m.b, m.c, m.d, m.e, m.f); how.dry(o.g, pts, d); }
   ctx.save();

@@ -211,7 +211,7 @@ label.bp-line { cursor: pointer; }
   box-sizing: border-box; border: 2px solid var(--bp-line2); border-radius: var(--bp-r); background: var(--bp-panel);
 }
 .bp-popover {
-  position: absolute; z-index: 10; max-width: calc(100% - 16px); padding: 6px; overflow-y: auto; overscroll-behavior: contain; animation: bp-pop 0.14s ease-out;
+  position: absolute; z-index: 10; max-width: calc(100% - 16px); padding: 6px; overflow: hidden auto; overscroll-behavior: contain; animation: bp-pop 0.14s ease-out;
 }
 .bp-popover, .bp-menu { box-shadow: 0 0 0 6px color-mix(in srgb, var(--bp-bg) 66%, transparent); } /* a soft halo: it lies over other panels */
 @keyframes bp-pop { from { opacity: 0; transform: scale(0.96); } to { opacity: 1; transform: none; } }

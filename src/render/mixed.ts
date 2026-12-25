@@ -4,7 +4,8 @@ import type { BrushId, FillItem } from '../model/types';
 import {
   TILE, at, cutBy, hasPress, layered, lerpAt, maskAt, pointsBounds, pressurePath, scratch, strokePath, tintIn, walk,
   type Bounds, type Ctx, type Press, type Rng, SHADE } from './brushes';
-import { getRiso, getSpeck } from './shape-looks';
+import { getRiso } from './shape-looks';
+import { ringBand } from './stain';
 
 // Mixed-media brushes and lasso looks: paper, print, paint and found objects.
 
@@ -138,26 +139,6 @@ function drawPhotocopy(ctx: Ctx, pts: number[], color: string, size: number, opa
   });
 }
 
-/** Gouache: flat, opaque paint laid by bristles; the outer bristles run dry and break up. Slightly chalky. */
-function drawGouache(ctx: Ctx, pts: number[], color: string, size: number, opacity: number, seed: number): void {
-  const rnd = mulberry32(seed);
-  const n = Math.max(3, Math.min(14, Math.round(size / 3)));
-  const from = live.on ? live.from : 0; // while drawing, each bit carries the dry-brush pattern on
-  layered(ctx, pointsBounds(pts, size / 2 + 2), opacity,
-    (s) => {
-      s.strokeStyle = s.fillStyle = color;
-      for (let j = 0; j < n; j++) {
-        const f = -0.5 + (j + 0.5) / n;
-        const edge = Math.max(0, Math.abs(f) * 2 - 0.45); // 0 in the middle, up to 0.55 at the edges
-        const dash = size * (0.8 + rnd() * 3), gap = size * edge * (0.6 + rnd() * 1.8), offset = rnd() * size * 4;
-        if (edge > 0) { s.setLineDash([dash, gap]); s.lineDashOffset = offset + from; } else s.setLineDash([]);
-        strokePath(s, offsetPolyline(pts, f * size * 0.92), (size / n) * (edge > 0 ? 1.2 : 1.9), !live.on);
-      }
-      s.setLineDash([]);
-    },
-    (s, b) => tileOver(s, getSpeck(), seed, b, 'destination-out', 0.35));
-}
-
 const FLAKE_PX = 16; // flake picture size; drawn scaled to each flake's size
 const FLAKE_TURNS = 6;
 const flakeCache = new Map<string, OffscreenCanvas[]>();
@@ -281,21 +262,27 @@ function drawCoffee(ctx: Ctx, pts: number[], size: number, opacity: number, seed
   ctx.globalAlpha = opacity * 0.07;
   ctx.fillStyle = COFFEE;
   ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.fill();
-  ctx.strokeStyle = COFFEE;
-  ctx.lineCap = 'round';
+  // The rim is one band. Coffee dries from its edge: that is a fine dark line, and it gets paler to the inside.
   const rim = (rr: number, ox: number, oy: number, strength: number, from: number, to: number) => {
-    const steps = 96;
-    for (let i = 0; i < steps; i++) {
-      const a0 = from + ((to - from) * i) / steps, a1 = from + ((to - from) * (i + 1)) / steps;
-      const v = wob(a0);
-      ctx.globalAlpha = opacity * strength * (0.3 + 0.7 * v);
-      ctx.lineWidth = Math.max(0.6, rr * 0.045 * (0.4 + v));
-      ctx.beginPath(); ctx.arc(cx + ox, cy + oy, rr, a0, a1); ctx.stroke();
+    const x = cx + ox, y = cy + oy, wide = (a: number) => Math.max(0.6, rr * 0.045 * (0.4 + wob(a))), edge = (a: number) => rr + wide(a) / 2;
+    const [tr, tg, tb] = [1, 3, 5].map((i) => parseInt(COFFEE.slice(i, i + 2), 16));
+    for (const [part, much] of [[1.9, 0.3], [1, 0.65], [0.2, 0.8]]) {
+      const paint = ctx.createConicGradient(0, x, y);
+      for (let i = 0; i <= 60; i++) paint.addColorStop(i / 60, `rgba(${tr},${tg},${tb},${(strength * much * (0.3 + 0.7 * wob((i / 60) * Math.PI * 2))).toFixed(4)})`);
+      ctx.beginPath();
+      for (const side of ringBand(x, y, from, to, edge, (a) => edge(a) - wide(a) * part)) {
+        ctx.moveTo(side[0], side[1]);
+        for (let i = 2; i < side.length; i += 2) ctx.lineTo(side[i], side[i + 1]);
+        ctx.closePath();
+      }
+      ctx.globalAlpha = opacity;
+      ctx.fillStyle = paint;
+      ctx.fill('evenodd');
     }
   };
-  rim(r, 0, 0, 0.55, 0, Math.PI * 2);
+  rim(r, 0, 0, 0.7, 0, Math.PI * 2);
   const start = rnd() * Math.PI * 2; // a second, partial ring from the cup being set down twice
-  rim(r * (0.97 + rnd() * 0.04), r * 0.05 * (rnd() - 0.5), r * 0.05 * (rnd() - 0.5), 0.25, start, start + Math.PI * (0.6 + rnd() * 0.8));
+  rim(r * (0.97 + rnd() * 0.04), r * 0.05 * (rnd() - 0.5), r * 0.05 * (rnd() - 0.5), 0.35, start, start + Math.PI * (0.6 + rnd() * 0.8));
   ctx.fillStyle = COFFEE;
   for (let i = 0; i < 3; i++) { // a few drips just outside
     if (rnd() < 0.4) continue;
@@ -440,7 +427,6 @@ export function drawMixedBrush(ctx: Ctx, brush: BrushId, pts: number[], color: s
     case 'masking': drawTape(ctx, pts, MASKING, size, Math.min(1, opacity) * 1.35, seed); return true;
     case 'fold': drawFold(ctx, pts, size, opacity); return true;
     case 'photocopy': drawPhotocopy(ctx, pts, color, size, opacity, seed, smooth, pr); return true;
-    case 'gouache': drawGouache(ctx, pts, color, size, opacity, seed); return true;
     case 'glitter': drawGlitter(ctx, pts, color, size, opacity, seed, pr); return true;
     case 'stitch': drawStitch(ctx, pts, color, size, opacity); return true;
     case 'staple': drawStaple(ctx, pts, size, opacity); return true;

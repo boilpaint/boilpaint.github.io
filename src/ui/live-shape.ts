@@ -1,7 +1,7 @@
 import { at, pressRadius, type Bounds, type Ctx } from '../render/brushes';
 import { paintLine } from '../render/paint-line';
 import { CURVE_OFF, PenLine } from '../render/pen-line';
-import { cutsFor, layer, put, shapeLook, type Drawn, type ShapeLook } from '../render/shape-looks';
+import { layer, marksFor, put, shapeLook, type Drawn, type ShapeLook } from '../render/shape-looks';
 import type { Mat2D, StrokeItem } from '../model/types';
 import type { Spares } from './spare-canvas';
 
@@ -43,7 +43,7 @@ export class LiveShape {
     this.line = new PenLine(CURVE_OFF, !!it.a);
     this.shape = spares.take(w, h);
     const m = new DOMMatrix([...vm]);
-    this.drawn = { color: it.color, size: it.size, seed: it.seed, m, k: this.k, paper: m, cuts: cutsFor(it.brush, it.size, it.seed) };
+    this.drawn = { color: it.color, size: it.size, seed: it.seed, m, k: this.k, paper: m, marks: marksFor(it.brush, it.size, it.seed) };
   }
 
   done(): void {
@@ -67,7 +67,7 @@ export class LiveShape {
       for (; this.fed < n; this.fed++) {
         const x = it.points[this.fed * 2], y = it.points[this.fed * 2 + 1];
         this.feed(this.line, x, y, this.fed);
-        this.drawn.cuts?.to(x, y);
+        this.drawn.marks?.to(x, y);
       }
       const from = this.line.since(), fresh = whereIs(this.line, from);
       g.fillStyle = it.color;

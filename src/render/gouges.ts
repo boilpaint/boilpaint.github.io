@@ -1,4 +1,5 @@
 import { mulberry32 } from '../model/rng';
+import { Steps } from './steps';
 
 /** One cut: a wedge of three points, or a sliver of two ends with a bend on each side (end, bend, end, bend). */
 export interface Gouge { at: number[]; box: [number, number, number, number] }
@@ -7,24 +8,15 @@ export interface Gouge { at: number[]; box: [number, number, number, number] }
 export class Gouges {
   readonly marks: Gouge[] = [];
   private rnd: () => number;
-  private step: number;
-  private x = NaN;
-  private y = 0;
-  private carry = -1; // how far the line has come since the last place for a cut (below 0: it has none yet)
+  private steps: Steps;
 
-  constructor(private size: number, seed: number) { this.rnd = mulberry32(seed); this.step = Math.max(2, size * 0.22); }
+  constructor(private size: number, seed: number) {
+    this.rnd = mulberry32(seed);
+    this.steps = new Steps(Math.max(2, size * 0.22), (...at) => this.cut(...at));
+  }
 
   /** The line goes on to here. */
-  to(x: number, y: number): void {
-    const x0 = this.x, y0 = this.y, len = Math.hypot(x - x0, y - y0);
-    if (!(len > 0)) { if (Number.isNaN(x0)) { this.x = x; this.y = y; } return; }
-    const ux = (x - x0) / len, uy = (y - y0) / len;
-    if (this.carry < 0) { this.cut(x0, y0, ux, uy); this.carry = 0; }
-    let d = this.step - this.carry;
-    for (; d <= len; d += this.step) this.cut(x0 + ux * d, y0 + uy * d, ux, uy);
-    this.carry = len - (d - this.step);
-    this.x = x; this.y = y;
-  }
+  to(x: number, y: number): void { this.steps.to(x, y); }
 
   private cut(x: number, y: number, ux: number, uy: number): void {
     const { rnd, size } = this, nx = -uy, ny = ux;
