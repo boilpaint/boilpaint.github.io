@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'vitest';
 import { Streaks } from '../../src/render/streaks';
-import { ringBand } from '../../src/render/stain';
+import { mulberry32 } from '../../src/model/rng';
+import { ringBand, frill } from '../../src/render/stain';
 
 describe('Streaks (where a brush full of paint runs dry)', () => {
   const size = 24, points = Array.from({ length: 80 }, (_, i) => [i * 9, 0]);
@@ -76,5 +77,25 @@ describe('ringBand (the rim of a coffee stain)', () => {
     expect(radius(outer, 0) - radius(inner, 0)).toBeCloseTo(0, 6);
     expect(radius(outer, n - 1) - radius(inner, n - 1)).toBeCloseTo(0, 6);
     expect(radius(outer, n >> 1) - radius(inner, n >> 1)).toBeCloseTo(8, 1);
+  });
+});
+
+describe('frill (the edge of a patch where water crept back)', () => {
+  const at = (seed: number) => frill(50, 60, 100, mulberry32(seed));
+
+  test('goes around once and ends where it starts, never far from as wide as asked', () => {
+    for (let seed = 1; seed < 20; seed++) {
+      const p = at(seed), n = p.length / 2;
+      expect(Math.hypot(p[0] - p[n * 2 - 2], p[1] - p[n * 2 - 1])).toBeLessThan(8);
+      for (let i = 0; i < n; i++) { const r = Math.hypot(p[i * 2] - 50, p[i * 2 + 1] - 60); expect(r).toBeGreaterThan(65); expect(r).toBeLessThan(135); }
+    }
+  });
+
+  test('has round lobes with sharp notches in between, like a cauliflower', () => {
+    const p = at(4), n = p.length / 2, r = Array.from({ length: n }, (_, i) => Math.hypot(p[i * 2] - 50, p[i * 2 + 1] - 60));
+    const bend = r.map((v, i) => r[(i + 1) % n] + r[(i + n - 1) % n] - 2 * v);
+    const notches = bend.filter((b) => b > 2).length, peaks = bend.filter((b) => b < -2).length;
+    expect(notches).toBeGreaterThan(7);
+    expect(peaks).toBeLessThan(notches / 2);
   });
 });

@@ -2,6 +2,7 @@ import { mulberry32 } from '../model/rng';
 import type { BrushId } from '../model/types';
 import { deviceBounds, grainTile, hasPress, makeTile, pointsBounds, pressurePath, scratch, strokePath, type Bounds, type Ctx, type Press } from './brushes';
 import { Gouges } from './gouges';
+import { frill } from './stain';
 import { Streaks, type StreakKind } from './streaks';
 import { TOOTH, tooth, waxParts } from './tooth';
 
@@ -37,7 +38,7 @@ export interface ShapeLook {
   /** Makes the look of box b out of the shape, onto what is clear so far. Not there: the shape as it is. */
   paint?(o: Ctx, s: Pic, b: Bounds, d: Drawn): void;
   /** What comes when the pen lifts, as it takes the whole line. */
-  dry?(o: Ctx, pts: number[], d: Drawn): void;
+  dry?(o: Ctx, s: Pic, b: Bounds, pts: number[], d: Drawn): void;
 }
 
 /** An empty canvas for box b. What is drawn on it keeps its coordinates; nothing gets past the box. */
@@ -252,41 +253,45 @@ const LOOKS: Partial<Record<BrushId, ShapeLook>> = {
 export const shapeLook = (brush: BrushId): ShapeLook | undefined => LOOKS[brush];
 export const marksFor = (brush: BrushId, size: number, seed: number): Gouges | Streaks | null => (brush === 'linocut' ? new Gouges(size, seed) : brush === 'gouache' ? new Streaks(size, seed) : null);
 
-/** Cauliflower blooms (backruns): where wet paint crept back into drying paint, a pale patch with a dark frilly rim. */
-function blooms(o: Ctx, pts: number[], { size, seed, color }: Drawn): void {
-  const rnd = mulberry32((seed * 7 + 1) >>> 0);
-  const n = pts.length / 2;
+/**
+ * Cauliflower blooms (backruns): where wet paint crept back into paint that was drying, it washed the color out to a dark
+ * frilly rim.
+ */
+function blooms(o: Ctx, s: Pic, b: Bounds, pts: number[], { size, seed, color, m }: Drawn): void {
+  const rnd = mulberry32((seed * 7 + 1) >>> 0), n = pts.length / 2;
   if (n < 1) return;
   let len = 0;
   for (let i = 1; i < n; i++) len += Math.hypot(pts[i * 2] - pts[i * 2 - 2], pts[i * 2 + 1] - pts[i * 2 - 1]);
+  const rims = layer('rims', b), g = rims.g;
+  for (const c of [o, g]) { c.save(); c.transform(m.a, m.b, m.c, m.d, m.e, m.f); }
+  o.globalAlpha = 1;
+  g.strokeStyle = color;
+  g.lineJoin = 'round';
   const count = Math.min(5, 1 + Math.floor(len / (size * 3)));
   for (let c = 0; c < count; c++) {
-    const at = Math.floor(rnd() * n);
-    const cx = pts[at * 2] + (rnd() - 0.5) * size * 0.3, cy = pts[at * 2 + 1] + (rnd() - 0.5) * size * 0.3;
-    const r = size * (0.3 + rnd() * 0.3);
-    // An uneven blob with a frilly rim: a few slow wobbles plus many small bumps, each its own size.
-    const waves = [2, 3, 5, 9, 14, 21].map((h) => [h, (h < 6 ? 0.08 : 0.035) * (0.4 + rnd()), rnd() * 6.28]);
-    const path = new Path2D();
-    for (let a = 0; a <= 120; a++) {
-      const t = (a / 120) * Math.PI * 2;
-      let rr = r;
-      for (const [h, amp, ph] of waves) rr += r * amp * Math.sin(t * h + ph);
-      const x = cx + Math.cos(t) * rr, y = cy + Math.sin(t) * rr;
-      if (a === 0) path.moveTo(x, y); else path.lineTo(x, y);
-    }
+    const at = Math.floor(rnd() * n), r = size * (0.3 + rnd() * 0.3);
+    const x = pts[at * 2] + (rnd() - 0.5) * size * 0.3, y = pts[at * 2 + 1] + (rnd() - 0.5) * size * 0.3;
+    const p = frill(x, y, r, rnd), path = new Path2D();
+    path.moveTo(p[0], p[1]);
+    for (let i = 2; i < p.length; i += 2) path.lineTo(p[i], p[i + 1]);
     path.closePath();
-    o.save();
+    const pale = o.createRadialGradient(x, y, 0, x, y, r * 1.1);
+    pale.addColorStop(0, 'rgba(0,0,0,0.2)');
+    pale.addColorStop(0.75, 'rgba(0,0,0,0.42)');
+    pale.addColorStop(1, 'rgba(0,0,0,0.3)');
     o.globalCompositeOperation = 'destination-out';
-    o.globalAlpha = 0.3;
+    o.fillStyle = pale;
     o.fill(path);
-    o.globalCompositeOperation = 'source-atop'; // the rim only where there is paint
-    o.globalAlpha = 0.9;
-    o.strokeStyle = color;
-    o.lineWidth = Math.max(1, size * 0.035);
-    o.lineJoin = 'round';
-    o.stroke(path);
-    o.restore();
+    g.globalCompositeOperation = 'destination-out'; // it washed away the rims that were there
+    g.fillStyle = '#000';
+    g.fill(path);
+    g.globalCompositeOperation = 'source-over';
+    for (const [wide, much] of [[0.07, 0.3], [0.022, 0.6]]) { g.globalAlpha = much; g.lineWidth = Math.max(0.7, size * wide); g.stroke(path); }
   }
+  o.restore();
+  g.restore();
+  put(g, s, 'destination-in'); // only where there is paint
+  put(o, rims.pic, 'source-over', 0.6);
 }
 
 /** Draws a whole stroke of a brush that is one line; false for the others. */
@@ -303,7 +308,7 @@ export function drawShaped(ctx: Ctx, brush: BrushId, pts: number[], color: strin
   if (marks) for (let i = 0; i + 1 < pts.length; i += 2) marks.to(pts[i], pts[i + 1]);
   const d: Drawn = { color, size, seed, m, k: Math.hypot(m.a, m.b) || 1, paper: new DOMMatrix(), marks };
   if (how.paint) how.paint(o.g, s.pic, b, d);
-  if (how.dry) { o.g.transform(m.a, m.b, m.c, m.d, m.e, m.f); how.dry(o.g, pts, d); }
+  how.dry?.(o.g, s.pic, b, pts, d);
   ctx.save();
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   put(ctx, how.paint ? o.pic : s.pic, 'source-over', opacity * (how.strength ?? 1));
