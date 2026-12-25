@@ -17,7 +17,7 @@ const id = (p: Project) => p.layers[0].id;
 const layer = (p: Project) => p.layers[0] as DrawingLayer & { frames: Item[][] };
 /** What shows on each frame: from-to in x of each item, '.' for nothing. */
 const shown = (p: Project) => layer(p).frames.map((f) => f.map((s) => `${Math.round((s as StrokeItem).points[0])}-${Math.round((s as StrokeItem).points.at(-2)!)}`).join(' ') || '.');
-const lay = (p: Project, w: Writing, add?: Written, motion: 'hand' | 'even' = 'hand', mode: 'draw' | 'travel' = 'draw') => layWriting(p, id(p), w, mode, motion, add)!;
+const lay = (p: Project, w: Writing, add?: Written, motion: 'hand' | 'even' = 'hand', mode: 'draw' | 'travel' | 'pop' = 'draw') => layWriting(p, id(p), w, mode, motion, add)!;
 
 describe('a writing between two frames', () => {
   const a = took(line('a'), 500), b = took(line('b', 200), 500);
@@ -144,5 +144,34 @@ describe('a writing between two frames', () => {
     const r = lay(blank(), newWriting(MAX_ANIM_FRAMES - 2, MAX_ANIM_FRAMES + 50), a);
     expect(frameCount(r.project)).toBe(MAX_ANIM_FRAMES);
     expect(r.writing.to).toBe(MAX_ANIM_FRAMES - 1);
+  });
+});
+
+describe('letters that pop up', () => {
+  const pop = (p: Project, w: Writing, add?: Written) => lay(p, w, add, 'hand', 'pop');
+  const word = (n: number, w: Writing, frames = 1) => { let r = { project: blank(frames), writing: w }; for (let i = 0; i < n; i++) r = pop(r.project, r.writing, took(line(`s${i}`, i * 200), 300 + i * 500)); return r; };
+
+  test('each comes whole, evenly from the first frame on, and stays', () => {
+    expect(shown(word(3, newWriting(2, 7)).project)).toEqual(['.', '.', '0-100', '0-100', '0-100 200-300', '0-100 200-300', '0-100 200-300 400-500', '0-100 200-300 400-500']);
+  });
+  test('between two letters nothing is drawn anew: one keyframe for each', () => {
+    const l = layer(word(3, newWriting(0, 5), 8).project);
+    expect(l.frames.map((_, f) => isHeld(l, f))).toEqual([false, true, false, true, false, true, true, true]);
+  });
+  test('more letters than frames: some come together, and all are there at the end', () => {
+    expect(shown(word(5, newWriting(0, 1)).project)).toEqual(['0-100 200-300 400-500', '0-100 200-300 400-500 600-700 800-900']);
+  });
+  test('the same word can draw itself instead, and pop up again', () => {
+    const r = word(2, newWriting(0, 3)), drawn = lay(r.project, r.writing), back = pop(drawn.project, drawn.writing);
+    expect(shown(drawn.project)[0]).not.toBe('0-100');
+    expect(shown(back.project)).toEqual(['0-100', '0-100', '0-100 200-300', '0-100 200-300']);
+    const l = layer(back.project);
+    expect(l.frames.map((_, f) => isHeld(l, f))).toEqual([false, true, false, true]);
+  });
+  test('other keyframes under them stay', () => {
+    let q = blank(4, line('u', 0, 50));
+    q = beginDrawing(q, id(q), 1);
+    const r = pop(q, newWriting(0, 3), took(line('a', 200), 500));
+    expect(shown(r.project)).toEqual(['0-50 200-300', '200-300', '200-300', '200-300']);
   });
 });

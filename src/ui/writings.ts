@@ -1,6 +1,7 @@
 import { animOf, frameCount, MAX_ANIM_FRAMES } from '../model/anim';
-import { traceStroke, type TraceMode, type TraceMotion, type TraceSpeed } from '../model/trace';
-import type { Project } from '../model/types';
+import { lettersOf } from '../model/letters';
+import { framesOf, traceStroke, type LineMode, type TraceMode, type TraceMotion, type TraceSpeed } from '../model/trace';
+import type { Project, StrokeItem } from '../model/types';
 import { layingIn, layWriting, newWriting, noteStroke, writingIn, type Writing, type Written } from '../model/writing';
 
 /** 'fit': all of the lines together take the time between a start and an end. Else each line has its own. */
@@ -14,6 +15,8 @@ export interface WritingsHost {
   motion(): TraceMotion;
   speed(): LineSpeed;
   setSpeed(s: LineSpeed): void;
+  /** Letters that pop up: a new one every so many frames (unless they are fitted). */
+  pace(): number;
   /** One undo step; `instead`: in place of the last one. */
   commit(p: Project, instead: boolean): void;
   go(f: number): void;
@@ -37,6 +40,8 @@ export interface Writings {
   move(w: Writing, from: number, to: number): void;
   /** What is drawn from now on is a writing of its own, right after this one. */
   next(): void;
+  /** Lines that travel are gone once they are done: what is written so far, to go on from. */
+  faint(): StrokeItem[];
   /** When each point of the last line came (ms). */
   times(): number[] | undefined;
 }
@@ -69,9 +74,17 @@ export function keepWritings(host: WritingsHost): Writings {
     host.commit(r.project, instead);
     return r.writing;
   };
+  /** The writing you are on, between other frames. */
+  const between = (from: number, to: number): Writing => { const w = { ...now!, from, to }; put(now, w); return w; };
+  /** Where a writing from `from` on ends when nothing says so: so many frames for each letter, or as fast as its lines were drawn. */
+  const endOf = (from: number, strokes: Written[], mode: TraceMode): number => {
+    if (mode === 'pop') return from + (Math.max(...lettersOf(strokes.map((s) => s.item))) + 1) * host.pace() - 1;
+    const p = host.project(), speed = host.speed(), v = speed === 'slow' || speed === 'fast' ? speed : 'mine';
+    return speed === 'whole' ? frameCount(p) - 1 : strokes.reduce((f, s) => f + framesOf(p, s.item, s.times, mode, v) - 1, from); // (each starts where the last one is complete)
+  };
   /** One line at a speed of its own; it goes with the ones it follows. */
   const alone = (before: Project, id: string, s: Written, at: number, w: Writing | null, instead: boolean) => {
-    const mode = host.mode()!, motion = host.motion(), speed = host.speed() as TraceSpeed;
+    const mode = host.mode() as LineMode, motion = host.motion(), speed = host.speed() as TraceSpeed;
     const r = traceStroke(before, id, s.item, s.times, at, mode, speed, motion);
     if (!r) return;
     const next = noteStroke(speed === 'whole' ? null : w, before, r.project, id, s, at, r.end, mode, motion);
@@ -85,6 +98,14 @@ export function keepWritings(host: WritingsHost): Writings {
   return {
     add: (id, s) => {
       last = s.times;
+      if (host.mode() === 'pop' && host.speed() !== 'fit') {
+        // It goes on with the letters that end on this frame.
+        const l = now && now.layerId === id && now.to === host.frame() ? layingIn(host.project(), now) : null;
+        if (!l) put(null, newWriting(host.frame(), host.frame()), true);
+        const w = lay(between(now!.from, endOf(now!.from, [...(l?.strokes ?? []), s], 'pop')), id, 'pop', host.motion(), false, s);
+        if (w) host.go(w.to);
+        return;
+      }
       if (host.speed() !== 'fit') return alone(host.project(), id, s, host.frame(), now, false);
       if (!now) put(null, room(), true);
       if (now!.layerId !== null && now!.layerId !== id) put(null, newWriting(now!.from, now!.to), true); // another layer, the same time
@@ -94,8 +115,18 @@ export function keepWritings(host: WritingsHost): Writings {
     again: () => {
       const mode = host.mode(), motion = host.motion(), p = host.project();
       if (!mode) return host.changed();
-      if (host.speed() !== 'fit') { if (own && own.after === p) alone(own.before, own.id, own.s, own.at, own.w, true); return host.changed(); }
       const l = now && layingIn(p, now);
+      if (host.speed() !== 'fit') {
+        if (l && (mode === 'pop' || l.mode === 'pop')) {
+          const to = Math.min(MAX_ANIM_FRAMES - 1, endOf(l.from, l.strokes, mode));
+          if (l.mode !== mode || l.to !== to) {
+            const end = host.frame() === l.to, instead = laid === p || own?.after === p;
+            const w = lay(between(l.from, to), now!.layerId!, mode, motion, instead);
+            if (w && end) host.go(w.to); // still where all of it is, to go on writing
+          }
+        } else if (own && own.after === p) alone(own.before, own.id, own.s, own.at, own.w, true);
+        return host.changed();
+      }
       if (!now) put(null, room(), true);
       else if (l && (l.mode !== mode || l.motion !== motion)) lay(now, now.layerId!, mode, motion, laid === p || own?.after === p);
       host.changed();
@@ -126,6 +157,7 @@ export function keepWritings(host: WritingsHost): Writings {
       own = null;
       host.changed();
     },
+    faint: () => (host.mode() === 'travel' && now ? layingIn(host.project(), now)?.strokes.map((s) => s.item) ?? [] : []),
     times: () => last,
   };
 }

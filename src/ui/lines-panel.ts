@@ -13,6 +13,11 @@ export interface LinesHost {
   setMotion(m: TraceMotion): void;
   speed(): LineSpeed;
   setSpeed(s: LineSpeed): void;
+  /** Letters that pop up: a new one every so many frames. */
+  pace(): number;
+  setPace(n: number): void;
+  /** Frames a second. */
+  fps(): number;
   /** When each point of the last moving line came (ms): 'My hand' moves like it in the preview. */
   times(): number[] | undefined;
   /** Where the writing starts and ends when lines are fitted (`at`: the frame shown); null: they aren't. */
@@ -28,9 +33,13 @@ const SPEEDS: Record<LineSpeed, string> = { mine: 'As I drew it', slow: 'Half', 
 const NOTES: Record<TraceMode, string> = {
   draw: 'Draw a line, then press play. Your next line starts where this one ends.',
   travel: 'Draw a line, then press play: a piece of it runs along your stroke and leaves.',
+  pop: 'Write a word, then press play: its letters show up one by one.',
 };
 
-/** Off, draws itself or travels; how it moves and how fast show once it is on. `refresh`: it was changed somewhere else. */
+/** Frames for each letter that pops up. */
+const PACES = ['1', '2', '3', '4', '6', '8'] as const;
+
+/** Off, draws itself, travels or pops up; how it moves and how fast show once it is on. `refresh`: it was changed somewhere else. */
 export function movingLines(host: LinesHost): { root: HTMLElement; refresh(): void } {
   const root = el('div', 'bp-lines');
   let shown: string | null = null;
@@ -38,14 +47,22 @@ export function movingLines(host: LinesHost): { root: HTMLElement; refresh(): vo
     const mode = host.mode() ?? 'off', key = `${mode} ${host.speed()}`;
     if (key === shown) return;
     shown = key;
-    root.replaceChildren(segment(['off', 'draw', 'travel'], { off: 'Off', draw: 'Draws itself', travel: 'Travels' }, mode, (v) => { host.setMode(v === 'off' ? null : v); refresh(); }));
+    root.replaceChildren(segment(['off', 'draw', 'travel', 'pop'], { off: 'Off', draw: 'Draws itself', travel: 'Travels', pop: 'Pops up' }, mode, (v) => { host.setMode(v === 'off' ? null : v); refresh(); }));
     if (mode === 'off') return;
-    root.append(
-      ...(host.speed() === 'fit' ? [] : [el('p', 'bp-note', NOTES[mode])]), motionPreview(host),
+    const fit = host.speed() === 'fit', to = (s: LineSpeed) => { host.setSpeed(s); refresh(); };
+    root.append(...(fit ? [] : [el('p', 'bp-note', NOTES[mode])]), motionPreview(host));
+    if (mode === 'pop') {
+      const names = { ...Object.fromEntries(PACES.map((n) => [n, n])), fit: SPEEDS.fit } as Record<(typeof PACES)[number] | 'fit', string>;
+      root.append(el('div', 'bp-sub', 'Frames for each letter'), chips([...PACES, 'fit'] as const, names, fit ? 'fit' : (String(host.pace()) as (typeof PACES)[number]), (n) => {
+        if (n === 'fit') return to('fit');
+        host.setPace(+n);
+        if (fit) to('mine');
+      }));
+    } else root.append(
       el('div', 'bp-sub', 'Motion'), chips(TRACE_MOTIONS, MOTIONS, host.motion(), host.setMotion),
-      el('div', 'bp-sub', 'Speed'), chips(['mine', 'slow', 'fast', 'whole', 'fit'] as const, SPEEDS, host.speed(), (s) => { host.setSpeed(s); refresh(); }),
-      ...(host.speed() === 'fit' ? [spanBar(host)] : []),
+      el('div', 'bp-sub', 'Speed'), chips(['mine', 'slow', 'fast', 'whole', 'fit'] as const, SPEEDS, host.speed(), to),
     );
+    if (fit) root.append(spanBar(host));
   };
   refresh();
   return { root, refresh };
@@ -106,7 +123,7 @@ function spanBar(host: LinesHost): HTMLElement {
   return root;
 }
 
-/** A line drawing itself (or travelling) over and over with the motion picked; 'My hand' moves like the last line drawn. */
+/** A word popping up, or a line drawing itself (or travelling), over and over with the motion picked; 'My hand' moves like the last line drawn. */
 function motionPreview(host: LinesHost): HTMLCanvasElement {
   const W = 232, H = 44, k = window.devicePixelRatio || 1, c = el('canvas', 'bp-preview');
   c.width = W * k; c.height = H * k;
@@ -118,8 +135,17 @@ function motionPreview(host: LinesHost): HTMLCanvasElement {
     return (i < 0 ? t.length - 1 : i) / (t.length - 1);
   };
   const y = (x: number) => H / 2 + Math.sin(x * Math.PI * 3) * 13;
+  const word = [...'hello'], font = `600 30px ${getComputedStyle(document.body).fontFamily}`;
+  /** The word as far as it is after `t` seconds, at the pace it will have. */
+  const letters = (t: number) => {
+    const s = host.span(), every = s ? 0.3 : host.pace() / host.fps(), up = Math.floor((t % (every * word.length + 0.8)) / every);
+    g.font = font; g.fillStyle = ink; g.textBaseline = 'middle';
+    let x = (W - g.measureText('hello').width) / 2;
+    word.forEach((l, i) => { g.globalAlpha = i <= up ? 1 : 0.15; g.fillText(l, x, H / 2 + 1); x += g.measureText(l).width; });
+  };
   const tick = (now: number) => {
     if (!c.isConnected) return;
+    if (host.mode() === 'pop') { g.setTransform(k, 0, 0, k, 0, 0); g.clearRect(0, 0, W, H); letters(now / 1000); g.globalAlpha = 1; requestAnimationFrame(tick); return; }
     const u = Math.min(1, (now % 2000) / 1500), travel = host.mode() === 'travel', m = host.motion();
     const e = m === 'hand' ? hand(u) : ease(m, u);
     const to = travel ? e * 1.3 : e, from = travel ? Math.max(0, to - 0.3) : 0;

@@ -13,10 +13,10 @@ const stroke = (id: string, x: number, ms = 500): Written => {
 /** An editor just big enough: a drawing with its undo steps, the frame shown, and how lines move. */
 function desk(speed: LineSpeed = 'fit') {
   const p = createProject({ name: 'a', width: 400, height: 100, background: '#fff' }), id = p.layers[0].id; // 8 fps
-  const s = { steps: [p], at: 0, frame: 0, mode: 'draw' as TraceMode | null, motion: 'hand' as TraceMotion, speed, said: '' };
+  const s = { steps: [p], at: 0, frame: 0, mode: 'draw' as TraceMode | null, motion: 'hand' as TraceMotion, speed, pace: 2, said: '' };
   const full = () => s.steps[s.at];
   const w = keepWritings({
-    project: full, frame: () => s.frame, mode: () => s.mode, motion: () => s.motion, speed: () => s.speed, setSpeed: (x) => { s.speed = x; },
+    project: full, frame: () => s.frame, mode: () => s.mode, motion: () => s.motion, speed: () => s.speed, setSpeed: (x) => { s.speed = x; }, pace: () => s.pace,
     commit: (next, instead) => { if (instead) s.at--; s.steps = [...s.steps.slice(0, s.at + 1), next]; s.at++; }, go: (f) => { s.frame = f; }, say: (m) => { s.said = m; }, changed: () => {},
   });
   const go = (by: number) => { s.at += by; w.undone(); };
@@ -104,5 +104,81 @@ describe('writings while drawing', () => {
     d.w.again(); d.w.add(d.id, stroke('a', 0));
     d.s.mode = null;
     expect(d.w.shown()).toEqual([]);
+  });
+});
+
+test('lines that travel leave a faint word to go on from; lines that stay need none', () => {
+  const d = desk(), seen = () => d.w.faint().map((x) => x.id);
+  d.s.mode = 'travel'; d.w.again();
+  expect(seen()).toEqual([]);
+  d.w.add(d.id, stroke('a', 0)); d.w.add(d.id, stroke('b', 300));
+  expect(seen()).toEqual(['a', 'b']);
+  d.undo();
+  expect(seen()).toEqual(['a']);
+  d.s.mode = 'draw'; d.w.again();
+  expect(seen()).toEqual([]);
+});
+
+describe('letters that pop up', () => {
+  const up = (d: ReturnType<typeof desk>) => d.frames().map((f) => f.map((x) => x.id).join(''));
+  const pop = (pace = 2) => { const d = desk('mine'); d.s.mode = 'pop'; d.s.pace = pace; return d; };
+
+  test('a new letter every so many frames, one undo step each; you stay where all of them are', () => {
+    const d = pop();
+    for (const x of ['a', 'b', 'c']) d.w.add(d.id, stroke(x, x.charCodeAt(0) * 200, 900));
+    expect(up(d)).toEqual(['a', 'a', 'ab', 'ab', 'abc', 'abc']);
+    expect([d.s.at, d.s.frame]).toEqual([3, 5]);
+    d.undo(); d.s.frame = 3;
+    d.w.add(d.id, stroke('d', 900));
+    expect(up(d)).toEqual(['a', 'a', 'ab', 'ab', 'abd', 'abd']);
+  });
+  test('a stroke that belongs to the last letter comes with it', () => {
+    const d = pop();
+    d.w.add(d.id, stroke('a', 0)); d.w.add(d.id, stroke('b', 300)); d.w.add(d.id, stroke('c', 350));
+    expect(up(d)).toEqual(['a', 'a', 'abc', 'abc']);
+    expect(d.s.frame).toBe(3);
+  });
+  test('another pace lays the word again, in place of the last step', () => {
+    const d = pop();
+    d.w.add(d.id, stroke('a', 0)); d.w.add(d.id, stroke('b', 300));
+    d.s.pace = 1; d.w.again();
+    expect(up(d).slice(0, 2)).toEqual(['a', 'ab']);
+    expect(d.w.shown()).toMatchObject([{ w: { from: 0, to: 1 } }]);
+    expect(d.s.at).toBe(2);
+  });
+  test('after another pace you are still at the end of the word, and the next letter goes on with it', () => {
+    const d = pop();
+    d.w.add(d.id, stroke('a', 0)); d.w.add(d.id, stroke('b', 300));
+    d.s.pace = 3; d.w.again();
+    expect(d.s.frame).toBe(5);
+    d.w.add(d.id, stroke('c', 600));
+    expect(up(d)).toEqual(['a', 'a', 'a', 'ab', 'ab', 'ab', 'abc', 'abc', 'abc']);
+    d.s.frame = 1; d.s.pace = 1; d.w.again();
+    expect(d.s.frame).toBe(1); // (looking at another frame, you stay there)
+  });
+  test('on another frame a new word begins, and the first one stays as it is', () => {
+    const d = pop();
+    d.w.add(d.id, stroke('a', 0)); d.w.add(d.id, stroke('b', 300));
+    d.s.frame = 1;
+    d.w.add(d.id, stroke('c', 600));
+    expect(up(d)).toEqual(['a', 'ac', 'abc', 'abc']);
+    expect(d.w.shown()).toMatchObject([{ w: { from: 0, to: 3 } }, { w: { from: 1, to: 2 }, on: true }]);
+  });
+  test('moving its end fits the letters in evenly', () => {
+    const d = pop();
+    d.w.add(d.id, stroke('a', 0)); d.w.add(d.id, stroke('b', 300));
+    d.w.move(d.w.shown()[0].w, 0, 7);
+    expect(d.s.speed).toBe('fit');
+    expect(up(d)).toEqual(['a', 'a', 'a', 'a', 'ab', 'ab', 'ab', 'ab']);
+  });
+  test('a word that drew itself pops up instead, and draws itself again as fast as it was written', () => {
+    const d = desk('mine');
+    d.w.add(d.id, stroke('a', 0)); d.w.add(d.id, stroke('b', 300));
+    const drawn = d.frames().length;
+    d.s.mode = 'pop'; d.w.again();
+    expect(up(d).slice(0, 4)).toEqual(['a', 'a', 'ab', 'ab']);
+    d.s.mode = 'draw'; d.w.again();
+    expect(d.w.shown()).toMatchObject([{ w: { from: 0, to: drawn - 1 } }]);
+    expect(d.frames().map((f) => f.length)).toEqual([1, 1, 1, 2, 2, 2, 2]);
   });
 });

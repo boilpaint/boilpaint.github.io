@@ -1,5 +1,6 @@
 import { frameCount, isAnimated, MAX_ANIM_FRAMES, setAnimated } from './anim';
 import { isHeld, tidy, withCount } from './cels';
+import { lettersOf } from './letters';
 import { cutStroke, ease, indexAt, PIECE, valueAt, type TraceMode, type TraceMotion } from './trace';
 import type { DrawingLayer, Item, Project, StrokeItem } from './types';
 
@@ -75,6 +76,10 @@ function part(g: Leg, from: number, to: number): StrokeItem | null {
 
 /** What shows on each of `n` frames: for each stroke its part, or null. */
 function shown(legs: Leg[], n: number, mode: TraceMode, motion: TraceMotion): (StrokeItem | null)[][] {
+  if (mode === 'pop') { // whole letters, evenly from the first frame on
+    const of = lettersOf(legs.map((g) => g.it)), many = Math.max(...of) + 1;
+    return Array.from({ length: n }, (_, i) => { const up = Math.ceil(((i + 1) * many) / n); return legs.map((g, k) => (of[k] < up ? g.it : null)); });
+  }
   const hand = motion === 'hand', sum = (f: (g: Leg) => number) => legs.reduce((s, g) => s + f(g), 0);
   const T = sum((g) => g.ms), L = sum((g) => g.len);
   /** How far along all of the strokes the line is after `u` (0..1) of the time. */
@@ -146,8 +151,9 @@ export function layWriting(p: Project, id: string, w: Writing, mode: TraceMode, 
   const legs = strokes.map(legOf), whole = strokes.map((s) => s.item);
   const frames = rest.slice(), hold = held.slice(), split: number[] = [], pieces: Item[][] = [];
   const key = (f: number) => { if (held[f]) split.push(f); hold[f] = false; };
-  shown(legs, to - from + 1, mode, motion).forEach((parts, i) => {
+  shown(legs, to - from + 1, mode, motion).forEach((parts, i, all) => {
     const f = from + i;
+    if (mode === 'pop' && i > 0 && held[f] && parts.every((x, k) => x === all[i - 1][k])) { frames[f] = frames[f - 1]; pieces[f] = pieces[f - 1]; return; } // no new letter: it holds
     key(f);
     parts.forEach((x, k) => { if (x) pieceOf.set(x, strokes[k].item.id); });
     frames[f] = put(f, parts);

@@ -184,11 +184,14 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
   let trace: TraceMode | null = null, traceSpeed: LineSpeed = 'mine';
   const MOTION_KEY = 'boilpaint.linemotion.v1';
   let traceMotion: TraceMotion = TRACE_MOTIONS.find((m) => m === safeStorage()?.getItem(MOTION_KEY)) ?? 'hand';
+  const faintLines = new WeakMap<StrokeItem, Path2D>();
+  const PACE_KEY = 'boilpaint.letterpace.v1';
+  let letterPace = Math.max(1, Math.min(12, Math.round(Number(safeStorage()?.getItem(PACE_KEY)) || 2)));
   const writings = keepWritings({
-    project: () => full, frame: () => cur, mode: () => trace, motion: () => traceMotion, speed: () => traceSpeed, setSpeed: (s) => { traceSpeed = s; },
+    project: () => full, frame: () => cur, mode: () => trace, motion: () => traceMotion, speed: () => traceSpeed, setSpeed: (s) => { traceSpeed = s; }, pace: () => letterPace,
     commit: (next, instead) => { if (instead) history.undo(); commitFull(next, undefined, false); }, // (later keyframes have the finished lines already)
     go: (f) => goFrame(f), say: (msg) => say(msg),
-    changed: () => { timeline.refresh(); if (studioOn) studio?.refreshTool(); },
+    changed: () => { overlayDirty = true; timeline.refresh(); if (studioOn) studio?.refreshTool(); },
   });
   let peelBtn: HTMLButtonElement | null = null; // shows while the layer you're on has masking tape on this frame
   /** Shows "Peel tape" when there is masking tape on the layer and frame you're on (not while playing). */
@@ -1150,7 +1153,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
   function setTrace(m: TraceMode | null): void {
     trace = m;
     tracePill.hidden = !m;
-    tracePill.textContent = `${m === 'travel' ? 'Lines travel' : 'Lines draw themselves'}  ✕`;
+    tracePill.textContent = `${m === 'travel' ? 'Lines travel' : m === 'pop' ? 'Letters pop up' : 'Lines draw themselves'}  ✕`;
     if (m && !isBrush(tool)) setTool(lastBrush);
     if (studioOn) studio?.refreshTool(); // its panel says so too
   }
@@ -1160,6 +1163,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     mode: () => trace, setMode: (m) => { setTrace(m); again(); },
     motion: () => traceMotion, setMotion: (m) => { traceMotion = m; remember(MOTION_KEY, m); again(); },
     speed: () => traceSpeed, setSpeed: (s) => { traceSpeed = s; again(); },
+    pace: () => letterPace, setPace: (n) => { letterPace = n; remember(PACE_KEY, String(n)); again(); }, fps: () => animOf(full).fps,
     times: () => writings.times(),
     span: () => { const w = writings.current(); return w && { from: w.from, to: w.to, count: frameCount(full), at: cur, fps: animOf(full).fps }; },
     setSpan: (from, to) => { const w = writings.current(); if (w && !exporting) writings.move(w, from, to); },
@@ -2170,6 +2174,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
       ctx.drawImage(stickerGhost(moving), 0, 0, moving.w, moving.h);
       ctx.restore();
     }
+    drawFaint(ctx);
     settling.draw((still) => still.draw(ctx)); // ink that is being finished
     if (live?.kind === 'stroke' || live?.kind === 'erase') drawInk(ctx, live, live.predicted);
     else if (live?.kind === 'shape') drawInk(ctx, live);
@@ -2199,6 +2204,23 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     }
     sel.draw(ctx);
     placeBar();
+  }
+
+  /** The word written so far, where its lines travel and are gone again: something to go on from. */
+  function drawFaint(ctx: OffscreenCanvasRenderingContext2D): void {
+    if (trace !== 'travel' || playing || !isBrush(tool)) return;
+    const lines = writings.faint();
+    if (!lines.length) return;
+    ctx.save();
+    ctx.setTransform(...viewMatrix(view));
+    ctx.globalAlpha = 0.2; ctx.lineCap = ctx.lineJoin = 'round';
+    for (const it of lines) {
+      let line = faintLines.get(it);
+      if (!line) { faintLines.set(it, line = new Path2D()); for (let i = 0; i < it.points.length; i += 2) line.lineTo(it.points[i], it.points[i + 1]); if (it.points.length === 2) line.lineTo(it.points[0] + 0.1, it.points[1]); }
+      ctx.lineWidth = Math.max(1, it.size); ctx.strokeStyle = it.color;
+      ctx.stroke(line);
+    }
+    ctx.restore();
   }
 
   /** Ink on its way, over the picture. `color`: what a loop is filled with. */
