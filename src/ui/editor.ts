@@ -60,6 +60,7 @@ import { TRACE_MOTIONS, type TraceMode, type TraceMotion } from '../model/trace'
 import { openExportDialog } from './export-dialog';
 import { Popover } from './popover';
 import { SelectionOverlay } from './selection';
+import { FLIP, buildFlips, rightDoes, stacks, type NewFrame } from './flips';
 import { LINKED, FRAME_TAGS, TAG_COLORS, buildTimeline } from './timeline';
 import { followersOf, keepLinks, linkedCopy, linksAt, unlink } from '../model/links';
 import { looksReady, withoutLooks } from '../render/small';
@@ -103,6 +104,7 @@ export interface EditorDeps {
 const TOOL_KEY = 'boilpaint.tool.v1';
 const LAYOUT_KEY = 'boilpaint.layout.v1'; // 'simple' (rail + palette), 'compact' (one slim sidebar) or 'studio' (two sidebars)
 const UI_SCALE_KEY = 'boilpaint.uiscale.v1';
+const FLIPS_KEY = 'boilpaint.flips.v1'; // '0': no big frame buttons on the canvas
 const HAND_KEY = 'boilpaint.hand.v1'; // 'left': tools on the right, colors on the left
 const FIT_MARGIN_PX = 13; // CSS px between the drawing and the panels around it
 /** Less room than this between the panels, and the small frame bar goes under them. */
@@ -295,6 +297,15 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
   };
   const stepLabel = el('span', 'bp-framestep-n');
   stepper.append(stepBtn('back', 'Previous frame', -1), stepLabel, stepBtn('forward', 'Next frame', 1));
+  // Two big ones by the hand that doesn't draw take its place, unless they are switched off (View).
+  let flipsOn = safeStorage()?.getItem(FLIPS_KEY) !== '0', lastAdd: NewFrame | null = null; // how the last frame was added
+  const flips = buildFlips(stage, {
+    step: (by) => goFrame(cur + by),
+    add: addNext,
+    every: () => Math.max(70, (animHold(animOf(full)) * 1000) / 24),
+    busy: () => !!live || exporting || touchIds.size > 0 || performance.now() < tracker.penActiveUntil(),
+  });
+  flips.root.hidden = true;
 
   const COPY_LAYER_KEY = 'boilpaint.copylayer.v1';
   let copyOnlyLayer = safeStorage()?.getItem(COPY_LAYER_KEY) === '1';
@@ -411,7 +422,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
   tracePill.addEventListener('click', () => { popover.close(); setTrace(null); timeline.refresh(); });
   topBar.left.after(tracePill);
   topBar.right.before(peelBtn);
-  shell.append(stage, stepper, top, rail.root, palette.root, frameBar, timeline.root, bar, toast, unfocusBtn);
+  shell.append(stage, stepper, flips.root, top, rail.root, palette.root, frameBar, timeline.root, bar, toast, unfocusBtn);
   shell.classList.toggle('bp-animview', animView);
   shell.style.setProperty('--bp-ui', String(uiScale / 100));
   root.appendChild(shell);
@@ -703,20 +714,31 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     if (active?.kind !== 'drawing' && !full.layers.some(isAnimated)) { say('Pick a drawing layer to animate'); return; }
     const one = copy && onlyLayer && active?.kind === 'drawing' ? full.activeLayerId : undefined; // a picture layer on top: copy all
     endSelection(true);
+    lastAdd = copy ? 'copy' : 'new';
     // The new frame goes on showing the drawing before it, until you draw on it (or stays blank, in the old way).
     commitFull(copy ? insertFrame(full, cur, true, full.activeLayerId, one) : newOnHeld ? insertHold(full, cur, full.activeLayerId) : insertFrame(full, cur, false, full.activeLayerId));
     goFrame(cur + 1);
     if (frameCount(full) === 2 && !copy) say(newOnHeld ? 'Frame 2 — draw on it to make a keyframe' : 'Frame 2 — the layer you draw on is now animated');
   }
+  /** The drawing on frame f of the layer you are on is a linked copy. */
+  const followsAt = (f: number): boolean => { const l = getLayer(full, full.activeLayerId); return l?.kind === 'drawing' && linksAt(l, f).from !== null; };
+  /** One frame more after this one, the last, made the way the one before it was. */
+  function addNext(kind: NewFrame): void {
+    const l = getLayer(full, full.activeLayerId);
+    if (kind !== 'link' || l?.kind !== 'drawing') { addFrame(kind === 'copy', copyOnlyLayer); return; }
+    const q = isAnimated(l) && runAt(l, cur).start === cur ? full : insertHold(full, cur, l.id);
+    addLinked(l.id, q === full ? cur : cur + 1, q);
+  }
   /** A linked copy of the drawing you see (or of the last one before this empty frame): here, or on the next frame. */
-  function addLinked(id = full.activeLayerId, f = cur): void {
+  function addLinked(id = full.activeLayerId, f = cur, q = full): void {
     stopPlay();
     endSelection(true);
-    const l = getLayer(full, id);
+    const l = getLayer(q, id);
     if (l?.kind !== 'drawing') { say('Pick a drawing layer first'); return; }
-    const r = linkedCopy(full, l.id, f);
+    const r = linkedCopy(q, l.id, f);
     if (!r) { say(frameCount(full) >= MAX_ANIM_FRAMES ? `Frame limit reached (${MAX_ANIM_FRAMES})` : 'Draw something first'); return; }
     const src = linksAt(getLayer(r.project, l.id) as DrawingLayer, r.frame).from!;
+    lastAdd = 'link';
     commitFull(r.project);
     goFrame(r.frame);
     say(`Frame ${r.frame + 1} follows frame ${src + 1}: draw on it freely`);
@@ -724,9 +746,12 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
   let lastFramesKey = '';
   function refreshFrames(): void {
     const n = frameCount(full);
-    const wasHidden = stepper.hidden;
-    stepper.hidden = n < 2 || playing || animView; // (the timeline has its own)
+    const wasHidden = stepper.hidden, flipless = n < 2 || playing || !flipsOn;
+    stepper.hidden = n < 2 || playing || animView || flipsOn; // (the timeline has its own)
     stepLabel.textContent = `${cur + 1} / ${n}`;
+    if (flips.root.hidden && !flipless) requestAnimationFrame(() => { if (!closed) placeStepper(); });
+    flips.root.hidden = flipless;
+    if (!flipless) flips.refresh(cur, rightDoes({ cur, count: n, max: MAX_ANIM_FRAMES, clip: full.layers.some((l) => l.kind === 'video'), kind: lastAdd ?? (followsAt(cur) ? 'link' : 'new') }), animView && !focus ? '' : `${cur + 1} / ${n}`);
     if (wasHidden !== stepper.hidden) requestAnimationFrame(() => { if (fitted) setView(fit()); else placeStepper(); }); // after setup; make room
     setIcon(playBtn, playing ? 'pause' : 'play', playing ? 'Pause' : 'Play');
     playBtn.disabled = !canPlay();
@@ -1323,6 +1348,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
         },
         buttonSize: () => uiScale, setButtonSize: (v) => { setUiScale(v); open(); },
         leftHanded: () => leftHanded, setLeftHanded: setHand,
+        flips: () => flipsOn, setFlips: (on) => { flipsOn = on; remember(FLIPS_KEY, on ? '1' : '0'); refreshFrames(); refit(); },
       });
     };
     open();
@@ -1333,6 +1359,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     focus = on;
     shell.classList.toggle('bp-focus', on);
     refit();
+    refreshFrames();
   }
   unfocusBtn.addEventListener('click', () => setFocus(false));
   const layersCtx: LayersCtx = {
@@ -2472,8 +2499,17 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
 
   /** The frame stepper sits centered over the free canvas area, above the frame bar and its tab. */
   function placeStepper(): void {
+    const { s, l, r, bottom } = freeArea(), z = uiScale / 100;
+    if (!flips.root.hidden) {
+      const small = (r - l) / z < DOCK_UNDER, side = `${(leftHanded ? s.width - r : l) / z + FLIP.gap}px`;
+      const beside = !lastFit ? 0 : leftHanded ? r - (lastFit.tx + p.width * lastFit.scale) / dpr : lastFit.tx / dpr - l;
+      flips.root.style.left = leftHanded ? '' : side;
+      flips.root.style.right = leftHanded ? side : '';
+      flips.root.style.bottom = `${bottom / z + FLIP.gap}px`;
+      flips.root.classList.toggle('small', small);
+      flips.root.classList.toggle('stack', stacks(beside / z, small ? FLIP.small : FLIP.size));
+    }
     if (stepper.hidden) return;
-    const { l, r, bottom } = freeArea(), z = uiScale / 100;
     stepper.style.left = `${(l + r) / 2 / z}px`;
     stepper.style.bottom = `${bottom / z + STEPPER_ROOM - 40}px`;
   }

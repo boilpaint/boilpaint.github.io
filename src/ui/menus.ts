@@ -139,6 +139,9 @@ export interface ViewHost {
   setButtonSize(v: number): void;
   leftHanded(): boolean;
   setLeftHanded(on: boolean): void;
+  /** The two big buttons on the canvas: frame before, next frame. */
+  flips(): boolean;
+  setFlips(on: boolean): void;
 }
 
 export function viewMenu(host: ViewHost): Menu {
@@ -154,7 +157,8 @@ export function viewMenu(host: ViewHost): Menu {
         face.style.background = `linear-gradient(90deg, ${SCHEMES[id].bg} calc(100% - 14px), ${SCHEMES[id].accent} 0)`;
         return face;
       }, host.scheme(), (id) => { host.setScheme(id); m.refresh(); })),
-      group(size.row, wide('Drawing hand', segment(['left', 'right'] as const, { left: 'Left', right: 'Right' }, host.leftHanded() ? 'left' : 'right', (v) => host.setLeftHanded(v === 'left')))),
+      group(size.row, wide('Drawing hand', segment(['left', 'right'] as const, { left: 'Left', right: 'Right' }, host.leftHanded() ? 'left' : 'right', (v) => host.setLeftHanded(v === 'left'))),
+        switchRow('Big frame buttons', host.flips(), host.setFlips)),
     ];
   });
   return m;

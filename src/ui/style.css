@@ -403,6 +403,19 @@ label.bp-line { cursor: pointer; }
 /* the frame you are on, under the drawing */
 .bp-framestep { position: absolute; z-index: 3; transform: translateX(-50%); }
 .bp-framestep-n { min-width: 54px; font-weight: 600; font-variant-numeric: tabular-nums; text-align: center; }
+/* frame before and next frame, big, by the hand that doesn't draw. See-through, and the pen goes straight through (ui/flips.ts reads the presses) */
+.bp-flips { position: absolute; z-index: 2; display: grid; justify-items: center; gap: var(--bp-g1); opacity: .75; pointer-events: none; transition: opacity .2s; }
+.bp-flips.quiet { opacity: .2; }
+.bp-flips-row { display: flex; gap: var(--bp-g2); }
+.bp-flips.stack .bp-flips-row { flex-direction: column; }
+.bp-flip { display: flex; align-items: center; justify-content: center; width: 64px; height: 64px; padding: 0; border: 0; border-radius: var(--bp-r); background: color-mix(in srgb, var(--bp-panel) 80%, transparent); color: var(--bp-ink); }
+.bp-flip svg { flex: none; width: 32px; height: 32px; }
+.bp-flip svg + svg { width: 24px; height: 24px; margin-left: -4px; } /* a plus, and what the new frame has from this one */
+.bp-flip.on { background: var(--bp-fill-3); }
+.bp-flips-n { padding: 0 8px; border-radius: var(--bp-r-in); background: color-mix(in srgb, var(--bp-panel) 80%, transparent); font-weight: 600; font-variant-numeric: tabular-nums; }
+.bp-flips.small .bp-flip { width: 48px; height: 48px; }
+.bp-flips.small .bp-flip svg { width: 24px; height: 24px; }
+.bp-flips.small .bp-flip svg + svg { width: 16px; height: 16px; }
 /* a menu's pictures to pick from, four to a line */
 .bp-tiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: var(--bp-g1); }
 .bp-tiles > button { padding: 4px 0; background: none; }
@@ -667,7 +680,7 @@ label.bp-line { cursor: pointer; }
 .bp-bars.draws { touch-action: none; cursor: crosshair; }
 
 /* ---- button size (the Layout menu's slider): everything around the canvas scales together ---- */
-.bp-topbar, .bp-rail, .bp-palette, .bp-side, .bp-compact, .bp-framebar, .bp-framestep, .bp-unfocus, .bp-toast, .bp-popover { zoom: var(--bp-ui, 1); }
+.bp-topbar, .bp-rail, .bp-palette, .bp-side, .bp-compact, .bp-framebar, .bp-framestep, .bp-flips, .bp-unfocus, .bp-toast, .bp-popover { zoom: var(--bp-ui, 1); }
 /* ---- the timeline: a row of buttons, then the frames and the layers ---- */
 .bp-timeline { display: none; }
 .bp-animview .bp-timeline {
