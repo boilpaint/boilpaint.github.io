@@ -46,8 +46,20 @@ function getWax(): OffscreenCanvas {
   }));
 }
 
+/**
+ * `on` while a small picture is painted (a layer's, a frame's). What can't be told apart there (single bristles, fibres,
+ * specks) is left out, and the processor paints it: edges come out a hair different from the graphics chip's, which only
+ * matters at the drawing's own size.
+ */
+export const sketch = { on: false };
+
 const scratches = new Map<string, OffscreenCanvas>();
-function scratch(name: string, w: number, h: number): OffscreenCanvas {
+/**
+ * The scratch canvas called `what`, at least w x h. Small pieces have canvases of their own: drawing from a canvas and
+ * then on it again copies all of it, so they would pay for the biggest piece there ever was.
+ */
+function scratch(what: string, w: number, h: number): OffscreenCanvas {
+  const name = w <= 512 && h <= 512 && w * h <= 1e5 ? `${what} small` : what;
   let c = scratches.get(name);
   if (!c) { c = new OffscreenCanvas(w, h); scratches.set(name, c); }
   else if (c.width < w || c.height < h) { c.width = Math.max(c.width, w); c.height = Math.max(c.height, h); }

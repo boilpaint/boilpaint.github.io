@@ -112,14 +112,15 @@ function makePiece(members: StrokeItem[], cuts: EraseItem[][], ox: number, oy: n
   // The piece (white rim showing) and its colored face, a little smaller; then the middle hole the same way.
   const raw = can('torn-raw', W, H);
   sweep(raw.getContext('2d')!, members, cuts, ox, oy, 0, assets);
-  const paper = can('torn-paper', W, H), face = can('torn-face', W, H);
-  tear(raw, W, H, ox, oy, rough, 0.38, seed, [[paper, 0.45]]);
-  tear(raw, W, H, ox, oy, rough, 0.6, seed + 3, [[face, 0.62]]); // the colored face tears on its own line: an uneven white rim
-  const holeRim = can('torn-holerim', W, H), holeFace = can('torn-holeface', W, H);
-  const rawH = can('torn-raw', W, H);
+  const rawH = can('torn-raw-hole', W, H);
   sweep(rawH.getContext('2d')!, members, cuts, ox, oy, band, assets);
-  tear(rawH, W, H, ox, oy, rough, 0.6, seed + 7, [[holeFace, 0.38]]);
-  tear(rawH, W, H, ox, oy, rough, 0.38, seed + 11, [[holeRim, 0.55]]);
+  const paper = can('torn-paper', W, H), face = can('torn-face', W, H), holeRim = can('torn-holerim', W, H), holeFace = can('torn-holeface', W, H);
+  tear([{ of: raw, blur: rough }, { of: rawH, blur: rough }], W, H, ox, oy, [
+    { from: 0, to: paper, amp: 0.38, seed, at: 0.45 },
+    { from: 0, to: face, amp: 0.6, seed: seed + 3, at: 0.62 }, // the colored face tears on its own line: an uneven white rim
+    { from: 1, to: holeFace, amp: 0.6, seed: seed + 7, at: 0.38 },
+    { from: 1, to: holeRim, amp: 0.38, seed: seed + 11, at: 0.55 },
+  ]);
 
   const edge = new OffscreenCanvas(W, H);
   const o = edge.getContext('2d')!;

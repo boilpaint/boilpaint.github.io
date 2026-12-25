@@ -3,7 +3,7 @@ import { roughenLoop, simplifyPolyline } from '../model/mixed-media';
 import { mulberry32 } from '../model/rng';
 import { RETHROW, cellHash, scatterAlong, scatterInside, strung, type Bit, type Lay } from '../model/scatter';
 import type { Bits, MaterialBrush, StrokeItem } from '../model/types';
-import { layered, pointsBounds, pressurePath, strokePath, type Bounds, type Ctx } from './brushes';
+import { layered, pointsBounds, pressurePath, sketch, strokePath, type Bounds, type Ctx } from './brushes';
 import { live } from './mixed';
 import { SHAPES, piece, type PieceKind, type RGB, type Sprite } from './pieces';
 import { layPaint, type Paint } from './relief';
@@ -36,6 +36,9 @@ function palette(it: StrokeItem, b: Bits): RGB[] {
   }
   return around(it.color);
 }
+
+/** How wide a brush of size S shows on a small picture, px; at the drawing's own size, endless. */
+const sketched = (ctx: Ctx, S: number): number => { if (!sketch.on) return Infinity; const t = ctx.getTransform(); return S * Math.hypot(t.a, t.b); };
 
 // ---- loose pieces ----
 
@@ -235,7 +238,9 @@ function drawBrushed(ctx: Ctx, it: StrokeItem): void {
   const o: Bristles = finger
     ? { n: Math.max(5, Math.min(11, Math.round(S / 4))), size: S, seed, start: 0.12, end: 0.55, rough: 0.8, thin: 0.62, edge: 1.5 }
     : { n: Math.max(6, Math.min(26, Math.round(S / 3))), size: S, seed, start: 0.22, end: 0.85, rough: 1, thin: 0.12, edge: 0.7 };
-  const step = Math.max(1.5, S * 0.06), look: Omit<Paint, 'shape' | 'surface'> = {
+  const wide = sketched(ctx, S);
+  o.n = Math.max(3, Math.min(o.n, Math.round(wide * 1.5)));
+  const step = Math.max(1.5, S * 0.06, (S * 0.6) / wide), look: Omit<Paint, 'shape' | 'surface'> = {
     color: rgb(it.color), ...two, round: finger ? [S * 0.1 * thick, S * 0.04] : [S * 0.08 * thick, S * 0.03], ridge: S * (finger ? 0.034 : 0.05) * thick, smooth: S * (finger ? 0.024 : 0.016),
     gloss: finger ? 0.5 : 0.62, sharp: finger ? 16 : 26, shadow: S * 0.035 * thick,
   };
@@ -283,7 +288,7 @@ function fingerprint(g: Ctx, p: readonly number[], S: number, surface: boolean):
 function drawBead(ctx: Ctx, it: StrokeItem): void {
   const S = it.size, b = bitsOf(it), seed = reseed(it.seed, it.lay), glue = it.brush === 'glue', p = wetPoints(it, 0.02);
   const main = b.colors === 'own' ? palette(it, b)[0] : rgb(it.color), thick = glue ? 1 : 0.4 + b.amount / 80;
-  const t = it.closed ? null : trail(p, Math.max(1, S * 0.07), S * 0.3), pts: number[] = [], w: number[] = [];
+  const t = it.closed ? null : trail(p, Math.max(1, S * 0.07, (S * 0.6) / sketched(ctx, S)), S * 0.3), pts: number[] = [], w: number[] = [];
   if (t) for (let i = 0; i < t.n; i++) {
     pts.push(t.x[i], t.y[i]);
     const ends = Math.max(0, 1 - Math.min(i, t.n - 1 - i) * t.step / S) * 0.2; // a blob where it starts and stops
@@ -339,8 +344,9 @@ function glitter(colors: readonly RGB[], rainbow: boolean, amount: number): Offs
 
 interface Splat { x: number; y: number; r: number; seed: number }
 /** One splash: a wobbly pool, drops thrown off it, and some with tails pointing back. */
-function splash(g: Ctx, s: Splat): void {
-  const rnd = mulberry32(s.seed), n = 26, wob: number[] = [];
+/** `fine`: with the drops it throws far off; without them the pool is that much bigger. */
+function splash(g: Ctx, at: Splat, fine = true): void {
+  const s = fine ? at : { ...at, r: at.r * 1.07 }, rnd = mulberry32(s.seed), n = 26, wob: number[] = [];
   for (let i = 0; i < 9; i++) wob.push(rnd());
   g.beginPath();
   for (let i = 0; i <= n; i++) {
@@ -364,8 +370,9 @@ function splash(g: Ctx, s: Splat): void {
     g.ellipse(s.x + c * far, s.y + q * far, r * (1.1 + rnd() * 0.5), r, a, 0, TAU);
     g.fill();
   }
-  const drops = 8 + Math.floor(rnd() * 12);
-  for (let i = 0; i < drops; i++) {
+  if (!fine) return;
+  const many = 8 + Math.floor(rnd() * 12);
+  for (let i = 0; i < many; i++) {
     const a = rnd() < 0.5 ? lean + (rnd() - 0.5) * 1.6 : rnd() * TAU, far = s.r * (1.3 + rnd() * rnd() * 2.2), r = Math.max(0.5, s.r * (0.015 + rnd() * rnd() * 0.09));
     g.beginPath();
     g.ellipse(s.x + Math.cos(a) * far, s.y + Math.sin(a) * far, r * (1 + rnd()), r, a, 0, TAU);
@@ -377,14 +384,15 @@ function drawSplatter(ctx: Ctx, it: StrokeItem): void {
   const S = it.size, b = bitsOf(it), colors = palette(it, b), l = it.lay, thrown = l && l[0] > 0 && l[1] >= RETHROW ? reseed(it.seed, l) : it.seed;
   // Big ones every so often, and a fine spray of specks.
   const gap = S * (1.9 - b.amount * 0.013), pools = it.closed ? scatterInside(it.points, gap * 0.8, thrown, l) : strung(it.points, gap, thrown, l);
-  const specks = it.closed ? scatterInside(it.points, gap * 0.22, thrown + 5, l) : scatterAlong(it.points, S * 0.85, gap * 0.24, thrown + 5, l, undefined, nearBox(ctx, S * 0.5));
+  const wide = sketched(ctx, S), fine = wide > 8; // (its specks and the drops thrown far are too small to see otherwise)
+  const specks = !fine ? [] : it.closed ? scatterInside(it.points, gap * 0.22, thrown + 5, l) : scatterAlong(it.points, S * 0.85, gap * 0.24, thrown + 5, l, undefined, nearBox(ctx, S * 0.5));
   const splats: (Splat & { tone: number })[] = pools.map((q, i) => ({
     x: q.x + (it.closed || i === 0 ? 0 : (q.kind - 0.5) * S * 0.9), y: q.y + (it.closed || i === 0 ? 0 : (q.tone - 0.5) * S * 0.9),
     r: S * (i === 0 && !it.closed ? 0.36 : 0.1 + 0.34 * q.kind * q.tone + 0.08 * q.tone), seed: (thrown + i * 7919) >>> 0, tone: q.tone,
   }));
   const mark = (g: Ctx, only: number) => {
     const seen = shows(g);
-    splats.forEach((s) => { if (seen(s.x, s.y, s.r * 4) && (only < 0 || pick(colors, (s.tone * 7.3) % 1) === colors[only])) splash(g, s); });
+    splats.forEach((s) => { if (seen(s.x, s.y, s.r * 4) && (only < 0 || pick(colors, (s.tone * 7.3) % 1) === colors[only])) splash(g, s, fine); });
     for (const q of specks) {
       if (!seen(q.x, q.y, S * 0.05)) continue;
       if (only >= 0 && pick(colors, (q.kind * 5.7) % 1) !== colors[only]) continue;
@@ -399,7 +407,7 @@ function drawSplatter(ctx: Ctx, it: StrokeItem): void {
   if (b.colors === 'mine') { layPaint(ctx, onDevice(ctx, box), it.opacity, { ...paint, color: colors[0], shape: (g) => mark(g, -1) }, live.area); return; }
   // each color was thrown after the one before
   const list = b.colors === 'two' ? [0, 3] : colors.map((_, i) => i);
-  const share = b.colors === 'two' ? (i: number) => (g: Ctx) => { splats.forEach((s, j) => { if ((s.seed >>> 3) % 2 === (i ? 1 : 0) || j === (i ? 1 : 0)) splash(g, s); }); for (const q of specks) if ((q.kind > 0.5) === !!i) { g.beginPath(); g.arc(q.x, q.y, S * (0.006 + 0.034 * q.tone ** 4), 0, TAU); g.fill(); } } : (i: number) => (g: Ctx) => mark(g, i);
+  const share = b.colors === 'two' ? (i: number) => (g: Ctx) => { splats.forEach((s, j) => { if ((s.seed >>> 3) % 2 === (i ? 1 : 0) || j === (i ? 1 : 0)) splash(g, s, fine); }); for (const q of specks) if ((q.kind > 0.5) === !!i) { g.beginPath(); g.arc(q.x, q.y, S * (0.006 + 0.034 * q.tone ** 4), 0, TAU); g.fill(); } } : (i: number) => (g: Ctx) => mark(g, i);
   list.forEach((c, i) => layPaint(ctx, onDevice(ctx, box), it.opacity, { ...paint, color: colors[c], shape: share(i) }, live.area));
 }
 
@@ -409,7 +417,12 @@ function drawSplatter(ctx: Ctx, it: StrokeItem): void {
 function drawYarn(ctx: Ctx, it: StrokeItem): void {
   const S = it.size, b = bitsOf(it), seed = reseed(it.seed, it.lay), p0 = wetPoints(it, 0.5), p = it.closed ? [...p0, p0[0], p0[1]] : p0;
   const t = trail(p, S * 0.3, S * 0.5), two = b.colors === 'two' ? { color2: rgb(it.color2 ?? '#ffffff') } : {};
+  const wide = sketched(ctx, S), fine = wide > 8, rounds = [[1, 84], [0.8, 128], [0.52, 166], [0.26, 190]] as const;
   const strands = (g: Ctx, surface: boolean) => {
+    if (wide < 4) { // too small for the twist to show: a plain cord
+      for (const [k, h] of surface ? rounds : [[1, 255]] as const) { g.strokeStyle = surface ? `rgb(${h},${two.color2 ? 128 : 0},255)` : '#fff'; strokePath(g, p, S * 0.7 * k, true); }
+      return;
+    }
     const seen = shows(g);
     for (let i = 0; i < t.n; i++) {
       if (!seen(t.x[i], t.y[i], S)) continue;
@@ -419,7 +432,8 @@ function drawYarn(ctx: Ctx, it: StrokeItem): void {
       g.rotate(a);
       if (!surface) { g.beginPath(); g.ellipse(0, 0, L, w, 0, 0, TAU); g.fill(); g.restore(); continue; }
       const mix = i % 2 ? 255 : 0;
-      for (const [k, h] of [[1, 84], [0.8, 128], [0.52, 166], [0.26, 190]] as const) { g.fillStyle = `rgb(${h},${mix},255)`; g.beginPath(); g.ellipse(0, 0, L * (0.7 + 0.3 * k), w * k, 0, 0, TAU); g.fill(); }
+      for (const [k, h] of rounds) { g.fillStyle = `rgb(${h},${mix},255)`; g.beginPath(); g.ellipse(0, 0, L * (0.7 + 0.3 * k), w * k, 0, 0, TAU); g.fill(); }
+      if (!fine) { g.restore(); continue; }
       const rnd = mulberry32((seed + i * 97) >>> 0); // the fibres it is spun from
       g.lineWidth = Math.max(0.4, S * 0.018);
       for (let q = 0; q < 5; q++) { const y = (rnd() - 0.5) * w * 1.5; g.strokeStyle = rnd() < 0.5 ? `rgba(70,${mix},255,.45)` : `rgba(220,${mix},255,.45)`; g.beginPath(); g.moveTo(-L * 0.8, y); g.quadraticCurveTo(0, y + (rnd() - 0.5) * w * 0.6, L * 0.8, y + (rnd() - 0.5) * w * 0.5); g.stroke(); }
@@ -429,6 +443,7 @@ function drawYarn(ctx: Ctx, it: StrokeItem): void {
   layPaint(ctx, onDevice(ctx, pad(boundsOf(p), S * 0.8)), it.opacity, {
     shape: (g) => strands(g, false), surface: (g) => strands(g, true), color: rgb(it.color), ...two, round: [S * 0.2], ridge: S * 0.12, smooth: S * 0.012, gloss: 0.05, sharp: 6, shade: 0.5, shadow: S * 0.12,
   }, live.area);
+  if (!fine) return;
   // loose hairs
   ctx.save();
   ctx.globalAlpha = 0.45 * it.opacity;

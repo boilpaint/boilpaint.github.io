@@ -78,7 +78,7 @@ function paintMask(out: OffscreenCanvas, op: LookOp, box: Box, assets: AssetCach
   } else if (op.edge === 'torn') {
     const raw = can('look-raw', W, H), torn = can('look-torn', W, H);
     sweep(raw.getContext('2d')!, op.members, op.cuts, ox, oy, 0, assets);
-    tear(raw, W, H, ox, oy, e.rough, 0.6, seedOf(op), [[torn, 0.4]]); // a little past the rim's inner edge, so nothing shows between
+    tear([{ of: raw, blur: e.rough }], W, H, ox, oy, [{ from: 0, to: torn, amp: 0.6, seed: seedOf(op), at: 0.4 }]); // a little past the rim's inner edge, so nothing shows between
     g.drawImage(torn, 0, 0, W, H, -B, -B, W, H);
   } else sweep(g, op.members, op.cuts, box[0], box[1], 0, assets);
 }
@@ -106,14 +106,13 @@ export function lookRim(op: LookOp, w: number, h: number, assets: AssetCache, ma
   o.setTransform(1, 0, 0, 1, -B, -B);
   // `whole`: the piece with its rim; `inner`: what the rim leaves open.
   const whole = can('look-whole', W, H), inner = can('look-inner', W, H);
-  const raw = () => can('look-raw', W, H);
   if (op.edge === 'torn') {
-    const a = raw();
+    const a = can('look-raw', W, H), b = can('look-raw-inner', W, H);
     sweep(a.getContext('2d')!, op.members, op.cuts, ox, oy, -e.band, assets, -e.band);
-    tear(a, W, H, ox, oy, Math.max(1.5, e.band * 0.75), 0.6, seed + 5, [[whole, 0.5]]);
-    const b = raw();
     sweep(b.getContext('2d')!, op.members, op.cuts, ox, oy, 0, assets);
-    tear(b, W, H, ox, oy, e.rough, 0.6, seed, [[inner, 0.52]]);
+    tear([{ of: a, blur: Math.max(1.5, e.band * 0.75) }, { of: b, blur: e.rough }], W, H, ox, oy, [
+      { from: 0, to: whole, amp: 0.6, seed: seed + 5, at: 0.5 }, { from: 1, to: inner, amp: 0.6, seed, at: 0.52 },
+    ]);
     cut(whole, inner, 'source-over'); // never narrower than what it frames
   } else {
     sweep(whole.getContext('2d')!, op.members, op.cuts, ox, oy, -e.band, assets, -e.band);

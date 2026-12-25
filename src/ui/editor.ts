@@ -59,7 +59,7 @@ import { foldTab } from './fold-tab';
 import { linesGroup, type LinesHost } from './lines-panel';
 import { addMenu, drawingMenu, framesMenu, moreMenu, onionMenu, speedMenu, UI_MAX, UI_MIN, viewMenu, type FramesHost, type Layout, type Menu } from './menus';
 import { buildTopBar } from './topbar';
-import { celThumb, frameThumb, paintLayers } from '../storage/thumb';
+import { drawingPic, frameThumb, paintDrawingPic, paintLayers } from '../storage/thumb';
 import { imageEraseMatrix } from '../model/image-erase';
 import { applyScheme, loadScheme, saveScheme } from './theme';
 import { alphaFactor, loadCurve, saveCurve, sizeFactor, type PressureCurve } from '../model/pressure';
@@ -297,7 +297,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
   let sigNext = 0;
   let frameClip: FrameClip | null = null;
   let celClip: Item[] | null = null; // one copied drawing
-  const celPics = new WeakMap<Item[], OffscreenCanvas>(); // the timeline's picture of each drawing
+  const wanted = new Set<Item[]>(); // drawings the layer list waits for a picture of
   let thumbTimer = 0;
   let lastStickerKey = ''; // frame pictures waiting to be drawn (declared up here: refreshFrames runs during setup)
   let lastInkAt = 0;
@@ -342,7 +342,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     peaks: () => soundWave(),
     soundMenu: (f, anchor) => openSoundMenu(f, anchor),
     thumb: (f) => thumbPool.get(frameKeys[f]) ?? null,
-    cel: (items) => celPics.get(items) ?? null,
+    cel: (items) => drawingPic(full, items),
     range: () => (animOf(full).range && frameCount(full) > 1 ? playRange(full) : null),
     setRange: (r) => { stopPlay(); setAnimSetting({ range: r ?? undefined }); },
     go: (f) => goFrame(f),
@@ -674,9 +674,10 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     refit();
   }
 
-  // Frame pictures for the timeline: drawn small with Canvas 2D, a few at a time, only while drawing has paused.
+  // Small pictures of the drawings (for the layer list and the timeline) and of whole frames: drawn with Canvas 2D, a bit
+  // at a time, only while drawing has paused.
   function scheduleThumbs(delay = 250): void {
-    if (!animView || closed || thumbTimer) return;
+    if (closed || thumbTimer) return;
     thumbTimer = window.setTimeout(pumpThumbs, delay);
   }
   /** A frame's content as a string: objects (item lists, pictures) by identity, so equal frames share one picture. */
@@ -702,24 +703,33 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
   }
   function pumpThumbs(): void {
     thumbTimer = 0;
-    if (!animView || closed) return;
+    if (closed) return;
     if (document.hidden) { scheduleThumbs(1000); return; }
     if (live || playing || performance.now() - lastInkAt < 800) { scheduleThumbs(400); return; }
+    const t0 = performance.now(), more = () => performance.now() - t0 < 8; // keep each slice short
+    let made = 0, left = false;
+    // Each drawing's own picture first (small and quick), then the whole frames'.
+    const lists = p.layers.flatMap((l) => (l.kind === 'drawing' && wanted.has(l.items) ? [l.items] : []));
+    wanted.clear();
+    if (animView) for (const l of full.layers) if (l.kind === 'drawing') lists.push(...(isAnimated(l) ? runsOf(l).map((r) => l.frames[r.start]) : [l.items]));
+    for (const items of lists) {
+      if (!items.length || drawingPic(full, items)) continue;
+      if (made && !more()) { left = true; break; }
+      made++;
+      if (!paintDrawingPic(full, items, deps.assets, more)) { left = true; break; }
+    }
+    const drawings = made;
+    if (animView && !left) ({ made, left } = pumpFrames(made, more));
+    if (left && !loadingFootage) scheduleThumbs(made ? 20 : 400);
+    if (drawings) refreshLayers(); // (it asks again for what it still lacks)
+    if (made && animView) timeline.refreshThumbs();
+  }
+  /** The pictures of whole frames, the current one first. */
+  function pumpFrames(made: number, more: () => boolean): { made: number; left: boolean } {
     remapThumbs();
     const n = frameCount(full);
     const order = Array.from({ length: n }, (_, i) => (cur + i) % n); // the current frame first, then onwards
-    const t0 = performance.now();
-    let made = 0, left = false;
-    // Each drawing's own picture first (small and quick), then the whole frames'.
-    for (const l of full.layers) {
-      const lists = l.kind !== 'drawing' ? [] : isAnimated(l) ? runsOf(l).map((r) => l.frames[r.start]) : [l.items];
-      for (const items of lists) {
-        if (!items.length || celPics.has(items)) continue;
-        if (made && performance.now() - t0 > 8) { left = true; break; }
-        celPics.set(items, celThumb(full, items, deps.assets));
-        made++;
-      }
-    }
+    let left = false;
     for (const f of order) {
       const key = frameKeys[f];
       if (!key || thumbPool.has(key)) continue;
@@ -733,15 +743,13 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
         left = true;
         continue;
       }
-      if (made && performance.now() - t0 > 8) { left = true; break; } // keep each slice short
-      const pic = frameThumb(full, f, deps.assets, 96);
+      if (made && !more()) { left = true; break; }
+      const pic = frameThumb(full, f, deps.assets);
       if (!pic) { left = true; continue; } // a look in it isn't ready yet
       thumbPool.set(key, pic);
       made++;
-      if (performance.now() - t0 > 8) { left = true; break; } // one slow picture is the whole slice
     }
-    if (made) timeline.refreshThumbs();
-    if (left && !loadingFootage) scheduleThumbs(made ? 30 : 400);
+    return { made, left };
   }
 
   /** The menu of the frame you are on: tapped again in the bar or the timeline. */
@@ -1279,6 +1287,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
   unfocusBtn.addEventListener('click', () => setFocus(false));
   const layersCtx: LayersCtx = {
     popover, assets: deps.assets, project: () => p, commit: commitProject,
+    picture: (items) => { const c = drawingPic(full, items); if (!c) { wanted.add(items); scheduleThumbs(); } return c; },
     preview: (next) => { if (next || previewed) { previewed = next; lookDue = true; } },
     frame: () => cur, go: goFrame,
     inks: () => { const color = palette.color(), color2 = palette.color2(); return { color, color2, more: [...new Set([color, color2, ...palette.recent()])] }; },
