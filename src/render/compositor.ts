@@ -19,7 +19,7 @@ import { InkPainter } from './ink-paint';
 import { drawLookMask, lookRim, type Sheet } from './look-mask';
 import { LookPainter, needsMips } from './looks';
 import { Programs, type ProgramSource } from './programs';
-import { goesOnFrom, leftToPaint, opsBounds, opTokens, runCacheKey, type Box } from './raster';
+import { asDrawn, goesOnFrom, leftToPaint, opTokens, opsBounds, runCacheKey, unpremultiplied, type Box } from './raster';
 import { BOIL, BOIL_TYPES, FULLSCREEN_VS, LAYER_FS, MAX_STRENGTH, QUAD_FS, QUAD_VS, boilFragment, effectPad, uniformsIn } from './shaders';
 import { cutsTo, imageBounds } from './under';
 import type { View } from './view';
@@ -568,6 +568,45 @@ export class Compositor {
     if (a === 0) return [0, 0, 0, 0];
     const un = (n: number) => Math.min(255, Math.round((n * 255) / a));
     return [un(out[0]), un(out[1]), un(out[2]), a];
+  }
+
+  /**
+   * What is on a drawing layer, as it was drawn: without its movement, modifiers and opacity. Canvas-sized, as a 2D canvas
+   * gives its pixels. Null when these items aren't here (the layer is hidden, say).
+   */
+  readLayer(layer: Layer, assets: AssetCache): Uint8ClampedArray<ArrayBuffer> | null {
+    const p = this.project, gl = this.gl, st = p && layer.kind === 'drawing' ? this.layers.get(Compositor.stateKey(layer)) : undefined;
+    if (!p || !st || layer.kind !== 'drawing' || this.disposed || st.missing || st.items !== layer.items) return null;
+    const to = this.target('read');
+    let spare: WebGLTexture | null = null;
+    gl.disable(gl.SCISSOR_TEST);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, to.fbo);
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    for (const r of asDrawn(st.runs)) {
+      if (!r.bounds) continue;
+      const cropped = st.patches.get(r.key);
+      let tex = cropped?.tex ?? st.textures.get(r.key)?.tex;
+      if (!tex) { // baked: only its moving pictures are left
+        tex = spare ??= this.allocTexture();
+        this.ink.paint(tex, p.width, p.height, r.run.ops, assets, true);
+      }
+      gl.bindFramebuffer(gl.FRAMEBUFFER, to.fbo);
+      gl.bindVertexArray(this.vao);
+      gl.viewport(0, 0, p.width, p.height);
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+      gl.activeTexture(gl.TEXTURE0);
+      const c = cropped?.box;
+      this.boilPass(tex, NO_BOIL, 0, 1, 0, 1, c ? intoBox(c, 0, 0) : IDENT3, c ? c[2] - c[0] : p.width, c ? c[3] - c[1] : p.height, 0, r.run.blend);
+    }
+    const px = new Uint8Array(p.width * p.height * 4);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, to.fbo);
+    gl.readPixels(0, 0, p.width, p.height, gl.RGBA, gl.UNSIGNED_BYTE, px);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    this.dropTarget('read');
+    if (spare) this.freeTexture(spare);
+    return unpremultiplied(px);
   }
 
   dispose(): void {

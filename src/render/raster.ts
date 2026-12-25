@@ -89,3 +89,22 @@ export function opsBounds(ops: readonly RunOp[], w: number, h: number): Box | nu
   const box: Box = [Math.max(0, Math.floor(x0)), Math.max(0, Math.floor(y0)), Math.min(w, Math.ceil(x1)), Math.min(h, Math.ceil(y1))];
   return box[2] > box[0] && box[3] > box[1] ? box : null;
 }
+
+/** The runs that make up a layer as it was drawn: no modifiers, and ink that is put down anew each time only the first time. Pure. */
+export function asDrawn<R extends { run: Run }>(runs: readonly R[]): R[] {
+  return runs.filter((r) => !r.run.look && !r.run.lay?.i);
+}
+
+/** Pixels as the graphics chip has them (colors times alpha) as a 2D canvas gives them. Changes them in place. */
+export function unpremultiplied(px: Uint8Array): Uint8ClampedArray<ArrayBuffer> {
+  const out = new Uint8ClampedArray(px.buffer as ArrayBuffer, px.byteOffset, px.length);
+  for (let i = 3; i < px.length; i += 4) {
+    const a = px[i];
+    if (a === 0 || a === 255) continue;
+    const k = 255 / a;
+    out[i - 3] = px[i - 3] * k;
+    out[i - 2] = px[i - 2] * k;
+    out[i - 1] = px[i - 1] * k;
+  }
+  return out;
+}

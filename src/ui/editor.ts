@@ -1982,16 +1982,12 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     const { boil } = settings.fill;
     const opacity = 1; // a see-through fill would show the seam it covers under the line
     try {
-      const W = p.width, H = p.height;
-      const c = new OffscreenCanvas(W, H);
-      const g = c.getContext('2d', { willReadFrequently: true })!;
-      for (const op of mergeLayout(layer.items.filter((it) => !isLookItem(it)))) drawOp(g, op, deps.assets); // as shown: merged pieces are one shape
-      const rgba = g.getImageData(0, 0, W, H).data;
+      const W = p.width, H = p.height, rgba = layerPixels(layer);
       const flood = floodFill(rgba, W, H, x, y);
       if (!flood) return;
       const res = growFill(flood, rgba, W, H); // tuck under the lines' soft edges so no seam shows
-      const img = new ImageData(res.w, res.h);
-      for (let i = 0; i < res.mask.length; i++) img.data[i * 4 + 3] = res.mask[i];
+      const img = new ImageData(res.w, res.h), alphas = new Uint32Array(img.data.buffer);
+      for (let i = 0; i < res.mask.length; i++) alphas[i] = res.mask[i] << 24; // black, as see-through as the mask says
       const mc = new OffscreenCanvas(res.w, res.h);
       mc.getContext('2d')!.putImageData(img, 0, 0);
       await addFillMask(layer.id, mc, res, color, opacity, boil, undefined, { frame: at, fresh: false });
@@ -2001,6 +1997,16 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     } finally {
       filling = false;
     }
+  }
+
+  /** A layer's own picture, canvas-sized: the graphics chip has it already; a layer that isn't shown is painted here. */
+  function layerPixels(layer: DrawingLayer): Uint8ClampedArray {
+    if (settling.size) pushGL(); // (with the ink that is still being finished)
+    const have = glLost ? null : compositor.readLayer(layer, deps.assets);
+    if (have) return have;
+    const g = new OffscreenCanvas(p.width, p.height).getContext('2d')!;
+    for (const op of mergeLayout(layer.items.filter((it) => !isLookItem(it)))) drawOp(g, op, deps.assets); // as shown: merged pieces are one shape
+    return g.getImageData(0, 0, p.width, p.height).data;
   }
 
   /** Fills the inside of a freehand loop (closed back to its start; crossings still fill). */
