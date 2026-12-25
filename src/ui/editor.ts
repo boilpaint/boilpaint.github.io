@@ -23,7 +23,7 @@ import { onionAt, type Onion } from '../model/onion';
 import { addVideoLayer, atMoment, playMoment, smoothRate, videoAssetsAt, videoPlaces, videosIn } from '../model/video';
 import { isLookBrush, isLookItem, kindOf, plainItem } from '../model/looks';
 import {
-  coversArea, effectDepth, inksOf, isLassoBrush, isLassoPaper, LASSO_LOOKS, LASSO_NOTES, LASSO_PAPER, lassoPaperItem, recolored, roughenLoop, shapeArea, type LassoLook,
+  coversArea, effectDepth, inksOf, isLassoBrush, isLassoPaper, isMaterial, LASSO_LOOKS, LASSO_NOTES, LASSO_PAPER, lassoPaperItem, recolored, roughenLoop, shapeArea, type LassoLook,
 } from '../model/mixed-media';
 import { openVideoImport, soundName } from './import-video';
 import { isAudioFile, playPass, sanitizeSound } from '../model/sound';
@@ -412,6 +412,8 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
   // under the pen, and goes into the picture once it is done.
   const settling = new Settling<Project, RunOp, Still>();
   const finishing = new Hand(() => new HandWorker());
+  /** Another one paints the stroke under the pen, so that a long finish doesn't hold up the next stroke. */
+  const following = new Hand(() => new HandWorker());
   const finisher = new Finisher(finishing, (op, done) => {
     if (!closed && !exporting && !glLost) {
       if (done) compositor.take(op, done);
@@ -1111,6 +1113,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     const m = modifierInHand();
     if (m && !glLost) compositor.warmLook(kindOf(m));
     if (isSlowBrush(inHand())) finishing.wake();
+    if (isMaterial(inHand())) following.wake();
     refreshSize();
   }
   /** What the tool in hand paints with ('': nothing of its own). */
@@ -1773,7 +1776,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
       const pr = pressOf(settings[tool], pressure);
       if (pr.w) item.w = pr.w;
       if (pr.a) item.a = pr.a;
-      live = { kind: 'stroke', predicted: [], item, preview: isLookBrush(tool) ? null : new LiveStroke(item, deps.assets), times: [performance.now()] };
+      live = { kind: 'stroke', predicted: [], item, preview: isLookBrush(tool) ? null : new LiveStroke(item, deps.assets, { hand: following, painted: () => { overlayDirty = true; } }), times: [performance.now()] };
     } else if (tool === 'shape') {
       const s = settings[lastBrush];
       live = {
@@ -2504,6 +2507,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
       clearTimeout(thumbTimer);
       clearTimeout(warmTimer);
       finishing.dispose();
+      following.dispose();
       timeline.dispose();
       player.dispose();
       document.removeEventListener('visibilitychange', onHidden);

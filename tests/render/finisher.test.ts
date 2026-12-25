@@ -19,7 +19,7 @@ describe('Finisher', () => {
   test('each piece is painted at the size of the drawing, and is given to the app when it is done', async () => {
     const { hand, asked } = helper(), got = vi.fn(), f = new Finisher(hand, got), a = s('a'), b = s('b');
     expect(f.paint([a, b], 1080, 1920)).toBe(true);
-    expect(asked.map((x) => x.q)).toEqual([{ ops: [a], w: 1080, h: 1920 }, { ops: [b], w: 1080, h: 1920 }]);
+    expect(asked.map((x) => x.q)).toEqual([{ kind: 'finish', ops: [a], w: 1080, h: 1920 }, { kind: 'finish', ops: [b], w: 1080, h: 1920 }]);
     expect(got).not.toHaveBeenCalled();
     asked[0].answer([done(1)]);
     await Promise.resolve(); await Promise.resolve();

@@ -1,5 +1,11 @@
-import { PENCIL_ALPHA, applyPencilGrain, drawItem, pressurePath, type AssetCache } from '../render/brushes';
+import { PENCIL_ALPHA, applyPencilGrain, drawItem, pressurePath, strokePath, type AssetCache } from '../render/brushes';
 import { applyCharcoalGrain, drawTapeStrip, live, tapeRuns } from '../render/mixed';
+import { Follower, unpainted, type Followed } from '../render/follower';
+import type { Hand } from '../render/hand';
+import { LiveMaterial } from '../render/live-material';
+import { plainLine } from '../render/materials';
+import type { Box } from '../render/raster';
+import { invert, mul } from '../model/geometry';
 import { isMaterial, polylineLength, strokeSpill } from '../model/mixed-media';
 import type { BrushId, Mat2D, StrokeItem } from '../model/types';
 
@@ -11,6 +17,7 @@ const RESEED = new Set<BrushId>(['spray', 'glitter', 'photocopy', 'linocut']);
 /** See-through brushes drawn at full strength piece by piece and faded once at blit time, so the joins don't bead. */
 // brush -> how see-through its preview is (watercolor's finished wash is thinned in the middle, so about half)
 const FADE_AT_BLIT = new Map<BrushId, number>([['watercolor', 0.5], ['charcoal', 1]]);
+const viewKeyOf = (vm: Mat2D, w: number, h: number): string => `${w}x${h}:${vm.join(',')}`;
 
 /**
  * Incremental preview of the stroke under the pen. A screen-sized "prefix" canvas accumulates the stroke so far;
@@ -32,17 +39,24 @@ export class LiveStroke {
   private segments = 0;
   private lenDrawn = 0; // drawing px along the stroke up to the last point in the prefix
   private tapeDone = 0; // tape strips already in the prefix
-  private tail: { from: number; ahead: number[] } = { from: 0, ahead: [] }; // materials: what the last frame drew that may still change
+  private material: LiveMaterial | null = null;
+  private ahead = false; // materials: the prefix has points that were only expected
+  private follower: Follower | null = null; // paints a material beside the app
+  private held: Mat2D | null = null; // and the view the prefix then shows it in
   private viewKey = '';
   private box = [Infinity, Infinity, -Infinity, -Infinity]; // screen-space bounds of what's in the prefix
 
-  /** `look.points` is read live: the caller keeps appending to it. */
-  constructor(private look: StrokeItem, private assets: AssetCache) {
+  /**
+   * `look.points` is read live: the caller keeps appending to it. `beside`: who paints what takes long while the app goes
+   * on, and what to call when there is more to show.
+   */
+  constructor(private look: StrokeItem, private assets: AssetCache, private beside?: { hand: Hand; painted: () => void }) {
     // Torn paper is worked out over the whole shape at once (too slow for every pen move): while drawing it shows as
     // a plain band in its color, and tears on pen-up. `points` stays the caller's array.
     if (look.brush === 'torn' || look.brush === 'torn2') this.look = { ...look, brush: 'marker', opacity: look.opacity * 0.8 };
     this.prefix = new OffscreenCanvas(1, 1);
     this.pctx = this.prefix.getContext('2d')!;
+    if (beside && !beside.hand.broken && isMaterial(look.brush) && !WHOLE.has(look.brush)) this.follower = new Follower(beside.hand, look, (...a) => this.took(...a));
   }
 
   private get accumulatesOpaque(): boolean {
@@ -52,8 +66,9 @@ export class LiveStroke {
 
   /** Draw the preview onto `out` through view matrix `vm`. It draws on top of what is there (the onion skin). */
   render(out: Ctx, vm: Mat2D, predicted: number[]): void {
+    if (this.follower && !this.follower.lost) { this.renderFollowed(out, vm, predicted); return; }
     const W = out.canvas.width, H = out.canvas.height;
-    const key = `${W}x${H}:${vm.join(',')}`;
+    const key = viewKeyOf(vm, W, H);
     if (key !== this.viewKey) this.reset(W, H, key); // view or size changed: rebuild once from the start
     const pts = this.look.points;
     const n = pts.length / 2;
@@ -122,15 +137,12 @@ export class LiveStroke {
     out.restore();
   }
 
-  /**
-   * Craft materials: a piece or a dab of paint depends on what is around it, so nothing can be added on top. But only
-   * the last bit of the stroke still changes: that part of the screen is drawn again each frame, the rest is kept.
-   */
+  /** Craft materials: the last bit is painted again each time (see live-material.ts), the rest is kept. */
   private renderMaterial(out: Ctx, vm: Mat2D, predicted: number[]): void {
-    const L = this.look, pts = L.points, n = pts.length / 2;
-    if (!n) return;
-    if (n !== this.drawn || predicted.length || this.tail.ahead.length) this.paintMaterial(vm, predicted);
+    const n = this.look.points.length / 2;
+    if (n !== this.drawn || predicted.length || this.ahead) this.widen((this.material ??= new LiveMaterial(this.look, this.assets)).paint(this.pctx, vm, predicted));
     this.drawn = n;
+    this.ahead = predicted.length > 0;
     out.save();
     out.setTransform(1, 0, 0, 1, 0, 0);
     out.globalAlpha = 1;
@@ -139,34 +151,43 @@ export class LiveStroke {
     out.restore();
   }
 
-  private paintMaterial(vm: Mat2D, predicted: number[]): void {
-    const L = this.look, pts = L.points, n = pts.length / 2;
-    let from = n - 1;
-    for (let len = 0; from > 0 && len < L.size * 1.8; from--) len += Math.hypot(pts[from * 2] - pts[from * 2 - 2], pts[from * 2 + 1] - pts[from * 2 - 1]);
-    const moving = pts.slice(Math.min(from, this.tail.from) * 2).concat(this.tail.ahead, predicted);
-    this.tail = { from, ahead: predicted.slice() };
-    const pad = (L.size / 2 + strokeSpill(L.brush, L.size, pts)) * Math.hypot(vm[0], vm[1]) + 3;
-    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-    for (let i = 0; i < moving.length; i += 2) {
-      const x = vm[0] * moving[i] + vm[2] * moving[i + 1] + vm[4], y = vm[1] * moving[i] + vm[3] * moving[i + 1] + vm[5];
-      x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y);
+  /** The same, painted beside the app: what has come back so far shows, and up to the pen a plain line of the paint. */
+  private renderFollowed(out: Ctx, vm: Mat2D, predicted: number[]): void {
+    const L = this.look, f = this.follower!, plain = plainLine(L);
+    f.follow(vm, out.canvas.width, out.canvas.height, plain ? [] : predicted);
+    const rest = plain ? unpainted(L.points.concat(predicted), f.painted, L.size * 0.6) : [];
+    if (plain && rest.length) {
+      out.save();
+      out.setTransform(...vm);
+      out.globalAlpha = L.opacity;
+      out.strokeStyle = out.fillStyle = plain.color;
+      strokePath(out, rest, plain.width, true);
+      out.restore();
     }
-    x0 = Math.max(0, Math.floor(x0 - pad)); y0 = Math.max(0, Math.floor(y0 - pad));
-    x1 = Math.min(this.prefix.width, Math.ceil(x1 + pad)); y1 = Math.min(this.prefix.height, Math.ceil(y1 + pad));
-    if (x1 > x0 && y1 > y0) {
-      const g = this.pctx;
-      g.save();
-      g.setTransform(1, 0, 0, 1, 0, 0);
-      g.clearRect(x0, y0, x1 - x0, y1 - y0);
-      g.beginPath();
-      g.rect(x0, y0, x1 - x0, y1 - y0);
-      g.clip();
-      live.on = true; live.from = 0; live.area = [x0, y0, x1, y1];
-      try { drawItem(g, { ...L, points: pts.concat(predicted), transform: vm }, this.assets); } finally { live.on = false; live.area = null; }
-      g.restore();
-      const b = this.box;
-      b[0] = Math.min(b[0], x0); b[1] = Math.min(b[1], y0); b[2] = Math.max(b[2], x1); b[3] = Math.max(b[3], y1);
+    if (!this.held) return;
+    out.save();
+    out.setTransform(...mul(vm, invert(this.held))); // in a view that moved on, it goes along until it is painted again
+    out.globalAlpha = 1;
+    out.globalCompositeOperation = 'source-over';
+    this.blit(out);
+    out.restore();
+  }
+  private took(done: Followed | null, vm: Mat2D, w: number, h: number): void {
+    const key = viewKeyOf(vm, w, h);
+    if (!done) this.viewKey = ''; // from here on the app paints it itself, from the start
+    else if (key !== this.viewKey) { this.reset(w, h, key); this.held = vm; }
+    if (done?.pic && done.box) {
+      const [x0, y0, x1, y1] = done.box;
+      this.pctx.clearRect(x0, y0, x1 - x0, y1 - y0);
+      this.pctx.drawImage(done.pic, x0, y0);
+      done.pic.close();
+      this.widen(done.box);
     }
+    this.beside!.painted();
+  }
+  private widen(c: Box | null): void {
+    const b = this.box;
+    if (c) { b[0] = Math.min(b[0], c[0]); b[1] = Math.min(b[1], c[1]); b[2] = Math.max(b[2], c[2]); b[3] = Math.max(b[3], c[3]); }
   }
 
   /** Widens the screen box of what is in the prefix to cover these points, padded by `pad` drawing px. */
@@ -194,7 +215,6 @@ export class LiveStroke {
     this.drawn = 0;
     this.lenDrawn = 0;
     this.tapeDone = 0;
-    this.tail = { from: 0, ahead: [] };
     this.box = [Infinity, Infinity, -Infinity, -Infinity];
   }
 

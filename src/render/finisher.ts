@@ -5,7 +5,7 @@ import type { Box } from './raster';
 /** An op as it is on the drawing: `pic` is what is in its `box`. */
 export interface Finished { pic: ImageBitmap; box: Box }
 /** What is asked of the worker: these ops, painted at the size of the drawing (see hand-worker.ts). */
-export interface FinishAsk { ops: RunOp[]; w: number; h: number }
+export interface FinishAsk { kind: 'finish'; ops: RunOp[]; w: number; h: number }
 
 /**
  * Paints ops that take long beside the app, while it goes on. `got` is told about each one: null means that it couldn't
@@ -21,7 +21,7 @@ export class Finisher {
     if (this.hand.broken) return false;
     for (const group of together(ops.filter((op) => !this.asked.has(op)))) {
       for (const op of group) this.asked.add(op);
-      void this.hand.ask<(Finished | null)[]>({ ops: group, w, h } satisfies FinishAsk).then((a) => {
+      void this.hand.ask<(Finished | null)[]>({ kind: 'finish', ops: group, w, h } satisfies FinishAsk).then((a) => {
         group.forEach((op, i) => { this.asked.delete(op); this.got(op, a?.[i] ?? null); });
       });
     }

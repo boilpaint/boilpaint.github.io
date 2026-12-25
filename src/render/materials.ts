@@ -536,6 +536,21 @@ function drawWashi(ctx: Ctx, it: StrokeItem): void {
   });
 }
 
+/** A wet line before its paint is worked out: a plain one in its color, about as wide. Null: pieces, there or not there. */
+export function plainLine(it: StrokeItem): { color: string; width: number } | null {
+  const S = it.size;
+  switch (it.brush as MaterialBrush) {
+    case 'acrylic': return { color: it.color, width: S * 0.92 };
+    case 'finger': return { color: css(shaded(rgb(it.color), 0.2)), width: S * 0.92 }; // (it catches more light)
+    case 'puffy': case 'glue': {
+      const b = bitsOf(it), w = it.w?.[it.w.length - 1];
+      return { color: b.colors === 'own' ? css(palette(it, b)[0]) : it.color, width: S * 0.86 * (w === undefined ? 1 : 0.45 + 0.55 * w) };
+    }
+    case 'yarn': return { color: it.color, width: S * 0.76 };
+  }
+  return null;
+}
+
 /** Draws a material stroke or lasso piece, through ctx's transform. */
 export function drawMaterial(ctx: Ctx, it: StrokeItem): void {
   if (it.points.length < 2) return;
