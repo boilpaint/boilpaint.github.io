@@ -1,7 +1,7 @@
 import type { LookOp } from '../model/runs';
 import type { AssetCache } from './brushes';
 import type { Box } from './raster';
-import { can, canvasPts, cut, dropCans, fillWith, scaleOf, sweep, tear, tornParams } from './tear';
+import { blurOnto, can, canvasPts, cut, dropCans, fillWith, scaleOf, sweep, tear, tornParams } from './tear';
 
 // The two halves of a modifier stroke that are drawn like any other paper: the mask that says where the picture changes
 // (white on clear) and the rim around it. Both are worked out on a sheet just big enough for them.
@@ -78,7 +78,7 @@ function paintMask(out: OffscreenCanvas, op: LookOp, box: Box, assets: AssetCach
   } else if (op.edge === 'torn') {
     const raw = can('look-raw', W, H), torn = can('look-torn', W, H);
     sweep(raw.getContext('2d')!, op.members, op.cuts, ox, oy, 0, assets);
-    tear(raw, W, H, ox, oy, e.rough, 0.6, seedOf(op), [[torn, 0.4]]); // a little past the rim's inner edge, so nothing shows between
+    tear([{ of: raw, blur: e.rough }], W, H, ox, oy, [{ from: 0, to: torn, amp: 0.6, seed: seedOf(op), at: 0.4 }]); // a little past the rim's inner edge, so nothing shows between
     g.drawImage(torn, 0, 0, W, H, -B, -B, W, H);
   } else sweep(g, op.members, op.cuts, box[0], box[1], 0, assets);
 }
@@ -106,14 +106,13 @@ export function lookRim(op: LookOp, w: number, h: number, assets: AssetCache, ma
   o.setTransform(1, 0, 0, 1, -B, -B);
   // `whole`: the piece with its rim; `inner`: what the rim leaves open.
   const whole = can('look-whole', W, H), inner = can('look-inner', W, H);
-  const raw = () => can('look-raw', W, H);
   if (op.edge === 'torn') {
-    const a = raw();
+    const a = can('look-raw', W, H), b = can('look-raw-inner', W, H);
     sweep(a.getContext('2d')!, op.members, op.cuts, ox, oy, -e.band, assets, -e.band);
-    tear(a, W, H, ox, oy, Math.max(1.5, e.band * 0.75), 0.6, seed + 5, [[whole, 0.5]]);
-    const b = raw();
     sweep(b.getContext('2d')!, op.members, op.cuts, ox, oy, 0, assets);
-    tear(b, W, H, ox, oy, e.rough, 0.6, seed, [[inner, 0.52]]);
+    tear([{ of: a, blur: Math.max(1.5, e.band * 0.75) }, { of: b, blur: e.rough }], W, H, ox, oy, [
+      { from: 0, to: whole, amp: 0.6, seed: seed + 5, at: 0.5 }, { from: 1, to: inner, amp: 0.6, seed, at: 0.52 },
+    ]);
     cut(whole, inner, 'source-over'); // never narrower than what it frames
   } else {
     sweep(whole.getContext('2d')!, op.members, op.cuts, ox, oy, -e.band, assets, -e.band);
@@ -121,20 +120,16 @@ export function lookRim(op: LookOp, w: number, h: number, assets: AssetCache, ma
   }
   const dx = e.depth * 0.32, dy = e.depth * 0.55, hole = op.look.kind === 'reveal';
   if (e.depth > 0) {
-    const sh = can('look-shadow', W, H), sg = sh.getContext('2d')!;
+    const sh = can('look-shadow', W, H);
     if (hole) {
       const open = e.band ? inner : whole, lid = can('look-lid', W, H), lg = lid.getContext('2d')!;
       lg.fillStyle = '#000';
       lg.fillRect(0, 0, W, H);
       cut(lid, open, 'destination-out', dx * 1.4, dy * 1.4);
-      sg.filter = `blur(${Math.max(0.6, e.depth * 0.45)}px)`;
-      sg.drawImage(lid, 0, 0);
-      sg.filter = 'none';
+      blurOnto(sh, lid, W, H, Math.max(0.6, e.depth * 0.45));
       cut(sh, open, 'destination-in');
     } else {
-      sg.filter = `blur(${Math.max(0.6, e.depth * 0.5)}px)`;
-      sg.drawImage(whole, dx, dy);
-      sg.filter = 'none';
+      blurOnto(sh, whole, W, H, Math.max(0.6, e.depth * 0.5), dx, dy);
       fillWith(sh, W, H, '#000');
       cut(sh, whole, 'destination-out');
     }

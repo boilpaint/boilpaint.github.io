@@ -7,7 +7,7 @@ import type { DrawItem, EraseItem, InsideBlend, Mat2D, StrokeItem } from '../mod
 import { drawItem, type AssetCache } from './brushes';
 import { drawLookRim, lookSpill } from './look-mask';
 import { paperTile } from './paper';
-import { can, canvasPts, cut, dropCans, fillWith, scaleOf, sweep, tear, tornParams } from './tear';
+import { blurOnto, can, canvasPts, cut, dropCans, fillWith, scaleOf, sweep, tear, tornParams } from './tear';
 
 export { tornParams };
 
@@ -59,6 +59,9 @@ function remember(key: object, pc: Piece): void {
     piecePx -= v.W * v.H * (v.mid ? 2 : 1);
   }
 }
+
+/** Lets go of the finished pieces. */
+export function dropPieces(): void { pieces.clear(); piecePx = 0; }
 
 /**
  * Torn paper for one stroke or a merged group, into ctx (whatever its transform). part 'all' draws everything (a
@@ -112,14 +115,15 @@ function makePiece(members: StrokeItem[], cuts: EraseItem[][], ox: number, oy: n
   // The piece (white rim showing) and its colored face, a little smaller; then the middle hole the same way.
   const raw = can('torn-raw', W, H);
   sweep(raw.getContext('2d')!, members, cuts, ox, oy, 0, assets);
-  const paper = can('torn-paper', W, H), face = can('torn-face', W, H);
-  tear(raw, W, H, ox, oy, rough, 0.38, seed, [[paper, 0.45]]);
-  tear(raw, W, H, ox, oy, rough, 0.6, seed + 3, [[face, 0.62]]); // the colored face tears on its own line: an uneven white rim
-  const holeRim = can('torn-holerim', W, H), holeFace = can('torn-holeface', W, H);
-  const rawH = can('torn-raw', W, H);
+  const rawH = can('torn-raw-hole', W, H);
   sweep(rawH.getContext('2d')!, members, cuts, ox, oy, band, assets);
-  tear(rawH, W, H, ox, oy, rough, 0.6, seed + 7, [[holeFace, 0.38]]);
-  tear(rawH, W, H, ox, oy, rough, 0.38, seed + 11, [[holeRim, 0.55]]);
+  const paper = can('torn-paper', W, H), face = can('torn-face', W, H), holeRim = can('torn-holerim', W, H), holeFace = can('torn-holeface', W, H);
+  tear([{ of: raw, blur: rough }, { of: rawH, blur: rough }], W, H, ox, oy, [
+    { from: 0, to: paper, amp: 0.38, seed, at: 0.45 },
+    { from: 0, to: face, amp: 0.6, seed: seed + 3, at: 0.62 }, // the colored face tears on its own line: an uneven white rim
+    { from: 1, to: holeFace, amp: 0.6, seed: seed + 7, at: 0.38 },
+    { from: 1, to: holeRim, amp: 0.38, seed: seed + 11, at: 0.55 },
+  ]);
 
   const edge = new OffscreenCanvas(W, H);
   const o = edge.getContext('2d')!;
@@ -129,10 +133,7 @@ function makePiece(members: StrokeItem[], cuts: EraseItem[][], ox: number, oy: n
     piece.getContext('2d')!.drawImage(paper, 0, 0);
     if (!two) cut(piece, holeRim, 'destination-out');
     const sh = can('torn-shadow', W, H);
-    const sg = sh.getContext('2d')!;
-    sg.filter = `blur(${depth * 0.8}px)`;
-    sg.drawImage(piece, depth * 0.5, depth * 0.8);
-    sg.filter = 'none';
+    blurOnto(sh, piece, W, H, depth * 0.8, depth * 0.5, depth * 0.8);
     fillWith(sh, W, H, '#000');
     cut(sh, piece, 'destination-out');
     o.globalAlpha = 0.35;
@@ -164,10 +165,7 @@ function makePiece(members: StrokeItem[], cuts: EraseItem[][], ox: number, oy: n
     fg.globalAlpha = 1;
     cut(fl, col, 'destination-in');
     const inner = can('torn-inner', W, H); // keep flecks off the middle of a wide band
-    const ig = inner.getContext('2d')!;
-    ig.filter = `blur(${Math.max(1, band * 0.35)}px)`;
-    ig.drawImage(col, 0, 0);
-    ig.filter = 'none';
+    blurOnto(inner, col, W, H, Math.max(1, band * 0.35));
     cut(fl, inner, 'destination-out');
     o.drawImage(fl, 0, 0);
     // a soft dark line just inside the torn edge gives the paper some thickness

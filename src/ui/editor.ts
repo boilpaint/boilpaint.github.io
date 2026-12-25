@@ -14,15 +14,16 @@ import { boilFrameAt, slowestBoil } from '../model/timing';
 import {
   MAX_ANIM_FRAMES, animHold, animOf, atFrame, copyFrame, deleteFrame, frameCount, frameSig, frameTag, insertFrame, insertFrameAt, insertHold,
   isAnimated, moveFrame, pasteFrame, setFrameTag, type FrameClip,
-  isVideo, layerHasContent, modifyLayer, setAnim, setAnimated, skinOf, storeFrame, undoFps,
+  isVideo, layerHasContent, modifyLayer, setAnim, setAnimated, storeFrame, undoFps,
 } from '../model/anim';
 import {
-  beginDrawing, deleteRun, endHere, holdBlanks, isHeld, onionRuns, pasteRun, playFrameAt, playRange, repeatToEnd, runAt, runsOf, setExposure,
+  beginDrawing, deleteRun, endHere, holdBlanks, isHeld, pasteRun, playFrameAt, playRange, repeatToEnd, runAt, runsOf, setExposure,
 } from '../model/cels';
+import { onionAt, type Onion } from '../model/onion';
 import { addVideoLayer, atMoment, playMoment, smoothRate, videoAssetsAt, videoPlaces, videosIn } from '../model/video';
 import { isLookBrush, isLookItem, kindOf, plainItem } from '../model/looks';
 import {
-  coversArea, effectDepth, inksOf, isLassoBrush, isLassoPaper, LASSO_LOOKS, LASSO_NOTES, LASSO_PAPER, lassoPaperItem, recolored, roughenLoop, shapeArea, type LassoLook,
+  coversArea, effectDepth, inksOf, isLassoBrush, isLassoPaper, isMaterial, LASSO_LOOKS, LASSO_NOTES, LASSO_PAPER, lassoPaperItem, recolored, roughenLoop, shapeArea, type LassoLook,
 } from '../model/mixed-media';
 import { openVideoImport, soundName } from './import-video';
 import { isAudioFile, playPass, sanitizeSound } from '../model/sound';
@@ -39,6 +40,11 @@ import { drawItem, type AssetCache } from '../render/brushes';
 import { mergeLayout } from '../model/merge';
 import { drawOp } from '../render/torn';
 import { Compositor } from '../render/compositor';
+import { Easel, isSlowBrush, onOwnPage } from '../render/easel';
+import { Finisher, type FinishAsk, type Finished } from '../render/finisher';
+import { Hand } from '../render/hand';
+import HandWorker from '../render/hand-worker?worker&inline';
+import type { RunOp } from '../model/runs';
 import { canvasToScreen, fitClear, zoomAround, type View } from '../render/view';
 import { openImageImport } from './import-image';
 import { MAX_LAYERS, openLayersPanel, type LayersCtx } from './layers-panel';
@@ -47,7 +53,8 @@ import { buildStudio, type Studio } from './studio';
 import { buildCompact, COMPACT_W, type Compact } from './compact';
 import { curveEditor } from './pressure-ui';
 import { buildPalette, rgbToHex, wheelPanel } from './palette-panel';
-import { LiveStroke } from './live-stroke';
+import { LiveStroke, spares } from './live-stroke';
+import { Settling } from './settling';
 import { TRACE_MOTIONS, traceStroke, type TraceMode, type TraceMotion, type TraceSpeed } from '../model/trace';
 import { openExportDialog } from './export-dialog';
 import { Popover } from './popover';
@@ -59,7 +66,7 @@ import { foldTab } from './fold-tab';
 import { linesGroup, type LinesHost } from './lines-panel';
 import { addMenu, drawingMenu, framesMenu, moreMenu, onionMenu, speedMenu, UI_MAX, UI_MIN, viewMenu, type FramesHost, type Layout, type Menu } from './menus';
 import { buildTopBar } from './topbar';
-import { celThumb, frameThumb, paintLayers } from '../storage/thumb';
+import { drawingPic, frameThumb, paintDrawingPic, paintLayers } from '../storage/thumb';
 import { imageEraseMatrix } from '../model/image-erase';
 import { applyScheme, loadScheme, saveScheme } from './theme';
 import { alphaFactor, loadCurve, saveCurve, sizeFactor, type PressureCurve } from '../model/pressure';
@@ -107,6 +114,7 @@ const HOLD_MS = FINGER_HOLD_MS; // pen held still this long at the start of a st
 const HOLD_SLOP_PX = FINGER_HOLD_SLOP_PX; // CSS px the pen may wander and still count as held
 const SIZE_SLIDE_PX = 400; // CSS px of three-finger slide that covers the whole size range
 const SLIDER_STEPS = 1000; // matches tools.ts sliderToSize
+const MOST_SETTLING = 6; // strokes that may wait to be finished; with more, the picture catches up first
 
 /**
  * What the pen is doing. `preview` draws ink on the overlay; a modifier has none (it changes the picture itself, see
@@ -122,6 +130,10 @@ type Live =
   | { kind: 'filltap'; x: number; y: number }
   | { kind: 'lasso' }
   | { kind: 'seldrag' };
+/** What the pen leaves ink with (or takes it away). */
+type Ink = Extract<Live, { kind: 'stroke' | 'erase' | 'shape' | 'lassofill' }>;
+/** Ink that isn't in the picture yet: draws it, and lets go of it. */
+interface Still { draw(ctx: OffscreenCanvasRenderingContext2D): void; done(): void }
 
 const r2 = (v: number) => Math.round(v * 100) / 100;
 /** Keeps a small choice for next time. */
@@ -142,9 +154,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
   let preparedFor = -1, prepareMs = 0; // the frame whose next one was built ahead during playback; how long that took
   let playU = 0, shownVideo = ''; // how far through the frame shown a full-speed video is, and its picture on screen
   let playing = false, playT0 = 0, playV0 = 0; // playback clock: started at playT0 from video frame playV0
-  let onions: { key: string; canvas: OffscreenCanvas | null }[] = []; // onion-skin images, newest first (see onionImage)
-  let onionTimer = 0;
-  let onionPlan: { of: Project; cur: number; key: string; steps: { items: Item[]; color: string; alpha: number }[] } | null = null; // (asked for on every pen move)
+  let onionPlan: { of: Project; cur: number; skin: Onion | null } | null = null; // (asked for on every screen refresh)
   const settings = loadSettings();
   let curve: PressureCurve = loadCurve(safeStorage()); // pen pressure curve, shared by all brushes
   const savedTool = loadToolState();
@@ -297,8 +307,9 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
   let sigNext = 0;
   let frameClip: FrameClip | null = null;
   let celClip: Item[] | null = null; // one copied drawing
-  const celPics = new WeakMap<Item[], OffscreenCanvas>(); // the timeline's picture of each drawing
+  const wanted = new Set<Item[]>(); // drawings the layer list waits for a picture of
   let thumbTimer = 0;
+  let warmTimer = 0;
   let lastStickerKey = ''; // frame pictures waiting to be drawn (declared up here: refreshFrames runs during setup)
   let lastInkAt = 0;
   // The drawing's sound: heard in playback, seen in the timeline. (Declared up here: refreshFrames runs during setup.)
@@ -342,7 +353,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     peaks: () => soundWave(),
     soundMenu: (f, anchor) => openSoundMenu(f, anchor),
     thumb: (f) => thumbPool.get(frameKeys[f]) ?? null,
-    cel: (items) => celPics.get(items) ?? null,
+    cel: (items) => drawingPic(full, items),
     range: () => (animOf(full).range && frameCount(full) > 1 ? playRange(full) : null),
     setRange: (r) => { stopPlay(); setAnimSetting({ range: r ?? undefined }); },
     go: (f) => goFrame(f),
@@ -397,8 +408,28 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
 
   const octx = overlay.getContext('2d')! as unknown as OffscreenCanvasRenderingContext2D;
 
-  /** Selected items are drawn by the selection overlay while they move, so GL gets the project without them. */
-  function pushGL(): void {
+  // Ink that takes long to paint (torn paper, paint, sequins...) is finished beside the app: it goes on showing as it did
+  // under the pen, and goes into the picture once it is done.
+  const settling = new Settling<Project, RunOp, Still>((still) => still.done());
+  const finishing = new Hand(() => new HandWorker());
+  /** Another one paints the stroke under the pen, so that a long finish doesn't hold up the next stroke. */
+  const following = new Hand(() => new HandWorker());
+  const finisher = new Finisher(finishing, (op, done) => {
+    if (!closed && !exporting && !glLost) {
+      if (done) compositor.take(op, done);
+      settling.got(op);
+      const q = settling.land();
+      if (q) { compositor.setProject(q, deps.assets); dirty = overlayDirty = true; }
+    }
+    done?.pic.close();
+  });
+
+  /**
+   * Shows the drawing as it is now. Selected items are drawn by the selection overlay while they move, so GL gets the
+   * project without them. `still`: the change is new ink, and this shows it until it is finished; without it, everything
+   * goes into the picture at once.
+   */
+  function pushGL(still?: Still): void {
     let q = previewed ?? p;
     lookDue = false;
     const on = getLayer(q, q.activeLayerId);
@@ -422,6 +453,11 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     shownVideo = videoAssetsAt(full, cur, playing ? playU : undefined).join();
     q = expandStickers(q, stickerClock());
     lastStickerKey = stickerKey(stickerClock());
+    if (still && settling.size < MOST_SETTLING) {
+      const slow = compositor.slowIn(q, deps.assets);
+      if (slow.length && finisher.paint(slow, q.width, q.height)) { settling.add(q, slow, still); return; }
+    }
+    if (settling.size) { settling.clear(); overlayDirty = true; }
     compositor.setProject(q, deps.assets);
     wantVideo();
   }
@@ -448,8 +484,29 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
   // No WebGL2 (or the canvas is over this GPU's limit): undo what was set up and let the caller recover.
   let compositor!: Compositor;
   /** The picture on screen never waits for a look to be made ready: it goes in once it is. */
-  const startGL = (): Compositor => { const c = new Compositor(glCanvas); c.lazyLooks = true; return c; };
+  const startGL = (): Compositor => {
+    const c = new Compositor(glCanvas);
+    c.lazyLooks = true;
+    clearTimeout(warmTimer);
+    warmTimer = window.setTimeout(warmUp, 3000);
+    return c;
+  };
+  /** The ways of moving that the drawing doesn't use are got ready while nothing happens. */
+  function warmUp(): void {
+    if (closed) return;
+    const busy = !!live || playing || exporting || glLost || document.hidden || performance.now() - lastInkAt < 1500;
+    if (busy || compositor.warmNext()) warmTimer = window.setTimeout(warmUp, busy ? 1000 : 250);
+  }
+  /** Makes the canvases as big as the stage. Doing that with a painted canvas waits until all of it is really painted. */
+  function sizeCanvases(): void {
+    dpr = window.devicePixelRatio || 1;
+    const w = Math.max(1, Math.round(stage.clientWidth * dpr)), h = Math.max(1, Math.round(stage.clientHeight * dpr));
+    if (glCanvas.width === w && glCanvas.height === h) return;
+    glCanvas.width = overlay.width = w;
+    glCanvas.height = overlay.height = h;
+  }
   try {
+    sizeCanvases(); // (before anything is painted)
     compositor = startGL();
     pushGL();
   } catch (e) {
@@ -485,6 +542,19 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     view: () => view,
     dpr: () => dpr,
     assets: deps.assets,
+    pieces: {
+      finished: (it) => (glLost ? null : compositor.finished(it)),
+      async whole(it) {
+        const { op, w, h, dx, dy } = onOwnPage(it), done = (await finishing.ask<(Finished | null)[]>({ kind: 'finish', ops: [op], w, h } satisfies FinishAsk))?.[0];
+        return done ? { pic: done.pic, x: done.box[0] - dx, y: done.box[1] - dy } : null;
+      },
+      paint(it) {
+        const { op, w, h, dx, dy } = onOwnPage(it), done = new Easel().paint(op, false, w, h, deps.assets), [x, y, x1, y1] = done?.box ?? [0, 0, 1, 1];
+        const pic = new OffscreenCanvas(x1 - x, y1 - y);
+        if (done) pic.getContext('2d')!.drawImage(done.canvas, -x, -y);
+        return { pic, x: x - dx, y: y - dy };
+      },
+    },
     changed: () => {
       overlayDirty = true;
       const want = sel.isImage && sel.pending ? { layerId: p.activeLayerId, m: sel.matrix } : null;
@@ -501,37 +571,37 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
   // ---------- project changes ----------
   let refreshPopLayers: (() => void) | null = null;
   const refreshLayers = () => { refreshPopLayers?.(); studio?.refreshLayers(); };
-  function changed(): void {
+  function changed(still?: Still): void {
     previewed = null;
     syncPeel();
     preparedFor = -1; // an edit while playing: build the next drawing again
     deps.onChange(full);
     refreshFrames();
     if (sel.isImage && !sel.dragging) sel.clear(); // the layer or its transform may have changed
-    pushGL();
+    pushGL(still);
     syncSelect();
     updateUndo();
     refreshLayers();
   }
 
-  /** An edit of the frame being drawn (`next` is a frame view): one undo step. */
-  function commitProject(next: Project): void {
+  /** An edit of the frame being drawn (`next` is a frame view): one undo step. `still`: it is new ink (see pushGL). */
+  function commitProject(next: Project, still?: Still): void {
     if (next === p) return;
     full = storeFrame(next, cur);
     p = atFrame(full, cur);
     history.push(full);
-    changed();
+    changed(still);
   }
 
   /** An edit of the whole project (frames added, removed, moved…): one undo step. */
-  function commitFull(next: Project): void {
+  function commitFull(next: Project, still?: Still): void {
     if (next === full) return;
     endSelection(true);
     full = next;
     cur = Math.min(cur, frameCount(full) - 1);
     p = atFrame(full, cur);
     history.push(full);
-    changed();
+    changed(still);
   }
 
   /** Timing, speed and onion skin are settings, not edits: undo/redo keep the current ones. */
@@ -650,7 +720,6 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     timeline.refresh();
     if (animView && !playing) remapThumbs();
     scheduleThumbs();
-    scheduleOnion();
     if (!animView) (frameList.children[cur] as HTMLElement | undefined)?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
   }
   playBtn.addEventListener('click', () => (playing ? stopPlay() : startPlay()));
@@ -674,9 +743,10 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     refit();
   }
 
-  // Frame pictures for the timeline: drawn small with Canvas 2D, a few at a time, only while drawing has paused.
+  // Small pictures of the drawings (for the layer list and the timeline) and of whole frames: drawn with Canvas 2D, a bit
+  // at a time, only while drawing has paused.
   function scheduleThumbs(delay = 250): void {
-    if (!animView || closed || thumbTimer) return;
+    if (closed || thumbTimer) return;
     thumbTimer = window.setTimeout(pumpThumbs, delay);
   }
   /** A frame's content as a string: objects (item lists, pictures) by identity, so equal frames share one picture. */
@@ -702,24 +772,33 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
   }
   function pumpThumbs(): void {
     thumbTimer = 0;
-    if (!animView || closed) return;
+    if (closed) return;
     if (document.hidden) { scheduleThumbs(1000); return; }
     if (live || playing || performance.now() - lastInkAt < 800) { scheduleThumbs(400); return; }
+    const t0 = performance.now(), more = () => performance.now() - t0 < 8; // keep each slice short
+    let made = 0, left = false;
+    // Each drawing's own picture first (small and quick), then the whole frames'.
+    const lists = p.layers.flatMap((l) => (l.kind === 'drawing' && wanted.has(l.items) ? [l.items] : []));
+    wanted.clear();
+    if (animView) for (const l of full.layers) if (l.kind === 'drawing') lists.push(...(isAnimated(l) ? runsOf(l).map((r) => l.frames[r.start]) : [l.items]));
+    for (const items of lists) {
+      if (!items.length || drawingPic(full, items)) continue;
+      if (made && !more()) { left = true; break; }
+      made++;
+      if (!paintDrawingPic(full, items, deps.assets, more)) { left = true; break; }
+    }
+    const drawings = made;
+    if (animView && !left) ({ made, left } = pumpFrames(made, more));
+    if (left && !loadingFootage) scheduleThumbs(made ? 20 : 400);
+    if (drawings) refreshLayers(); // (it asks again for what it still lacks)
+    if (made && animView) timeline.refreshThumbs();
+  }
+  /** The pictures of whole frames, the current one first. */
+  function pumpFrames(made: number, more: () => boolean): { made: number; left: boolean } {
     remapThumbs();
     const n = frameCount(full);
     const order = Array.from({ length: n }, (_, i) => (cur + i) % n); // the current frame first, then onwards
-    const t0 = performance.now();
-    let made = 0, left = false;
-    // Each drawing's own picture first (small and quick), then the whole frames'.
-    for (const l of full.layers) {
-      const lists = l.kind !== 'drawing' ? [] : isAnimated(l) ? runsOf(l).map((r) => l.frames[r.start]) : [l.items];
-      for (const items of lists) {
-        if (!items.length || celPics.has(items)) continue;
-        if (made && performance.now() - t0 > 8) { left = true; break; }
-        celPics.set(items, celThumb(full, items, deps.assets));
-        made++;
-      }
-    }
+    let left = false;
     for (const f of order) {
       const key = frameKeys[f];
       if (!key || thumbPool.has(key)) continue;
@@ -733,15 +812,13 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
         left = true;
         continue;
       }
-      if (made && performance.now() - t0 > 8) { left = true; break; } // keep each slice short
-      const pic = frameThumb(full, f, deps.assets, 96);
+      if (made && !more()) { left = true; break; }
+      const pic = frameThumb(full, f, deps.assets);
       if (!pic) { left = true; continue; } // a look in it isn't ready yet
       thumbPool.set(key, pic);
       made++;
-      if (performance.now() - t0 > 8) { left = true; break; } // one slow picture is the whole slice
     }
-    if (made) timeline.refreshThumbs();
-    if (left && !loadingFootage) scheduleThumbs(made ? 30 : 400);
+    return { made, left };
   }
 
   /** The menu of the frame you are on: tapped again in the bar or the timeline. */
@@ -876,70 +953,11 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     timeline.refresh();
   }
 
-  /** Faint copies of the drawings before (red) and after (blue), fainter further away, drawn over the canvas while not playing. */
-  function onionImage(full_: Project = full): OffscreenCanvas | null {
-    if (frameCount(full_) < 2 || !animOf(full_).onion || playing) return null;
-    if (onionPlan?.of !== full_ || onionPlan.cur !== cur || onionPlan.key.includes('loading')) onionPlan = { of: full_, cur, ...onionSteps(full_) };
-    const { key, steps } = onionPlan;
-    const i = onions.findIndex((o) => o.key === key);
-    if (i >= 0) { if (i) onions.unshift(...onions.splice(i, 1)); return onions[0].canvas; }
-    const canvas = drawOnion(steps);
-    onions = [{ key, canvas }, ...onions].slice(0, 2);
-    return canvas;
-  }
-  /** The drawings to show and how, and a key for them: drawing on this frame changes neither, so the image is kept. */
-  function onionSteps(full: Project): { key: string; steps: { items: Item[]; color: string; alpha: number }[] } {
-    const skin = skinOf(full);
-    const animated = full.layers.filter((l) => l.visible && isAnimated(l));
-    // Each layer counts its own drawings, so a held one is one step however long it lasts.
-    const around = animated.map((l) => (isAnimated(l) ? { l, ...onionRuns(l, cur, skin.before, skin.after) } : null));
-    const steps = [3, 2, 1].flatMap((d) => [['before', d, '#ff3d6e', 0.32], ['after', d, '#2f7bff', 0.22]] as const); // the nearest on top
-    const out: { items: Item[]; color: string; alpha: number }[] = [];
-    let key = '';
-    for (const [when, d, color, most] of steps) {
-      const lists = around.flatMap((x) => (x && x[when][d - 1] !== undefined ? [x.l.frames[x[when][d - 1]]] : []));
-      const items = lists.flat().map((it) => (isLookItem(it) ? plainItem(it) : it)); // modifiers as outlines
-      if (!items.length) continue;
-      const alpha = Math.min(1, ((most * skin.strength) / 60) * [1, 0.6, 0.38][d - 1]);
-      out.push({ items, color, alpha });
-      const loading = items.some((it) => it.kind === 'fill' && !deps.assets.get(it.mask)); // drawn again once it is here
-      key += `${color},${alpha}${loading ? ',loading' : ''}:${sigKey(lists)};`;
-    }
-    return { key, steps: out };
-  }
-  function drawOnion(steps: { items: Item[]; color: string; alpha: number }[]): OffscreenCanvas | null {
-    if (!steps.length) return null;
-    let canvas: OffscreenCanvas | null = null;
-    const tmp = new OffscreenCanvas(full.width, full.height);
-    const tg = tmp.getContext('2d')!;
-    for (const { items, color, alpha } of steps) {
-      tg.globalCompositeOperation = 'source-over';
-      tg.clearRect(0, 0, tmp.width, tmp.height);
-      for (const op of mergeLayout(items)) drawOp(tg, op, deps.assets);
-      tg.globalCompositeOperation = 'source-in';
-      tg.fillStyle = color;
-      tg.fillRect(0, 0, tmp.width, tmp.height);
-      canvas ??= new OffscreenCanvas(full.width, full.height);
-      const cg = canvas.getContext('2d')!;
-      cg.globalAlpha = alpha;
-      cg.drawImage(tmp, 0, 0);
-    }
-    return canvas;
-  }
-  /**
-   * On a held frame the first stroke starts a new drawing, and the held one turns into onion skin: its image is made
-   * while you pause there, so that the stroke doesn't wait for it.
-   */
-  function scheduleOnion(): void {
-    clearTimeout(onionTimer);
-    if (!newOnHeld || playing || closed) return;
-    onionTimer = window.setTimeout(() => {
-      const l = getLayer(full, full.activeLayerId);
-      if (closed || live || playing || exporting || !l || !isAnimated(l) || !isHeld(l, cur)) return;
-      const shown = onionImage();
-      onionImage(beginDrawing(full, l.id, cur));
-      if (shown) onionImage(); // the one on show stays the newest
-    }, 200);
+  /** Faint copies of the drawings before and after, over the picture while it isn't playing. */
+  function onionSkin(): Onion | null {
+    if (playing) return null;
+    if (onionPlan?.of !== full || onionPlan.cur !== cur) onionPlan = { of: full, cur, skin: onionAt(full, cur) };
+    return onionPlan.skin;
   }
   const undo = () => {
     if (exporting) return;
@@ -965,6 +983,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     const set = new Set(ids);
     const items = layer.items.filter((i) => set.has(i.id) && i.kind !== 'erase') as DrawItem[];
     if (!items.length) return;
+    if (items.some((i) => i.kind === 'stroke' && isSlowBrush(i.brush))) finishing.wake(); // it paints them again once they are put down
     hiddenIds = items.map((i) => i.id);
     pushGL();
     sel.begin({ items });
@@ -979,13 +998,13 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
   }
 
   function commitSelection(m: Mat2D, ids: string[]): void {
-    const layer = getLayer(p, p.activeLayerId);
+    const layer = getLayer(p, p.activeLayerId), still = sel.handOver();
     sel.clear();
     hiddenIds = null;
-    if (!layer) { pushGL(); return; }
-    if (isPlaced(layer)) commitProject(updateLayer(p, layer.id, { transform: mul(m, layer.transform) }));
-    else commitProject(updateLayer(p, layer.id, { items: transformItems(layer, ids, m).items }));
-    pushGL();
+    if (!layer) pushGL();
+    else if (isPlaced(layer)) commitProject(updateLayer(p, layer.id, { transform: mul(m, layer.transform) }));
+    else commitProject(updateLayer(p, layer.id, { items: transformItems(layer, ids, m).items }), still ?? undefined);
+    if (still && !settling.has(still)) still.done();
   }
 
   /** On an image layer the select tool always shows the box around the image. */
@@ -1003,9 +1022,10 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     const base = sel.pending ? transformItems(layer, ids, sel.matrix) : layer;
     const out = fn(base, new Set(ids));
     sel.clear();
-    hiddenIds = null;
+    hiddenIds = out.again.length ? out.again : null; // picked up again right away: not painted into the picture first
     commitProject(updateLayer(p, layer.id, { items: out.layer.items }));
     if (out.again.length) startSelection(out.again);
+    if (!sel.active && hiddenIds) { hiddenIds = null; pushGL(); }
   }
 
   function selDelete(): void {
@@ -1113,13 +1133,20 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     stage.dataset.tool = t;
     syncSelect();
     try { safeStorage()?.setItem(TOOL_KEY, JSON.stringify({ tool: t === 'eyedropper' ? lastBrush : t, lastBrush, shape: shapeKind, lasso: lassoLook })); } catch { /* ignore */ }
+    // Ready by the time it is drawn with:
     const m = modifierInHand();
-    if (m && !glLost) compositor.warmLook(kindOf(m)); // ready by the time it is drawn with
+    if (m && !glLost) compositor.warmLook(kindOf(m));
+    if (isSlowBrush(inHand())) finishing.wake();
+    if (isMaterial(inHand())) following.wake();
     refreshSize();
+  }
+  /** What the tool in hand paints with ('': nothing of its own). */
+  function inHand(): string {
+    return tool === 'lasso' ? (isLassoPaper(lassoLook) ? LASSO_PAPER[lassoLook] : lassoLook) : isBrush(tool) ? tool : tool === 'shape' ? lastBrush : '';
   }
   /** The modifier the tool in hand paints, if it is one. */
   function modifierInHand(): LookBrush | null {
-    const k = tool === 'lasso' ? lassoLook : isBrush(tool) ? tool : tool === 'shape' ? lastBrush : '';
+    const k = inHand();
     return isLookBrush(k) ? k : null;
   }
 
@@ -1279,6 +1306,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
   unfocusBtn.addEventListener('click', () => setFocus(false));
   const layersCtx: LayersCtx = {
     popover, assets: deps.assets, project: () => p, commit: commitProject,
+    picture: (items) => { const c = drawingPic(full, items); if (!c) { wanted.add(items); scheduleThumbs(); } return c; },
     preview: (next) => { if (next || previewed) { previewed = next; lookDue = true; } },
     frame: () => cur, go: goFrame,
     inks: () => { const color = palette.color(), color2 = palette.color2(); return { color, color2, more: [...new Set([color, color2, ...palette.recent()])] }; },
@@ -1693,15 +1721,15 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     if (!l || !now || !old || !isAnimated(l) || !isAnimated(now) || !isAnimated(old) || l.frames !== now.frames) return;
     showFresh({ ...full, layers: full.layers.map((x) => (x === l ? { ...l, frames: old.frames, held: old.held } : x)) });
   }
-  /** Puts new ink on frame f of a layer (its own drawing there, when the frame was held): one undo step. */
-  function addInk(layerId: string, item: Item, f = cur): void {
+  /** Puts new ink on frame f of a layer (its own drawing there, when the frame was held): one undo step. `still`: see pushGL. */
+  function addInk(layerId: string, item: Item, f = cur, still?: Still): void {
     if (fresh && fresh.now.activeLayerId !== layerId) dropFresh(fresh);
     endSelection(true);
     if (f >= frameCount(full)) return;
     const q = newOnHeld ? beginDrawing(full, layerId, f) : full;
     if (!getLayer(q, layerId)) return;
     const note = fresh?.note;
-    commitFull(storeFrame(appendItem(atFrame(q, f), layerId, item), f));
+    commitFull(storeFrame(appendItem(atFrame(q, f), layerId, item), f), still);
     if (note) say(note);
   }
   /** The drawing colors that show in new ink go to the recent ones. */
@@ -1772,7 +1800,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
       const pr = pressOf(settings[tool], pressure);
       if (pr.w) item.w = pr.w;
       if (pr.a) item.a = pr.a;
-      live = { kind: 'stroke', predicted: [], item, preview: isLookBrush(tool) ? null : new LiveStroke(item, deps.assets), times: [performance.now()] };
+      live = { kind: 'stroke', predicted: [], item, preview: isLookBrush(tool) ? null : new LiveStroke(item, deps.assets, { hand: following, painted: () => { overlayDirty = true; } }), times: [performance.now()] };
     } else if (tool === 'shape') {
       const s = settings[lastBrush];
       live = {
@@ -1890,14 +1918,22 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     overlayDirty = true;
     cancelHold();
     if (!l || closed) return;
+    const color = palette.color(), preview = l.kind === 'stroke' || l.kind === 'erase' ? l.preview : null;
+    const still: Still = { draw: (ctx) => drawInk(ctx, l as Ink, [], color), done: () => preview?.done() };
+    const later = putDown(l, still);
+    if (!settling.has(still)) still.done();
+    return later;
+  }
+  /** What was drawn goes into the drawing. */
+  function putDown(l: Live, still: Still): Promise<void> | void {
     if (l.kind === 'filltap') { void fillAt(l.x, l.y); return; }
     if (l.kind === 'lassofill') {
       if (l.points.length < 6 || isTapPoints(l.points)) return;
-      if (!l.as) return lassoFill(l.points);
+      if (!l.as) return lassoFill(l.points, still);
       const on = activeDrawingLayer();
       if (!on) return;
       const piece: StrokeItem = { ...l.as, points: l.points, closed: true };
-      addInk(on.id, piece);
+      addInk(on.id, piece, cur, still);
       inkUsed(piece);
       pickUp(piece);
       return;
@@ -1933,9 +1969,9 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
       item = l.as ? { ...l.as, ...shapeArea(l.item.shape, l.item.a, l.item.b) } : l.item;
     }
     if (!item || (dismissPress && isTap(item))) return;
-    if (item.kind === 'erase') commitProject(appendItem(p, layer.id, item));
+    if (item.kind === 'erase') commitProject(appendItem(p, layer.id, item), still);
     else if (trace && l.kind === 'stroke') addTrace(layer.id, l.item, l.times, trace);
-    else { addInk(layer.id, item); pickUp(item); }
+    else { addInk(layer.id, item, cur, still); pickUp(item); }
     if (item.kind !== 'erase') inkUsed(item);
   }
 
@@ -1954,6 +1990,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
   function pickAt(x: number, y: number): void {
     if (x < 0 || y < 0 || x >= p.width || y >= p.height || glLost) return;
     pickPos = [x, y];
+    if (settling.size) pushGL(); // the color is picked from the finished picture
     const [r, g, b, a] = compositor.readPixel(x, y);
     palette.setColor(a === 0 ? p.background : rgbToHex(r, g, b));
   }
@@ -1969,16 +2006,12 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     const { boil } = settings.fill;
     const opacity = 1; // a see-through fill would show the seam it covers under the line
     try {
-      const W = p.width, H = p.height;
-      const c = new OffscreenCanvas(W, H);
-      const g = c.getContext('2d', { willReadFrequently: true })!;
-      for (const op of mergeLayout(layer.items.filter((it) => !isLookItem(it)))) drawOp(g, op, deps.assets); // as shown: merged pieces are one shape
-      const rgba = g.getImageData(0, 0, W, H).data;
+      const W = p.width, H = p.height, rgba = layerPixels(layer);
       const flood = floodFill(rgba, W, H, x, y);
       if (!flood) return;
       const res = growFill(flood, rgba, W, H); // tuck under the lines' soft edges so no seam shows
-      const img = new ImageData(res.w, res.h);
-      for (let i = 0; i < res.mask.length; i++) img.data[i * 4 + 3] = res.mask[i];
+      const img = new ImageData(res.w, res.h), alphas = new Uint32Array(img.data.buffer);
+      for (let i = 0; i < res.mask.length; i++) alphas[i] = res.mask[i] << 24; // black, as see-through as the mask says
       const mc = new OffscreenCanvas(res.w, res.h);
       mc.getContext('2d')!.putImageData(img, 0, 0);
       await addFillMask(layer.id, mc, res, color, opacity, boil, undefined, { frame: at, fresh: false });
@@ -1990,8 +2023,18 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     }
   }
 
+  /** A layer's own picture, canvas-sized: the graphics chip has it already; a layer that isn't shown is painted here. */
+  function layerPixels(layer: DrawingLayer): Uint8ClampedArray {
+    if (settling.size) pushGL(); // (with the ink that is still being finished)
+    const have = glLost ? null : compositor.readLayer(layer, deps.assets);
+    if (have) return have;
+    const g = new OffscreenCanvas(p.width, p.height).getContext('2d')!;
+    for (const op of mergeLayout(layer.items.filter((it) => !isLookItem(it)))) drawOp(g, op, deps.assets); // as shown: merged pieces are one shape
+    return g.getImageData(0, 0, p.width, p.height).data;
+  }
+
   /** Fills the inside of a freehand loop (closed back to its start; crossings still fill). */
-  async function lassoFill(pts: number[]): Promise<void> {
+  async function lassoFill(pts: number[], still: Still): Promise<void> {
     const layer = activeDrawingLayer();
     if (!layer || filling) return;
     const box = pointsBox(pts, p.width, p.height, 1);
@@ -2000,7 +2043,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
       // the torn paper brushes, as one closed piece along the loop
       const brush = LASSO_PAPER[lassoLook];
       const item = lassoPaperItem({ id: newId(), look: lassoLook, loop: pts.map(r2), color: palette.color(), color2: palette.color2(), seed: randomSeed(), settings: settings[brush] });
-      addInk(layer.id, item);
+      addInk(layer.id, item, cur, still);
       inkUsed(item);
       return;
     }
@@ -2069,28 +2112,14 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
       ctx.drawImage(stickerGhost(moving), 0, 0, moving.w, moving.h);
       ctx.restore();
     }
-    const skin = onionImage();
-    if (skin) {
-      ctx.save();
-      ctx.setTransform(...viewMatrix(view));
-      ctx.drawImage(skin, 0, 0);
-      ctx.restore();
-    }
-    if (live && (live.kind === 'stroke' || live.kind === 'erase' || live.kind === 'shape')) {
-      const t = viewMatrix(view);
-      if (live.kind === 'shape') {
-        // a few dozen points at most; torn paper shows as a plain band until it is put down (tearing is too slow per move)
-        const torn = live.item.brush === 'torn' || live.item.brush === 'torn2';
-        if (live.as && live.item.shape !== 'line') drawLoop(ctx, shapeArea(live.item.shape, live.item.a, live.item.b).points, !isLookBrush(live.as.brush));
-        else drawItem(ctx, { ...live.item, transform: t, ...(torn || live.as ? { brush: 'marker' as const, opacity: live.item.opacity * (torn ? 0.8 : 0.45) } : {}) }, deps.assets);
-      } else if (live.preview) live.preview.render(ctx, t, live.predicted); // incremental: only the new segment is drawn each frame
-      else if (live.kind === 'stroke' && compositor.missing(kindOf(live.item.brush as LookBrush))) drawItem(ctx, { ...plainItem(live.item), transform: t }, deps.assets); // its look isn't ready yet
-    }
+    settling.draw((still) => still.draw(ctx)); // ink that is being finished
+    if (live?.kind === 'stroke' || live?.kind === 'erase') drawInk(ctx, live, live.predicted);
+    else if (live?.kind === 'shape') drawInk(ctx, live);
     if (eraseQueue.length) {
       const t = viewMatrix(view);
       for (const e of eraseQueue) drawItem(ctx, { ...e.look, transform: t }, deps.assets); // cuts still being made
     }
-    if (live?.kind === 'lassofill') drawLoop(ctx, live.points, !live.as || !isLookBrush(live.as.brush));
+    if (live?.kind === 'lassofill') drawInk(ctx, live);
     const pathLine = live?.kind === 'path' ? live.points : (() => { const a = getLayer(p, p.activeLayerId); return a?.kind === 'sticker' && !playing ? a.path?.pts : undefined; })();
     if (pathLine && pathLine.length >= 4) {
       ctx.save();
@@ -2114,6 +2143,19 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     placeBar();
   }
 
+  /** Ink on its way, over the picture. `color`: what a loop is filled with. */
+  function drawInk(ctx: OffscreenCanvasRenderingContext2D, l: Ink, predicted: number[] = [], color = palette.color()): void {
+    const t = viewMatrix(view);
+    if (l.kind === 'lassofill') drawLoop(ctx, l.points, !l.as || !isLookBrush(l.as.brush), color);
+    else if (l.kind === 'shape') {
+      // a few dozen points at most; torn paper shows as a plain band until it is put down (tearing is too slow per move)
+      const torn = l.item.brush === 'torn' || l.item.brush === 'torn2';
+      if (l.as && l.item.shape !== 'line') drawLoop(ctx, shapeArea(l.item.shape, l.item.a, l.item.b).points, !isLookBrush(l.as.brush), color);
+      else drawItem(ctx, { ...l.item, transform: t, ...(torn || l.as ? { brush: 'marker' as const, opacity: l.item.opacity * (torn ? 0.8 : 0.45) } : {}) }, deps.assets);
+    } else if (l.preview) l.preview.render(ctx, t, predicted); // incremental: only the new segment is drawn each frame
+    else if (l.kind === 'stroke' && compositor.missing(kindOf(l.item.brush as LookBrush))) drawItem(ctx, { ...plainItem(l.item), transform: t }, deps.assets); // its look isn't ready yet
+  }
+
   let ghost: { layer: StickerLayer; frame: number; canvas: OffscreenCanvas } | null = null;
   /** A sticker as it shows now, drawn once at up to 1024 px (the overlay shows it while it is being moved). */
   function stickerGhost(l: StickerLayer): OffscreenCanvas {
@@ -2130,7 +2172,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
   }
 
   /** The loop being drawn, dashed; `filled`: with the color it will be (a modifier shows in the picture itself). */
-  function drawLoop(ctx: OffscreenCanvasRenderingContext2D, pts: number[], filled: boolean): void {
+  function drawLoop(ctx: OffscreenCanvasRenderingContext2D, pts: number[], filled: boolean, color: string): void {
     if (pts.length < 4) return;
     const path = () => {
       ctx.setTransform(...viewMatrix(view));
@@ -2143,7 +2185,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     path();
     if (filled) {
       ctx.globalAlpha = 0.45;
-      ctx.fillStyle = palette.color();
+      ctx.fillStyle = color;
       ctx.fill('nonzero');
       ctx.globalAlpha = 1;
     }
@@ -2426,12 +2468,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
   }
 
   const resize = () => {
-    dpr = window.devicePixelRatio || 1;
-    const w = Math.max(1, Math.round(stage.clientWidth * dpr)), h = Math.max(1, Math.round(stage.clientHeight * dpr));
-    if (glCanvas.width !== w || glCanvas.height !== h) {
-      glCanvas.width = overlay.width = w;
-      glCanvas.height = overlay.height = h;
-    }
+    sizeCanvases();
     popover.close();
     fitted = true;
     setView(fit());
@@ -2474,6 +2511,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
         lookMs = performance.now() - t0;
       }
       if (compositor.looksArrived()) { dirty = true; overlayDirty = true; }
+      if (compositor.setOnion(onionSkin(), deps.assets)) dirty = true;
     }
     // On a drawing too large to keep every boil step ready, the boil rests while the pen is down, so the stroke keeps up.
     const inking = live?.kind === 'stroke' || live?.kind === 'erase' || live?.kind === 'shape' || live?.kind === 'lassofill';
@@ -2499,7 +2537,11 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
       clearTimeout(toastTimer);
       cancelHold();
       clearTimeout(thumbTimer);
-      clearTimeout(onionTimer);
+      clearTimeout(warmTimer);
+      finishing.dispose();
+      following.dispose();
+      settling.clear();
+      spares.drop();
       timeline.dispose();
       player.dispose();
       document.removeEventListener('visibilitychange', onHidden);

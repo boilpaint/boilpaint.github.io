@@ -101,3 +101,54 @@ describe('growFill', () => {
     expect(growFill(res, image(3, 3, () => T), 3, 3, 0)).toBe(res);
   });
 });
+
+describe('on noisy pictures', () => {
+  /** The plainest way: spread to the four neighbors as long as they are close to the first color. */
+  const slowly = (px: Uint8ClampedArray, w: number, h: number, x: number, y: number, tolerance: number) => {
+    const at = (cx: number, cy: number) => px.subarray((cy * w + cx) * 4, (cy * w + cx) * 4 + 4), first = [...at(x, y)];
+    const inside = new Set<number>(), next = [[x, y]];
+    while (next.length) {
+      const [cx, cy] = next.pop()!;
+      if (cx < 0 || cy < 0 || cx >= w || cy >= h || inside.has(cy * w + cx) || at(cx, cy).some((v, i) => Math.abs(v - first[i]) > tolerance)) continue;
+      inside.add(cy * w + cx);
+      next.push([cx + 1, cy], [cx - 1, cy], [cx, cy + 1], [cx, cy - 1]);
+    }
+    return inside;
+  };
+
+  test('it finds the same area as the plainest search', () => {
+    let s = 5;
+    const rnd = () => (s = (Math.imul(s, 1103515245) + 12345) >>> 0) / 2 ** 32;
+    for (let round = 0; round < 40; round++) {
+      const w = 5 + Math.floor(rnd() * 20), h = 5 + Math.floor(rnd() * 20), px = new Uint8ClampedArray(w * h * 4);
+      for (let i = 0; i < px.length; i += 4) { const v = rnd(); if (v > 0.35) px.set(v > 0.6 ? [200, 60, 20, 255] : [Math.floor(200 + rnd() * 50), 60, 20, Math.floor(215 + rnd() * 40)], i); }
+      const x = Math.floor(rnd() * w), y = Math.floor(rnd() * h), want = slowly(px, w, h, x, y, 32), got = floodFill(px, w, h, x, y)!;
+      const mine = new Set<number>();
+      got.mask.forEach((v, i) => { if (v) mine.add((got.y + Math.floor(i / got.w)) * w + got.x + (i % got.w)); });
+      expect([...mine].sort((a, b) => a - b)).toEqual([...want].sort((a, b) => a - b));
+    }
+  });
+
+  test('it grows a step at a time, through soft pixels only', () => {
+    let s = 9;
+    const rnd = () => (s = (Math.imul(s, 1103515245) + 12345) >>> 0) / 2 ** 32;
+    for (let round = 0; round < 40; round++) {
+      const w = 5 + Math.floor(rnd() * 20), h = 5 + Math.floor(rnd() * 20), px = new Uint8ClampedArray(w * h * 4), r = 1 + (round % 3);
+      for (let i = 3; i < px.length; i += 4) { const v = rnd(); px[i] = v < 0.4 ? 0 : v < 0.7 ? 40 + rnd() * 80 : 130 + rnd() * 125; }
+      const x = Math.floor(rnd() * w), y = Math.floor(rnd() * h), from = floodFill(px, w, h, x, y)!, got = growFill(from, px, w, h, r);
+      let want = new Set<number>();
+      from.mask.forEach((v, i) => { if (v) want.add((from.y + Math.floor(i / from.w)) * w + from.x + (i % from.w)); });
+      for (let step = 0; step < r; step++) {
+        const more = new Set(want);
+        for (const p of want) for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+          const cx = (p % w) + dx, cy = Math.floor(p / w) + dy;
+          if (cx >= 0 && cy >= 0 && cx < w && cy < h && px[(cy * w + cx) * 4 + 3] < 128) more.add(cy * w + cx);
+        }
+        want = more;
+      }
+      const mine: number[] = [];
+      got.mask.forEach((v, i) => { if (v) mine.push((got.y + Math.floor(i / got.w)) * w + got.x + (i % got.w)); });
+      expect(mine.sort((a, b) => a - b)).toEqual([...want].sort((a, b) => a - b));
+    }
+  });
+});

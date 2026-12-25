@@ -2,7 +2,7 @@ import { mul } from '../model/geometry';
 import { isLookBrush } from '../model/looks';
 import { mulberry32 } from '../model/rng';
 import type { EraseItem, Mat2D, StrokeItem } from '../model/types';
-import { drawItem, pressurePath, strokePath, type AssetCache } from './brushes';
+import { drawItem, pressurePath, sketch, strokePath, type AssetCache } from './brushes';
 
 // What torn paper (torn.ts) and the modifiers' masks (look-mask.ts) are cut out with.
 
@@ -23,7 +23,7 @@ export const scaleOf = (t: Mat2D) => Math.max(Math.hypot(t[0], t[1]), Math.hypot
 // ---- noise: one tileable two-octave value-noise tile, built once ----
 const NT = 256;
 let noise: Float32Array | null = null;
-function noiseTile(): Float32Array {
+export function noiseTile(): Float32Array {
   if (noise) return noise;
   const rnd = mulberry32(90210);
   const out = new Float32Array(NT * NT);
@@ -46,20 +46,40 @@ function noiseTile(): Float32Array {
 }
 
 const cans = new Map<string, OffscreenCanvas>();
-/** A scratch canvas by name, clear all over, at least w x h (shared: use it before asking for the same name again). */
-export function can(name: string, w: number, h: number): OffscreenCanvas {
+/**
+ * A scratch canvas by name, clear all over, at least w x h (shared: use it before asking for the same name again). Only
+ * its w x h corner can be painted on: it stays as big as the biggest piece so far.
+ */
+export function can(what: string, w: number, h: number): OffscreenCanvas {
+  const name = sketch.on ? `${what} sketch` : what;
   let c = cans.get(name);
   if (!c || c.width < w || c.height < h) {
     c = new OffscreenCanvas(Math.max(w, c?.width ?? 0), Math.max(h, c?.height ?? 0));
     cans.set(name, c);
   }
-  const g = c.getContext('2d')!;
+  const g = c.getContext('2d', { willReadFrequently: sketch.on })!;
+  g.restore(); // the clip from last time
   g.setTransform(1, 0, 0, 1, 0, 0);
   g.globalAlpha = 1;
   g.globalCompositeOperation = 'source-over';
   g.filter = 'none';
-  g.clearRect(0, 0, c.width, c.height); // all of it: a blur would pick up what an earlier, bigger piece left beyond w x h
+  g.clearRect(0, 0, c.width, c.height);
+  g.save();
+  g.beginPath();
+  g.rect(0, 0, w, h);
+  g.clip();
   return c;
+}
+
+/**
+ * Draws the W x H corner of a scratch canvas onto another, blurred by `px` and moved by dx, dy. Just the corner: blurring
+ * all of a bigger canvas takes longer and comes out a little different.
+ */
+export function blurOnto(c: OffscreenCanvas, of: OffscreenCanvas, W: number, H: number, px: number, dx = 0, dy = 0): void {
+  const g = c.getContext('2d')!;
+  g.filter = `blur(${px}px)`;
+  g.drawImage(of, 0, 0, W, H, dx, dy, W, H);
+  g.filter = 'none';
 }
 
 /** A stroke's points where they are on the canvas. */
@@ -134,38 +154,51 @@ export function sweep(g: Ctx, members: StrokeItem[], cuts: EraseItem[][], ox: nu
 }
 
 /**
- * Blurs the swept mask in `src` and thresholds it against the noise, writing torn masks (alpha) into the `outs`
- * canvases: one per threshold. Higher thresholds eat further into the shape. The noise is sampled in canvas px, so a
- * merged shape's edge stays put when a far part of it changes.
+ * One torn edge: the shape it is torn from (the first or the second), how far the noise moves it, and where it is cut
+ * (higher eats further into the shape).
  */
-export function tear(src: OffscreenCanvas, W: number, H: number, ox: number, oy: number, blur: number, amp: number, seed: number,
-  outs: Array<[OffscreenCanvas, number]>): void {
-  const b = can('torn-blur', W, H);
-  const bg = b.getContext('2d')!;
-  bg.filter = `blur(${Math.max(0.5, blur)}px)`;
-  bg.drawImage(src, 0, 0);
-  bg.filter = 'none';
-  const a = bg.getImageData(0, 0, W, H).data;
-  const n = noiseTile();
-  const sx = Math.round(ox) + (seed & 255), sy = Math.round(oy) + ((seed >>> 8) & 255);
-  const imgs = outs.map(([c]) => c.getContext('2d')!.createImageData(W, H));
-  const soft = 0.05;
-  for (let y = 0; y < H; y++) {
-    const row = ((((y + sy) % NT) + NT) % NT) * NT;
-    for (let x = 0; x < W; x++) {
-      const i = y * W + x, v = a[i * 4 + 3] / 255;
-      if (v === 0) continue;
-      const nz = n[row + ((((x + sx) % NT) + NT) % NT)] * amp;
-      for (let k = 0; k < outs.length; k++) {
-        const t = (v + nz - outs[k][1]) / soft;
-        if (t <= -1) continue;
-        const d = imgs[k].data;
-        d[i * 4] = d[i * 4 + 1] = d[i * 4 + 2] = 255;
-        d[i * 4 + 3] = t >= 1 ? 255 : Math.round((t + 1) * 127.5);
+export interface Tear { from: 0 | 1; amp: number; seed: number; at: number }
+
+/**
+ * Torn masks, white with alpha, worked out from how much of each pixel is covered by the first shape (red) and the second
+ * (green), both blurred. The noise is sampled in canvas px, so a merged shape's edge stays put when a far part of it
+ * changes. Pure.
+ */
+export function tornEdges(px: Uint8ClampedArray, W: number, H: number, ox: number, oy: number, tears: readonly Tear[]): Uint32Array<ArrayBuffer>[] {
+  const n = noiseTile(), soft = 0.05;
+  return tears.map(({ from, amp, seed, at }) => {
+    const out = new Uint32Array(W * H), sx = Math.round(ox) + (seed & 255), sy = Math.round(oy) + ((seed >>> 8) & 255);
+    for (let y = 0, i = 0; y < H; y++) {
+      const row = ((y + sy) & (NT - 1)) * NT;
+      for (let x = 0; x < W; x++, i++) {
+        const v = px[i * 4 + from];
+        if (v === 0) continue;
+        const t = (v / 255 + n[row + ((x + sx) & (NT - 1))] * amp - at) / soft;
+        if (t >= 1) out[i] = 0xffffffff;
+        else if (t > -1) { const a = Math.round((t + 1) * 127.5); if (a) out[i] = ((a << 24) | 0xffffff) >>> 0; }
       }
     }
-  }
-  outs.forEach(([c], k) => c.getContext('2d')!.putImageData(imgs[k], 0, 0));
+    return out;
+  });
+}
+
+/**
+ * Tears edges from one or two swept shapes, each blurred by so many px first, onto canvases of their own. The shapes are
+ * read back in one go: every time a picture is read, the app waits until the graphics chip has drawn all it was given.
+ */
+export function tear(shapes: readonly { of: OffscreenCanvas; blur: number }[], W: number, H: number, ox: number, oy: number, tears: readonly (Tear & { to: OffscreenCanvas })[]): void {
+  const both = can('torn-both', W, H), g = both.getContext('2d')!;
+  g.fillStyle = '#000';
+  g.fillRect(0, 0, W, H);
+  g.globalCompositeOperation = 'lighter';
+  shapes.forEach(({ of, blur }, i) => {
+    const b = can('torn-blur', W, H);
+    blurOnto(b, of, W, H, Math.max(0.5, blur));
+    fillWith(b, W, H, i ? '#0f0' : '#f00');
+    g.drawImage(b, 0, 0, W, H, 0, 0, W, H);
+  });
+  tornEdges(g.getImageData(0, 0, W, H).data, W, H, ox, oy, tears).forEach((edge, k) =>
+    tears[k].to.getContext('2d')!.putImageData(new ImageData(new Uint8ClampedArray(edge.buffer), W, H), 0, 0));
 }
 
 /** Turns what is drawn on c into one color. */

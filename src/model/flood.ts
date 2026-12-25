@@ -6,7 +6,9 @@ export function floodFill(rgba: Uint8ClampedArray, w: number, h: number, x: numb
   if (!(sx >= 0 && sy >= 0 && sx < w && sy < h)) return null;
   const si = (sy * w + sx) * 4;
   const r0 = rgba[si], g0 = rgba[si + 1], b0 = rgba[si + 2], a0 = rgba[si + 3];
+  const whole = new Uint32Array(rgba.buffer, rgba.byteOffset, w * h), first = whole[sy * w + sx]; // most of an area is one color exactly
   const match = (p: number) => {
+    if (whole[p] === first) return true;
     const i = p * 4;
     return Math.abs(rgba[i] - r0) <= tolerance && Math.abs(rgba[i + 1] - g0) <= tolerance && Math.abs(rgba[i + 2] - b0) <= tolerance && Math.abs(rgba[i + 3] - a0) <= tolerance;
   };
@@ -54,23 +56,31 @@ export function growFill(res: FloodResult, rgba: Uint8ClampedArray, w: number, h
   const x0 = Math.max(0, res.x - r), y0 = Math.max(0, res.y - r);
   const x1 = Math.min(w, res.x + res.w + r), y1 = Math.min(h, res.y + res.h + r);
   const mw = x1 - x0, mh = y1 - y0;
-  let cur = new Uint8Array(mw * mh);
-  for (let row = 0; row < res.h; row++) {
-    for (let col = 0; col < res.w; col++) {
-      if (res.mask[row * res.w + col]) cur[(row + res.y - y0) * mw + col + res.x - x0] = 255;
+  const mask = new Uint8Array(mw * mh);
+  for (let row = 0; row < res.h; row++) mask.set(res.mask.subarray(row * res.w, (row + 1) * res.w), (row + res.y - y0) * mw + res.x - x0);
+  // The pixels at its rim: only next to those can it grow, and then only next to the ones it just gained.
+  let rim: number[] = [];
+  for (let row = 0; row < mh; row++) {
+    for (let i = row * mw, end = i + mw, start = i; i < end; i++) {
+      if (mask[i] && !((i === start || mask[i - 1]) && (i === end - 1 || mask[i + 1]) && (row === 0 || mask[i - mw]) && (row === mh - 1 || mask[i + mw]))) rim.push(i);
     }
   }
-  const open = (col: number, row: number) => rgba[((row + y0) * w + col + x0) * 4 + 3] < SOFT_ALPHA;
   for (let step = 0; step < r; step++) {
-    const next = cur.slice();
-    for (let row = 0; row < mh; row++) {
-      for (let col = 0; col < mw; col++) {
-        const i = row * mw + col;
-        if (cur[i] || !open(col, row)) continue;
-        if ((col > 0 && cur[i - 1]) || (col < mw - 1 && cur[i + 1]) || (row > 0 && cur[i - mw]) || (row < mh - 1 && cur[i + mw])) next[i] = 255;
-      }
+    const gained: number[] = [];
+    const add = (col: number, row: number) => {
+      const i = row * mw + col;
+      if (mask[i] || rgba[((row + y0) * w + col + x0) * 4 + 3] >= SOFT_ALPHA) return;
+      mask[i] = 255;
+      gained.push(i);
+    };
+    for (const i of rim) {
+      const row = Math.floor(i / mw), col = i - row * mw;
+      if (col > 0) add(col - 1, row);
+      if (col < mw - 1) add(col + 1, row);
+      if (row > 0) add(col, row - 1);
+      if (row < mh - 1) add(col, row + 1);
     }
-    cur = next;
+    rim = gained;
   }
-  return { mask: cur, x: x0, y: y0, w: mw, h: mh };
+  return { mask, x: x0, y: y0, w: mw, h: mh };
 }

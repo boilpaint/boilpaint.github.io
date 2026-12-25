@@ -54,10 +54,6 @@ export function finishProgram(gl: GL, { prog, v, f }: PendingProgram, uniforms: 
   return { prog, u };
 }
 
-export function createProgram(gl: GL, vs: string, fs: string, uniforms: string[]): Program {
-  return finishProgram(gl, startProgram(gl, vs, fs), uniforms);
-}
-
 function setSampling(gl: GL, filter: number): void {
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
@@ -73,7 +69,7 @@ export function createImageTexture(gl: GL): WebGLTexture {
   return tex;
 }
 
-/** An immutable RGBA8 w×h texture, refilled with uploadSub (no reallocation per upload). */
+/** An RGBA8 w×h texture to paint into; what it holds at first is not to be relied on. */
 export function createCanvasTexture(gl: GL, w: number, h: number): WebGLTexture {
   const tex = gl.createTexture()!;
   gl.bindTexture(gl.TEXTURE_2D, tex);
@@ -107,33 +103,15 @@ export function uploadMask(gl: GL, tex: WebGLTexture, src: OffscreenCanvas): voi
   gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, gl.RED, gl.UNSIGNED_BYTE, src);
 }
 
-/** Refill a texture made by createCanvasTexture with a same-size canvas (texSubImage2D, no reallocation). */
-export function uploadSub(gl: GL, tex: WebGLTexture, src: OffscreenCanvas | HTMLCanvasElement): void {
+/** Copies box [x0, y0, x1, y1) of a canvas into a texture, from x, y on (premultiplied, top-down). */
+export function uploadBox(gl: GL, tex: WebGLTexture, x: number, y: number, src: OffscreenCanvas, box: readonly [number, number, number, number]): void {
   gl.bindTexture(gl.TEXTURE_2D, tex);
   setUnpack(gl);
-  gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, src);
-}
-
-let regionCanvas: OffscreenCanvas | null = null;
-
-/**
- * Refill only box [x0, y0, x1, y1) of a createCanvasTexture texture from the same box of a same-size canvas.
- * The box is copied into a box-sized canvas first (an exact premultiplied copy), so no sub-rectangle unpack is needed.
- */
-export function uploadRegion(gl: GL, tex: WebGLTexture, src: OffscreenCanvas, box: [number, number, number, number]): void {
-  const [x0, y0, x1, y1] = box;
-  const w = x1 - x0, h = y1 - y0;
-  if (w <= 0 || h <= 0) return;
-  regionCanvas ??= new OffscreenCanvas(w, h);
-  if (regionCanvas.width !== w || regionCanvas.height !== h) { regionCanvas.width = w; regionCanvas.height = h; }
-  const g = regionCanvas.getContext('2d')!;
-  g.setTransform(1, 0, 0, 1, 0, 0);
-  g.globalAlpha = 1;
-  g.globalCompositeOperation = 'copy';
-  g.drawImage(src, x0, y0, w, h, 0, 0, w, h);
-  gl.bindTexture(gl.TEXTURE_2D, tex);
-  setUnpack(gl);
-  gl.texSubImage2D(gl.TEXTURE_2D, 0, x0, y0, gl.RGBA, gl.UNSIGNED_BYTE, regionCanvas);
+  gl.pixelStorei(gl.UNPACK_SKIP_PIXELS, box[0]);
+  gl.pixelStorei(gl.UNPACK_SKIP_ROWS, box[1]);
+  gl.texSubImage2D(gl.TEXTURE_2D, 0, x, y, box[2] - box[0], box[3] - box[1], gl.RGBA, gl.UNSIGNED_BYTE, src);
+  gl.pixelStorei(gl.UNPACK_SKIP_PIXELS, 0);
+  gl.pixelStorei(gl.UNPACK_SKIP_ROWS, 0);
 }
 
 /**
@@ -149,6 +127,13 @@ export function uploadBitmap(gl: GL, tex: WebGLTexture, bmp: ImageBitmap): void 
   const g = c.getContext('2d')!;
   g.drawImage(bmp, 0, 0);
   uploadImage(gl, tex, c);
+}
+
+/** Copies a picture cut from a canvas with createImageBitmap into a texture, from x, y on: it is premultiplied and top-down as it is. */
+export function uploadPainted(gl: GL, tex: WebGLTexture, x: number, y: number, pic: ImageBitmap): void {
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  setUnpack(gl);
+  gl.texSubImage2D(gl.TEXTURE_2D, 0, x, y, gl.RGBA, gl.UNSIGNED_BYTE, pic);
 }
 
 export interface Target { tex: WebGLTexture; fbo: WebGLFramebuffer; w: number; h: number; levels: number }

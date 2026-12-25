@@ -1,7 +1,14 @@
-import { splitRuns } from '../model/runs';
+/**
+ * Every plain brush in a few sizes. /src/dev/brushes.html shows them as the graphics chip paints them; `await
+ * brushes.check()` paints each item with the canvas too: the ink should be the same to about a percent, and only the
+ * pixels at the edges should differ (the canvas smooths those in coarser steps).
+ */
+import { splitRuns, type RunOp } from '../model/runs';
 import { IDENTITY, type BrushId, type Item, type Mat2D } from '../model/types';
-import { RunRaster, runCacheKey } from '../render/raster';
 import type { AssetCache } from '../render/brushes';
+import { createCanvasTexture, getGL } from '../render/gl';
+import { InkPainter } from '../render/ink-paint';
+import { drawOp } from '../render/torn';
 
 const BRUSHES: BrushId[] = ['pencil', 'pen', 'marker', 'crayon', 'spray', 'pixel'];
 const SIZES = [1, 4, 16, 64];
@@ -55,9 +62,40 @@ async function main() {
     items.push({ id: id(), transform: at(LABEL_W + CELL_W * 3 + 20 + i * 36, sy + 200), kind: 'stroke', brush, color: '#000', size: 16, opacity: 1, points: [0, 0], boil: BOIL, seed: i });
   }
 
-  const raster = new RunRaster(W, H);
-  const runs = splitRuns(items);
-  const live = new Set(runs.map((r) => runCacheKey(r, assets)));
+  const gl = getGL(new OffscreenCanvas(1, 1)), ink = new InkPainter(gl), tex = createCanvasTexture(gl, W, H), fbo = gl.createFramebuffer();
+  /** The pixels (premultiplied) the graphics chip makes of these ops. */
+  const byChip = (ops: readonly RunOp[]): Uint8ClampedArray => {
+    ink.paint(tex, W, H, ops, assets, true);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+    const out = new Uint8ClampedArray(W * H * 4);
+    gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(out.buffer));
+    return out;
+  };
+  const byCanvas = (ops: readonly RunOp[]): Uint8ClampedArray => {
+    const g = new OffscreenCanvas(W, H).getContext('2d')!;
+    for (const op of ops) drawOp(g, op, assets);
+    return g.getImageData(0, 0, W, H).data;
+  };
+  async function check(): Promise<string[]> {
+    const out: string[] = [];
+    for (const it of items) {
+      if (it.kind === 'erase') continue;
+      const a = byCanvas([it]), b = byChip([it]);
+      let was = 0, now = 0, inked = 0, off = 0, most = 0;
+      for (let i = 3; i < a.length; i += 4) {
+        if (!a[i] && !b[i]) continue;
+        inked++; was += a[i]; now += b[i];
+        const d = Math.abs(a[i] - b[i]);
+        if (d > 2) off++;
+        if (d > most) most = d;
+      }
+      const name = it.kind === 'fill' ? 'fill' : `${it.brush} ${it.size}${it.kind === 'shape' ? ` ${it.shape}` : it.points.length < 3 ? ' dot' : ''}`;
+      out.push(`${name}: ink ${((now / Math.max(1, was)) * 100).toFixed(1)}%, ${off} of ${inked} pixels off, most ${most}`);
+      await new Promise((r) => setTimeout(r));
+    }
+    return out;
+  }
 
   const canvas = document.getElementById('c') as HTMLCanvasElement;
   canvas.width = W; canvas.height = H;
@@ -67,8 +105,16 @@ async function main() {
   for (let y = 0; y < H; y += 20) for (let x = 0; x < W; x += 20) {
     if (((x + y) / 20) % 2 === 0) { ctx.fillStyle = 'rgba(0,0,0,0.04)'; ctx.fillRect(x, y, 20, 20); }
   }
-  for (const run of runs) ctx.drawImage(raster.canvasFor(run, assets), 0, 0);
-  raster.prune(live);
+  const sheet = new ImageData(W, H);
+  for (const run of splitRuns(items)) {
+    const px = byChip(run.ops);
+    for (let i = 0; i < px.length; i += 4) {
+      const a = px[i + 3];
+      for (let k = 0; k < 3; k++) sheet.data[i + k] = a ? (px[i + k] * 255) / a : 0;
+      sheet.data[i + 3] = a;
+    }
+    ctx.drawImage(await createImageBitmap(sheet), 0, 0);
+  }
 
   ctx.fillStyle = '#000';
   ctx.font = '12px sans-serif';
@@ -78,6 +124,8 @@ async function main() {
   ctx.fillText('eraser cut through marker', LABEL_W + CELL_W + 4, sy + 12);
   ctx.fillText('fill', LABEL_W + CELL_W * 2 + 4, sy + 12);
   ctx.fillText('shapes + single-point dots', LABEL_W + CELL_W * 3 + 4, sy + 12);
+  Object.assign(window, { brushes: { check } });
+  document.title = 'ready';
 }
 
 void main();

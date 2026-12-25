@@ -14,7 +14,7 @@ type Rng = () => number;
 type Bounds = [number, number, number, number]; // x0 y0 x1 y1 (device pixels, integer)
 
 const TILE = 64;
-let grainTile: OffscreenCanvas | null = null;
+let grain: OffscreenCanvas | null = null;
 let waxTile: OffscreenCanvas | null = null;
 
 function makeTile(seed: number, alphaOf: (rnd: Rng, x: number, y: number) => number): OffscreenCanvas {
@@ -33,9 +33,9 @@ function makeTile(seed: number, alphaOf: (rnd: Rng, x: number, y: number) => num
   return c;
 }
 
-/** Fine noise used to roughen the pencil edge. */
-function getGrain(): OffscreenCanvas {
-  return (grainTile ??= makeTile(0x9e3779b1, (r) => (r() < 0.22 ? r() * 0.35 : 0.7 + r() * 0.3)));
+/** Fine noise used to roughen the pencil edge (its alpha). */
+export function grainTile(): OffscreenCanvas {
+  return (grain ??= makeTile(0x9e3779b1, (r) => (r() < 0.22 ? r() * 0.35 : 0.7 + r() * 0.3)));
 }
 
 /** Waxy, slightly streaky noise used for crayon stamps. */
@@ -46,8 +46,20 @@ function getWax(): OffscreenCanvas {
   }));
 }
 
+/**
+ * `on` while a small picture is painted (a layer's, a frame's). What can't be told apart there (single bristles, fibres,
+ * specks) is left out, and the processor paints it: edges come out a hair different from the graphics chip's, which only
+ * matters at the drawing's own size.
+ */
+export const sketch = { on: false };
+
 const scratches = new Map<string, OffscreenCanvas>();
-function scratch(name: string, w: number, h: number): OffscreenCanvas {
+/**
+ * The scratch canvas called `what`, at least w x h. Small pieces have canvases of their own: drawing from a canvas and
+ * then on it again copies all of it, so they would pay for the biggest piece there ever was.
+ */
+function scratch(what: string, w: number, h: number): OffscreenCanvas {
+  const name = w <= 512 && h <= 512 && w * h <= 1e5 ? `${what} small` : what;
   let c = scratches.get(name);
   if (!c) { c = new OffscreenCanvas(w, h); scratches.set(name, c); }
   else if (c.width < w || c.height < h) { c.width = Math.max(c.width, w); c.height = Math.max(c.height, h); }
@@ -239,7 +251,7 @@ export const PENCIL_ALPHA = 0.9;
  */
 export function applyPencilGrain(s: Ctx, seed: number, x0: number, y0: number, x1: number, y1: number): void {
   const rnd = mulberry32(seed);
-  const pat = s.createPattern(getGrain(), 'repeat');
+  const pat = s.createPattern(grainTile(), 'repeat');
   if (!pat) return;
   pat.setTransform(new DOMMatrix().translate(Math.floor(rnd() * TILE), Math.floor(rnd() * TILE)));
   s.save();
@@ -580,5 +592,5 @@ export function drawItem(ctx: OffscreenCanvasRenderingContext2D, it: Item, asset
 }
 
 // Shared with the mixed-media renderers (render/mixed.ts).
-export { TILE, at, cutBy, hasPress, layered, lerpAt, makeTile, maskAt, pointsBounds, scratch, strokePath, tintIn, walk };
+export { TILE, at, cutBy, hasPress, layered, lerpAt, makeTile, maskAt, pointsBounds, scratch, shapePoints, strokePath, tintIn, walk };
 export type { Bounds, Ctx, Rng };

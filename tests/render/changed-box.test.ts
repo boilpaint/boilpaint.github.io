@@ -14,10 +14,15 @@ describe('changedBox', () => {
     expect(changedBox([{ key: 'a', bounds: A }, { key: 'b', bounds: B }], [{ key: 'a', bounds: A }])).toEqual(B);
   });
   it('strokes added to a run touch only their box', () => {
-    expect(changedBox([{ key: 'a', bounds: A }], [{ key: 'a2', bounds: [0, 0, 60, 30], added: { from: 'a', box: C } }])).toEqual(C);
+    expect(changedBox([{ key: 'a', bounds: A }], [{ key: 'a2', bounds: [0, 0, 60, 30], redone: { from: 'a', box: C } }])).toEqual(C);
+  });
+  it('a run that wobbles another way now (its first line went) looks different all over', () => {
+    const was = { key: 'a', bounds: A, hash: 1 }, now = { key: 'a2', bounds: A, redone: { from: 'a', box: [2, 2, 4, 4] as Box } };
+    expect(changedBox([was], [{ ...now, hash: 1 }])).toEqual([2, 2, 4, 4]);
+    expect(changedBox([was], [{ ...now, hash: 2 }])).toEqual(A);
   });
   it('an added box from some other state is not trusted', () => {
-    expect(changedBox([{ key: 'x', bounds: B }], [{ key: 'a2', bounds: A, added: { from: 'a', box: C } }])).toEqual([0, 0, 30, 30]);
+    expect(changedBox([{ key: 'x', bounds: B }], [{ key: 'a2', bounds: A, redone: { from: 'a', box: C } }])).toEqual([0, 0, 30, 30]);
   });
   it('runs that swap places touch both', () => {
     expect(changedBox([{ key: 'a', bounds: A }, { key: 'b', bounds: B }], [{ key: 'b', bounds: B }, { key: 'a', bounds: A }])).toEqual([0, 0, 30, 30]);

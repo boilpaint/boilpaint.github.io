@@ -1,8 +1,9 @@
 import { apply, itemBounds } from '../model/geometry';
 import type { Run, RunOp } from '../model/runs';
 import type { Item } from '../model/types';
+import type { BakePlan } from './bake';
 import type { AssetCache } from './brushes';
-import { drawOp, itemSpill, opItems } from './torn';
+import { itemSpill, opItems } from './torn';
 
 /** x0 y0 x1 y1, integer canvas px, x1/y1 exclusive. */
 export type Box = [number, number, number, number];
@@ -38,6 +39,60 @@ export function appendedFrom(prev: readonly string[], next: readonly string[]): 
   return prev.length;
 }
 
+/** What a picture of a run shows: the run (its boil) and the ops painted on it, in order, with their tokens. */
+export interface RunPic { run: string; tokens: string[]; ops: readonly RunOp[] }
+
+/** The picture that a run which only gained ops at its end goes on from, and the first op to add; null: there is none. Pure. */
+export function goesOnFrom(pics: ReadonlyMap<string, RunPic>, runKey: string, tokens: readonly string[]): [string, number] | null {
+  for (const [key, pic] of pics) {
+    const n = pic.run === runKey ? appendedFrom(pic.tokens, tokens) : -1;
+    if (n >= 0) return [key, n];
+  }
+  return null;
+}
+
+/**
+ * How a run gets its picture: `ops` are painted on top of picture `from`, or (`box`) in just that part of it, which is
+ * wiped first (null: the picture is right as it is). Without a picture to go on from they are painted on a clean one.
+ */
+export interface Way { from: string | null; ops: readonly RunOp[]; box?: Box | null }
+
+/**
+ * The least there is to paint for a run, given the pictures a layer has. `taken`: a picture that another run shows. When
+ * ops went, came or changed, only the part of the page they touch is painted again. Pure.
+ */
+export function wayToPaint(pics: ReadonlyMap<string, RunPic>, run: Run, tokens: readonly string[], taken: (key: string) => boolean, w: number, h: number): Way {
+  const on = goesOnFrom(pics, run.key, tokens);
+  if (on) return { from: on[0], ops: run.ops.slice(on[1]) };
+  const now = new Set(tokens);
+  let from: string | null = null, like: RunPic | null = null, stayed: string[] = [];
+  for (const [key, pic] of pics) {
+    const same = pic.run === run.key && !taken(key) ? pic.tokens.filter((t) => now.has(t)) : [];
+    if (same.length > stayed.length) { from = key; like = pic; stayed = same; }
+  }
+  const had = new Set(stayed);
+  if (!like || !tokens.filter((t) => had.has(t)).every((t, i) => t === stayed[i])) return { from: null, ops: run.ops };
+  const { tokens: old, ops } = like;
+  const box = opsBounds([...ops.filter((_, i) => !now.has(old[i])), ...run.ops.filter((_, i) => !had.has(tokens[i]))], w, h);
+  return { from, box, ops: box ? run.ops.filter((op) => overlap(opsBounds([op], w, h), box)) : [] };
+}
+
+const overlap = (a: Box | null, b: Box): boolean => !!a && a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3];
+
+/**
+ * The ops a layer has to paint before it can show these runs, given the pictures it has and which runs bake. Modifiers
+ * are left out: their masks are made with the picture. Pure.
+ */
+export function leftToPaint(runs: readonly { run: Run; key: string }[], assets: AssetCache,
+  have: { textures: ReadonlyMap<string, RunPic>; patches: { has(key: string): boolean } } | undefined, plan: BakePlan, w: number, h: number): RunOp[] {
+  const shown = new Set(runs.map((r) => r.key));
+  return runs.flatMap(({ run, key }, i) => {
+    if (i < plan.from && i < plan.count) return []; // in the bake
+    if (run.ops[0].kind === 'look' || have?.textures.has(key) || have?.patches.has(key)) return [];
+    return have && i >= plan.count ? [...wayToPaint(have.textures, run, opTokens(run, assets), (k) => shown.has(k), w, h).ops] : run.ops;
+  });
+}
+
 /** Canvas box the ops can paint (or erase), brush width and stamp slop included; null if empty. Pure. */
 export function opsBounds(ops: readonly RunOp[], w: number, h: number): Box | null {
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
@@ -63,83 +118,24 @@ export function opsBounds(ops: readonly RunOp[], w: number, h: number): Box | nu
   return box[2] > box[0] && box[3] > box[1] ? box : null;
 }
 
-/** A run's raster. After an append-only update, `baseKey` is the key the canvas held before and `dirty` the box that changed. */
-export interface RasterEntry {
-  key: string;
-  tokens: string[];
-  canvas: OffscreenCanvas;
-  baseKey: string | null;
-  dirty: Box | null;
+/** The runs that make up a layer as it was drawn: no modifiers, and ink that is put down anew each time only the first time. Pure. */
+export function asDrawn<R extends { run: Run }>(runs: readonly R[]): R[] {
+  return runs.filter((r) => !r.run.look && !r.run.lay?.i);
 }
 
-/** Canvases kept for reuse after their run is pruned (each is canvas-sized). */
-const SPARE_CANVASES = 1;
+/** Whether a piece painted in `box` of a w x h page is all there: one that reaches the edge may have been cut off. */
+export const allInside = ([x0, y0, x1, y1]: Box, w: number, h: number): boolean => x0 > 0 && y0 > 0 && x1 < w && y1 < h;
 
-/**
- * Caches one full-size OffscreenCanvas per run; re-rasterizes only when the run's cache key changes.
- * When a run only gained ops at its end (the usual pen-up), just those ops are drawn onto the cached canvas.
- */
-export class RunRaster {
-  private cache = new Map<string, RasterEntry>();
-  private spare: OffscreenCanvas[] = [];
-
-  constructor(private width: number, private height: number) {}
-
-  canvasFor(run: Run, assets: AssetCache): OffscreenCanvas {
-    return this.entryFor(run, assets).canvas;
+/** Pixels as the graphics chip has them (colors times alpha) as a 2D canvas gives them. Changes them in place. */
+export function unpremultiplied(px: Uint8Array): Uint8ClampedArray<ArrayBuffer> {
+  const out = new Uint8ClampedArray(px.buffer as ArrayBuffer, px.byteOffset, px.length);
+  for (let i = 3; i < px.length; i += 4) {
+    const a = px[i];
+    if (a === 0 || a === 255) continue;
+    const k = 255 / a;
+    out[i - 3] = px[i - 3] * k;
+    out[i - 2] = px[i - 2] * k;
+    out[i - 1] = px[i - 1] * k;
   }
-
-  entryFor(run: Run, assets: AssetCache): RasterEntry {
-    const tokens = opTokens(run, assets);
-    const key = keyOf(run.key, tokens);
-    const hit = this.cache.get(key);
-    if (hit) return hit;
-
-    // Same run with new ops appended? Draw only those, in order (eraser ops included), onto its canvas.
-    for (const [oldKey, e] of this.cache) {
-      if (!oldKey.startsWith(run.key + ':')) continue;
-      const from = appendedFrom(e.tokens, tokens);
-      if (from < 0) continue;
-      const ctx = this.reset(e.canvas);
-      const added = run.ops.slice(from);
-      for (const op of added) drawOp(ctx, op, assets);
-      this.cache.delete(oldKey);
-      e.baseKey = oldKey;
-      e.dirty = opsBounds(added, this.width, this.height);
-      e.key = key;
-      e.tokens = tokens;
-      this.cache.set(key, e);
-      return e;
-    }
-
-    const canvas = this.spare.pop() ?? new OffscreenCanvas(this.width, this.height);
-    const ctx = this.reset(canvas);
-    ctx.clearRect(0, 0, this.width, this.height);
-    for (const op of run.ops) drawOp(ctx, op, assets);
-    const e: RasterEntry = { key, tokens, canvas, baseKey: null, dirty: null };
-    this.cache.set(key, e);
-    return e;
-  }
-
-  prune(liveKeys: Set<string>): void {
-    for (const [key, e] of this.cache) {
-      if (liveKeys.has(key)) continue;
-      this.cache.delete(key);
-      if (this.spare.length < SPARE_CANVASES) this.spare.push(e.canvas);
-    }
-  }
-
-  /** Drop everything, spares included. */
-  clear(): void {
-    this.cache.clear();
-    this.spare = [];
-  }
-
-  private reset(canvas: OffscreenCanvas): OffscreenCanvasRenderingContext2D {
-    const ctx = canvas.getContext('2d')!;
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.globalAlpha = 1;
-    ctx.globalCompositeOperation = 'source-over';
-    return ctx;
-  }
+  return out;
 }

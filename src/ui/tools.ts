@@ -246,7 +246,7 @@ export function strokeExtras(brush: BrushId, s: BrushSettings, color: string, co
 
 const NO_ASSETS: AssetCache = { get: () => undefined };
 
-/** Drawn samples of the materials (they take a while), by everything that changes them. */
+/** Drawn samples of the brushes (some take a while), by everything that changes them. */
 const samples = new Map<string, HTMLCanvasElement>();
 /** Draws on c, or copies what was drawn for the same `key`. */
 function sampled(c: HTMLCanvasElement, key: string, draw: () => void): void {
@@ -257,7 +257,7 @@ function sampled(c: HTMLCanvasElement, key: string, draw: () => void): void {
   copy.width = c.width; copy.height = c.height;
   copy.getContext('2d')!.drawImage(c, 0, 0);
   samples.set(key, copy);
-  if (samples.size > 120) samples.delete(samples.keys().next().value!);
+  if (samples.size > 160) samples.delete(samples.keys().next().value!);
 }
 
 /** A small still (unboiled) sample squiggle of the brush, drawn with the real brush code (W×H CSS px). */
@@ -267,8 +267,9 @@ export function preview(brush: BrushId | 'eraser', s: BrushSettings, color: stri
   c.width = Math.round(W * dpr); c.height = Math.round(H * dpr);
   const draw = () => {
     c.getContext('2d')!.clearRect(0, 0, c.width, c.height);
-    if (brush !== 'eraser' && isMaterial(brush)) sampled(c, JSON.stringify([brush, s, color, usesSecond(s.bits!) && color2, s.pSize ? curve?.() : 0, c.width, c.height]), paint);
-    else paint();
+    const two = brush === 'torn2' || (brush !== 'eraser' && isMaterial(brush) && usesSecond(s.bits!));
+    if (brush === 'eraser') paint();
+    else sampled(c, JSON.stringify([brush, s, color, two && color2, s.pSize || s.pOpacity ? curve?.() : 0, c.width, c.height]), paint);
   };
   const paint = () => {
     const g = c.getContext('2d')!;

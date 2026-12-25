@@ -464,11 +464,14 @@ export function buildTimeline(host: TimelineHost): Timeline {
     }
   }
 
-  const drawInto = (cv: HTMLCanvasElement, t: OffscreenCanvas | null) => {
+  /** Shows a picture on a canvas, `long` px on its long side at most. */
+  const drawInto = (cv: HTMLCanvasElement, t: OffscreenCanvas | null, long = Infinity) => {
     cv.hidden = !t;
     if (!t) return;
-    cv.width = t.width; cv.height = t.height;
-    cv.getContext('2d')!.drawImage(t, 0, 0);
+    const k = Math.min(1, long / Math.max(t.width, t.height)), g = cv.getContext('2d')!;
+    cv.width = Math.max(1, Math.round(t.width * k)); cv.height = Math.max(1, Math.round(t.height * k));
+    g.imageSmoothingQuality = 'medium';
+    g.drawImage(t, 0, 0, cv.width, cv.height);
   };
   const shown: (OffscreenCanvas | null)[] = []; // the picture each cell shows now: unchanged ones aren't redrawn
   function drawThumbs(): void {
@@ -488,7 +491,7 @@ export function buildTimeline(host: TimelineHost): Timeline {
     const t = host.cel(b.items);
     if (!t || celShown.get(b.el) === t) return;
     celShown.set(b.el, t);
-    drawInto(b.el.firstChild as HTMLCanvasElement, t);
+    drawInto(b.el.firstChild as HTMLCanvasElement, t, 64);
   }
 
   /** One row for each layer, the top layer first. Rows that show the same thing are left alone. */

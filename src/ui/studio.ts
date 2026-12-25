@@ -244,7 +244,8 @@ export function buildStudio(host: StudioHost): Studio {
     const lasso = host.lassoLook();
     if (lassoFor !== lasso) { lassoFor = lasso; lassoView = null; }
     const kinds = lassoView ?? lassoGroupOf(lasso);
-    const key = `${t}|${b}|${host.shapeKind()}|${host.color()}|${host.color2()}|${group}|${lasso}|${kinds}`;
+    // Everything the samples are drawn from: after most strokes nothing here differs, and drawing them all takes a while.
+    const key = `${t}|${b}|${host.shapeKind()}|${host.color()}|${host.color2()}|${group}|${lasso}|${kinds}|${JSON.stringify([host.curve.curve(), host.settings])}`;
     if (key === listKey) return;
     listKey = key;
     listBox.replaceChildren();
@@ -256,7 +257,7 @@ export function buildStudio(host: StudioHost): Studio {
     };
     const say = (name: string, text: string) => listBox.append(heading(name), el('p', 'bp-note', text));
     const tabs = <T extends string>(all: readonly T[], labels: Record<T, string>, on: T, pick: (v: T) => void) =>
-      listBox.append(segment(all, labels, on, (v) => { pick(v); listKey = ''; renderList(); }, all.length > 3 ? 'small' : ''));
+      listBox.append(segment(all, labels, on, (v) => { pick(v); renderList(); }, all.length > 3 ? 'small' : ''));
     listBox.hidden = t === 'eraser';
     if (isBrush(t)) {
       for (const br of brushesIn(groupOf(t))) listBox.appendChild(brushRow(br, false)); // each group has its own button in the tool column, so no tabs here
@@ -290,7 +291,7 @@ export function buildStudio(host: StudioHost): Studio {
     const p = key && brushParts(key, host.settings[key], host.color(), () => {
       propSize = host.settings[key].size;
       host.settingsChanged();
-      if (!isLookBrush(key)) { listKey = ''; renderList(); } // the sample strokes follow the settings
+      if (!isLookBrush(key)) renderList(); // the sample strokes follow the settings
     }, key === 'eraser' ? undefined : host.curve, host.color2(), loops);
     const sb = host.savedBrushes().find((b) => b.id === host.activeSaved());
     own.root.hidden = !p?.main.length;
@@ -382,7 +383,7 @@ export function buildStudio(host: StudioHost): Studio {
     if (c !== lastColor || of !== lastOf) { wheel.set(c, of !== lastOf); lastColor = c; lastOf = of; }
     sets.mark();
     renderRecent();
-    listKey = ''; renderList(); // samples are drawn in the color
+    renderList(); // samples are drawn in the color
     renderProp();
   }
 

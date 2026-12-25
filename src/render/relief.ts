@@ -1,4 +1,4 @@
-import type { Bounds, Ctx } from './brushes';
+import { sketch, type Bounds, type Ctx } from './brushes';
 import type { RGB } from './pieces';
 
 // Paint thick enough to catch the light. It is drawn twice onto small sheets: where there is paint, and what its surface
@@ -36,16 +36,27 @@ export interface Paint {
 /** The most pixels lit at once: more is lit smaller and enlarged, under a sharp outline. A stroke still being drawn gets less. */
 const MOST = 2.8e5, MOST_LIVE = 2.6e4;
 
-let sheets: OffscreenCanvas[] = [];
+const sheets: OffscreenCanvas[] = [], sketchSheets: OffscreenCanvas[] = [];
+/** How much of a sheet is in use: a sheet stays as big as the biggest stroke so far. */
+const used = new WeakMap<OffscreenCanvas, [number, number]>();
+/** The size of what is being painted on: of a sheet, the part in use. */
+export const sizeOn = (g: Ctx): [number, number] => used.get(g.canvas) ?? [g.canvas.width, g.canvas.height];
 function sheet(i: number, w: number, h: number, fill?: string): Ctx {
-  let c = sheets[i];
-  if (!c || c.width < w || c.height < h) { c = new OffscreenCanvas(Math.max(w, c?.width ?? 0), Math.max(h, c?.height ?? 0)); sheets[i] = c; }
-  const g = c.getContext('2d', { willReadFrequently: i < 4 })!; // the first four are read or written pixel by pixel
+  const all = sketch.on ? sketchSheets : sheets;
+  let c = all[i];
+  if (!c || c.width < w || c.height < h) { c = new OffscreenCanvas(Math.max(w, c?.width ?? 0), Math.max(h, c?.height ?? 0)); all[i] = c; }
+  const g = c.getContext('2d', { willReadFrequently: sketch.on || i < 4 })!; // the first four are read or written pixel by pixel
+  used.set(c, [w, h]);
+  g.restore(); // the clip from last time
   g.setTransform(1, 0, 0, 1, 0, 0);
   g.globalAlpha = 1;
   g.globalCompositeOperation = 'source-over';
   g.filter = 'none';
   g.clearRect(0, 0, c.width, c.height);
+  g.save();
+  g.beginPath();
+  g.rect(0, 0, w, h);
+  g.clip();
   if (fill) { g.fillStyle = fill; g.fillRect(0, 0, w, h); }
   return g as unknown as Ctx;
 }

@@ -1,12 +1,11 @@
 import { expandStickers } from '../model/sticker';
-import { paintLayers } from '../storage/thumb';
+import { paintLayers, sharedSize } from '../storage/thumb';
 import { frameCount, isAnimated, layerHasContent } from '../model/anim';
-import { fxWords, isLookItem, plainItem } from '../model/looks';
+import { fxWords } from '../model/looks';
 import { addDrawingLayer, duplicateLayer, getLayer, mergeDown, mergeDownBlocker, moveLayer, removeLayer, updateLayer } from '../model/project';
 import { isPicture, MAX_VIDEOS, type Item, type Layer, type LayerFx, type Project } from '../model/types';
 import { videosIn } from '../model/video';
-import { drawItem, type AssetCache } from '../render/brushes';
-import { GrowingPics } from '../render/growing';
+import type { AssetCache } from '../render/brushes';
 import { looksReady, paintLayerLooks, withoutLooks } from '../render/small';
 import { chips, dropMenu, el, fold, heading, iconButton, labelled, menuItem, segment, slider, wordButton } from './dom';
 import { effectsList, type EffectsCtx } from './effects';
@@ -18,6 +17,8 @@ export const MAX_LAYERS = 20;
 export interface LayersCtx extends EffectsCtx {
   popover: Popover;
   assets: AssetCache;
+  /** The small picture of a drawing; null while it isn't painted (then it will be, and the panel gets a refresh). */
+  picture(items: Item[]): OffscreenCanvas | null;
   /** Make a layer the active one (a project change, but not an undo step). */
   activate(id: string): void;
   /** Animate a drawing layer (its drawing goes on every frame) or make it still (it keeps the frame shown). */
@@ -33,7 +34,6 @@ const FADE = 28; // the list fades out over this much where more follows
 
 // Thumbnails are cached per content (items array / bitmap), so opacity or name edits never redraw them.
 const thumbCache = new WeakMap<object, OffscreenCanvas>();
-const grown = new GrowingPics<OffscreenCanvas>(); // a layer that gained a stroke gets just that one added
 const changedCache = new WeakMap<LayerFx, { from: OffscreenCanvas; to: OffscreenCanvas }>();
 
 /** A layer's thumbnail with its effects, as on the first frame; null while they can't be painted yet. */
@@ -48,41 +48,47 @@ function changedThumb(p: Project, l: Layer, plain: OffscreenCanvas): OffscreenCa
   return c;
 }
 
-/** Whether every fill's picture is here: without one, the thumbnail is not one to go on from. */
-const whole = (items: readonly Item[], assets: AssetCache): boolean => items.every((it) => it.kind !== 'fill' || !!assets.get(it.mask));
-
-function thumbnail(p: Project, l: Layer, assets: AssetCache): OffscreenCanvas | null {
+/** A layer's thumbnail without its effects; null while it can't be painted. */
+function thumbnail(p: Project, l: Layer, ctx: LayersCtx): OffscreenCanvas | null {
   // Drawing layers key on their items; image layers on the layer itself (transform and size matter, bitmaps are shared by duplicates).
-  const key: object = l.kind === 'drawing' ? l.items : l;
-  if (isPicture(l) && !assets.get(l.asset)) return null;
-  const s = THUMB / Math.max(p.width, p.height);
-  const w = Math.max(1, Math.round(p.width * s)), h = Math.max(1, Math.round(p.height * s));
-  const hit = thumbCache.get(key), size = `${w}x${h}`;
-  if (hit && hit.width === w && hit.height === h) {
-    if (l.kind === 'drawing' && whole(l.items, assets)) grown.keep(l.items, size, hit);
-    return hit;
-  }
-  const c = new OffscreenCanvas(w, h);
-  const g = c.getContext('2d')!;
-  if (l.kind === 'sticker') {
-    const own = expandStickers({ ...p, layers: [{ ...l, start: undefined, path: undefined, fx: undefined }] }, 0), ready = looksReady(own);
-    paintLayers(g, ready ? own : withoutLooks(own), s, w, h, assets);
+  const key: object = l.kind === 'drawing' ? l.items : l, s = THUMB / Math.max(p.width, p.height);
+  const w = Math.max(1, Math.round(p.width * s)), h = Math.max(1, Math.round(p.height * s)), hit = thumbCache.get(key);
+  if (hit && hit.width === w && hit.height === h) return hit;
+  const c = new OffscreenCanvas(w, h), g = c.getContext('2d')!;
+  g.imageSmoothingQuality = 'medium';
+  if (l.kind === 'drawing') {
+    const pic = l.items.length ? ctx.picture(l.items) : c;
+    if (!pic) return null;
+    if (pic !== c) g.drawImage(pic, 0, 0, w, h);
+  } else if (l.kind === 'sticker') {
+    const own = expandStickers({ ...p, layers: [{ ...l, start: undefined, path: undefined, fx: undefined }] }, 0), ready = looksReady(own), at = sharedSize(p);
+    const big = new OffscreenCanvas(at.w, at.h);
+    paintLayers(big.getContext('2d')!, ready ? own : withoutLooks(own), at.k, at.w, at.h, ctx.assets, true);
+    g.drawImage(big, 0, 0, w, h);
     if (!ready) return c; // drawn again when the list is
-  } else if (l.kind === 'drawing') {
-    const had = grown.before(l.items, size);
-    if (had) g.drawImage(had.pic, 0, 0);
-    for (const it0 of l.items.slice(had?.from ?? 0)) {
-      const it = isLookItem(it0) ? plainItem(it0, it0.color, 90) : it0; // a modifier as an outline
-      drawItem(g, { ...it, transform: it.transform.map((v) => v * s) as typeof it.transform }, assets);
-    }
-    if (whole(l.items, assets)) grown.keep(l.items, size, c);
   } else {
-    const [a, b, cc, d, e, f] = l.transform;
+    const pic = ctx.assets.get(l.asset), [a, b, cc, d, e, f] = l.transform;
+    if (!pic) return null;
     g.setTransform(a * s, b * s, cc * s, d * s, e * s, f * s);
-    g.drawImage(assets.get(l.asset)!, 0, 0, l.w, l.h);
+    g.drawImage(pic, 0, 0, l.w, l.h);
   }
   thumbCache.set(key, c);
   return c;
+}
+
+const PICTURE_ONLY: readonly string[] = ['items', 'held', 'asset'];
+/** Whether two layers look alike in the list and its settings, but for their pictures. */
+function sameRow(a: Layer, b: Layer): boolean {
+  if (a === b) return true;
+  const x = a as unknown as Record<string, unknown>, y = b as unknown as Record<string, unknown>;
+  return [...new Set([...Object.keys(x), ...Object.keys(y)])].every((k) => x[k] === y[k] || PICTURE_ONLY.includes(k) || (k === 'frames' && a.kind === 'drawing' && !!x[k] && !!y[k]));
+}
+/** Whether two states of a project look alike in the panel, but for the layers' pictures: what a stroke or another frame changes. Pure. */
+export function samePanel(a: Project, b: Project): boolean {
+  if (a === b) return true;
+  const x = a as unknown as Record<string, unknown>, y = b as unknown as Record<string, unknown>;
+  return a.layers.length === b.layers.length && a.layers.every((l, i) => sameRow(l, b.layers[i]))
+    && [...new Set([...Object.keys(x), ...Object.keys(y)])].every((k) => x[k] === y[k] || k === 'layers' || k === 'updatedAt');
 }
 
 /** Where a layer dragged `by` px from its place in a list of n stands (never past the ends), and the place it would take. */
@@ -133,6 +139,9 @@ export function buildLayersPanel(ctx: LayersCtx): LayersPanel {
     if (shown) toTop(effect.root); // there is a lot in it
   });
   let renaming: string | null = null, last = '';
+  let built: Project | null = null, builtFrame = 0; // what the rows and settings were made for
+  const pics = new Map<string, HTMLCanvasElement>(), had = new Map<string, OffscreenCanvas>(); // by layer: its place in the list, and the picture it had last
+  const on = new WeakMap<HTMLCanvasElement, OffscreenCanvas>(); // the picture on each
 
   /** One undo step. The project's owner calls refresh() after it; when nothing changed, it is drawn again here. */
   const edit = (fn: (p: Project) => Project) => { const p = ctx.project(), next = fn(p); if (next === p) render(); else ctx.commit(next); };
@@ -140,6 +149,8 @@ export function buildLayersPanel(ctx: LayersCtx): LayersPanel {
 
   function render(): void {
     const p = ctx.project(), l = active();
+    built = p; builtFrame = ctx.frame();
+    pics.clear();
     list.style.setProperty('--n', String(p.layers.length));
     list.replaceChildren(...p.layers.map((x) => layerRow(p, x)).reverse());
     if (l && l.id !== last) { last = l.id; requestAnimationFrame(() => reveal(p.layers.length - 1 - p.layers.indexOf(l))); } // (it may not be on the page yet)
@@ -148,6 +159,36 @@ export function buildLayersPanel(ctx: LayersCtx): LayersPanel {
     effect.say(fxWords(l?.fx));
     effects.show(l);
     settings.replaceChildren(...(l ? layerSettings(p, l) : []));
+  }
+  function refresh(): void {
+    if (!list.isConnected || renaming) return;
+    const p = ctx.project();
+    if (!built || !samePanel(built, p) || (ctx.frame() !== builtFrame && active()?.fx?.list.length)) { render(); return; } // (effects can be set frame by frame)
+    built = p; builtFrame = ctx.frame();
+    for (const l of p.layers) drawPic(p, l);
+  }
+  /** Shows a layer's picture in its row. Until a new one is painted, the one it had stays. */
+  function drawPic(p: Project, l: Layer, wait = true): void {
+    const at = pics.get(l.id);
+    if (!at) return;
+    const put = (c: OffscreenCanvas): void => {
+      had.set(l.id, c);
+      if (on.get(at) === c) return;
+      on.set(at, c);
+      const g = at.getContext('2d')!;
+      g.clearRect(0, 0, THUMB, THUMB);
+      g.drawImage(c, (THUMB - c.width) / 2, (THUMB - c.height) / 2);
+    };
+    const again = (w: boolean): void => { const q = ctx.project(), now = getLayer(q, l.id); if (at.isConnected && now) drawPic(q, now, w); };
+    const plain = thumbnail(p, l, ctx), old = had.get(l.id);
+    if (!plain) {
+      if (old) put(old);
+      if (isPicture(l) && wait) void ctx.assets.ensure?.([l.asset]).then(() => again(false)); // a video's picture on this frame
+      return;
+    }
+    const c = l.fx ? changedThumb(p, l, plain) : plain;
+    put(c ?? plain);
+    if (!c) window.setTimeout(() => again(true), 300); // its effects are being made ready
   }
   /** Row i, counted from the top, comes into view, clear of the fade (only the list scrolls). */
   function reveal(i: number): void {
@@ -166,16 +207,8 @@ export function buildLayersPanel(ctx: LayersCtx): LayersPanel {
     const pic = el('canvas', 'bp-lay-pic');
     pic.width = THUMB; pic.height = THUMB;
     pic.title = 'Drag to move this layer up or down';
-    const paint = (c: OffscreenCanvas) => { const g = pic.getContext('2d')!; g.clearRect(0, 0, THUMB, THUMB); g.drawImage(c, (THUMB - c.width) / 2, (THUMB - c.height) / 2); };
-    const draw = (): boolean => {
-      const src = thumbnail(p, l, ctx.assets);
-      if (!src) return false;
-      paint(src);
-      const change = (): void => { const c = changedThumb(p, l, src); if (c) paint(c); else window.setTimeout(() => { if (pic.isConnected) change(); }, 300); };
-      if (l.fx) change();
-      return true;
-    };
-    if (!draw() && isPicture(l)) void ctx.assets.ensure?.([l.asset]).then(() => { if (pic.isConnected) draw(); }); // a video's picture on this frame
+    pics.set(l.id, pic);
+    drawPic(p, l);
     pic.addEventListener('pointerdown', (e) => startDrag(e, row, l.id));
 
     const eye = iconButton(l.visible ? 'eye' : 'eyeoff', l.visible ? 'Hide layer' : 'Show layer', 'bp-btn small');
@@ -332,7 +365,7 @@ export function buildLayersPanel(ctx: LayersCtx): LayersPanel {
   }));
 
   render();
-  return { acts, parts: [list, settings], refresh: () => { if (list.isConnected && !renaming) render(); } };
+  return { acts, parts: [list, settings], refresh };
 }
 
 /** How much bigger than its own lengths something is on the page (the buttons' size). */
