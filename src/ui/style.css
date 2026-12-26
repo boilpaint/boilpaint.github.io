@@ -641,7 +641,7 @@ label.bp-line { cursor: pointer; }
 .bp-set-top > .bp-sets-head { flex: 1 1 150px; }
 .bp-set-list :is(.bp-swatch-grid, .bp-latest) { grid-template-columns: repeat(10, 1fr); min-height: 0; padding: 0 4px; }
 .bp-set-list .bp-swatch-grid { padding-top: 4px; }
-.bp-set-list .bp-latest { padding-bottom: 4px; }
+.bp-set-list .bp-latest { padding-block: 4px; }
 .bp-set-list .bp-sub { padding-left: 4px; }
 
 /* ---- layers ---- */
