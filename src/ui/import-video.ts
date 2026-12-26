@@ -9,6 +9,7 @@ import { PLACE_MODES } from './import-image';
 import { decodeFrames, probeVideo } from '../media/video-decode';
 import type { EditorAssets } from './editor';
 import { button, modal } from './projects';
+import { clipChoice } from './clip-choice';
 import { choice, chips, el, group, slider } from './dom';
 
 export interface VideoImportResult { layer: Omit<VideoLayer, 'id' | 'kind'>; fps: AnimFps; place: VideoPlace; /** The drawing's new sound; null: none; undefined: leave it as it is. */ sound?: Sound | null }
@@ -78,9 +79,10 @@ export async function openVideoImport(file: Blob, p: Project, assets: EditorAsse
     const box = el('div', 'bp-vimport');
     box.appendChild(el('h2', 'bp-modal-title', 'Import video'));
     const url = URL.createObjectURL(file);
-    const preview = el('video', 'bp-vimport-preview');
+    const preview = el('video');
     preview.muted = true; preview.playsInline = true; preview.preload = 'auto'; preview.src = url;
-    box.appendChild(preview);
+    // The clip itself, playing: smooth under the drawings, or a new picture with each of them.
+    const clips = clipChoice(preview, (smooth) => { if (importing) return; full = smooth; update(); });
 
     if (there.length) {
       // Where it goes, shown with the pictures themselves: this clip has the colored rim.
@@ -118,7 +120,6 @@ export async function openVideoImport(file: Blob, p: Project, assets: EditorAsse
       const mark = () => { for (const t of all) t.b.classList.toggle('on', t.x === place); };
       const paint = () => { for (const t of all) t.paint(); };
       preview.addEventListener('loadeddata', paint);
-      preview.addEventListener('seeked', paint);
       void assets.ensure?.call(assets, there.map((v) => v.asset))?.then(paint);
       paint();
       mark();
@@ -127,20 +128,20 @@ export async function openVideoImport(file: Blob, p: Project, assets: EditorAsse
     const s = slider('Start', 0, duration, 0, (at) => {
       start = clampStart(at, duration, fps);
       if (end <= start) end = start + 1 / fps;
-      preview.currentTime = start;
+      clips.still(start, start);
       update();
     }, fmt);
     const e = slider('End', 0, duration, duration, (at) => {
       endSet = true;
       end = Math.max(at, start + 1 / fps);
-      preview.currentTime = Math.max(0, Math.min(end, duration) - 0.05);
+      clips.still(Math.max(0, Math.min(end, duration) - 0.05), Math.max(start, end - 1.5));
       update();
     }, fmt);
     for (const { input } of [s, e]) input.step = 'any';
-    box.appendChild(group(s.row, e.row));
+    box.appendChild(group(clips.root, s.row, e.row));
     const fpsLabels = Object.fromEntries(ANIM_FPS.map((f) => [String(f), String(f)])) as Record<string, string>;
     const fpsBox = el('div');
-    const showFps = () => { fpsBox.hidden = beside(); fpsBox.replaceChildren(...(beside() ? [] : [choice('Frames you draw on, per second', ANIM_FPS.map(String), fpsLabels, String(fps), (v) => {
+    const showFps = () => { fpsBox.hidden = beside(); fpsBox.replaceChildren(...(beside() ? [] : [choice('Drawings a second', ANIM_FPS.map(String), fpsLabels, String(fps), (v) => {
       if (importing) return;
       fps = +v as AnimFps;
       if (!endSet) end = lastEnd();
@@ -148,9 +149,6 @@ export async function openVideoImport(file: Blob, p: Project, assets: EditorAsse
     }, 'segment')])); };
     showFps();
     box.appendChild(fpsBox);
-    const under = choice<'full' | 'same'>('The video plays at', ['full', 'same'],
-      { full: `Full speed (${rate} fps)`, same: 'The same as your drawings' }, 'full', (v) => { if (importing) return; full = v === 'full'; update(); });
-    box.appendChild(under);
     const placeBox = choice<PlaceMode>('Size on the canvas', PLACE_MODES, PLACE_LABELS, mode, (m) => {
       if (importing) return; // frames already decoding at the old size
       mode = m;
@@ -218,9 +216,9 @@ export async function openVideoImport(file: Blob, p: Project, assets: EditorAsse
       if (end <= start) end = Math.min(duration, start + 1 / fps);
       s.set(start); e.set(end);
       const n = sampleTimes(start, end, fps).length;
-      under.hidden = rate <= fps;
       ends.hidden = n >= count || !n;
-      const bytes = estimateBytes(smoothOn() ? smoothTimes(start, end, rate).length : n, w, h);
+      const smoothBytes = estimateBytes(smoothTimes(start, end, rate).length, w, h), stepBytes = estimateBytes(n, w, h), bytes = smoothOn() ? smoothBytes : stepBytes;
+      clips.set({ fps, rate, start, end, smooth: full, sizes: [mb(smoothBytes), mb(stepBytes)] });
       summary.textContent = n ? `→ ${n} ${beside() ? 'frames' : 'frames to draw on'} · about ${mb(bytes)}` : 'Too short for one frame at this frame rate';
       go.disabled = n === 0 || !!importing || reading;
       const limited = limit < duration - 1e-6 && (clamped || end >= limit - 1e-6);
@@ -237,6 +235,7 @@ export async function openVideoImport(file: Blob, p: Project, assets: EditorAsse
       const times = smooth ? smoothTimes(start, end, rate) : midTimes(sampleTimes(start, end, fps), end, fps);
       if (!times.length) return;
       importing = new AbortController();
+      clips.stop();
       go.disabled = true;
       s.input.disabled = e.input.disabled = true;
       placeBox.querySelectorAll('button').forEach((b) => { b.disabled = true; });
@@ -274,6 +273,7 @@ export async function openVideoImport(file: Blob, p: Project, assets: EditorAsse
     }
 
     const close = modal(box, () => !importing, () => {
+      clips.stop();
       URL.revokeObjectURL(url);
       preview.removeAttribute('src');
       if (!done) { done = true; resolve(null); }

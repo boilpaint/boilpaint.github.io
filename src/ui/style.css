@@ -151,6 +151,11 @@ label.bp-line { cursor: pointer; }
 .bp-preview { display: block; width: 100%; height: auto; border-radius: var(--bp-r-in); background: var(--bp-field); }
 .bp-btile .bp-preview { width: calc(100% - 6px); background: none; }
 .bp-btile-name { line-height: 14px; }
+.bp-boils { display: grid; grid-template-columns: repeat(auto-fill, minmax(max(52px, calc(25% - 3px)), 1fr)); gap: var(--bp-g1); }
+/* how a line moves, in the color of the text: a row of boils.webp each, whose steps follow each other for a while */
+.bp-boilpic { width: calc(100% - 6px); aspect-ratio: 116 / 52; background: currentColor; mask: url('./boils.webp') 0 calc(var(--row) * 100% / 11) / 400% 1200%; animation: bp-boil 0.5s steps(4, jump-none) 20; }
+@keyframes bp-boil { from { mask-position-x: 0%; } to { mask-position-x: 100%; } }
+@media (prefers-reduced-motion: reduce) { .bp-boilpic { animation: none; } }
 .bp-pick {
   display: inline-flex; align-items: center; justify-content: center; min-width: 36px; height: 30px; padding: 0 8px; border-radius: var(--bp-r-in); background: var(--bp-fill);
 }
@@ -175,6 +180,10 @@ label.bp-line { cursor: pointer; }
 .bp-picks { display: flex; flex-wrap: wrap; gap: var(--bp-g1); }
 .bp-dots { display: inline-flex; }
 .bp-dot { width: 18px; height: 18px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px var(--bp-hair); }
+.bp-picks.even { flex-wrap: nowrap; }
+.bp-picks.even > .bp-pick { flex: 1 1 0; min-width: 0; padding: 0; }
+.bp-spark { display: inline-flex; }
+.bp-dot.rainbow { background: conic-gradient(#ff6b6b, #ffd23f, #6fd08c, #4cc3ff, #b58cff, #ff6b6b); }
 .bp-dots .bp-dot + .bp-dot { margin-left: -9px; }
 .bp-dot.clear { background: repeating-conic-gradient(var(--bp-hair) 0 25%, #fff 0 50%) 0 0 / 9px 9px; }
 .bp-papers, .bp-inside-fills { display: grid; grid-template-columns: repeat(6, 1fr); gap: var(--bp-g1); }
@@ -202,7 +211,7 @@ label.bp-line { cursor: pointer; }
   box-sizing: border-box; border: 2px solid var(--bp-line2); border-radius: var(--bp-r); background: var(--bp-panel);
 }
 .bp-popover {
-  position: absolute; z-index: 10; max-width: calc(100% - 16px); padding: 6px; overflow-y: auto; overscroll-behavior: contain; animation: bp-pop 0.14s ease-out;
+  position: absolute; z-index: 10; max-width: calc(100% - 16px); padding: 6px; overflow: hidden auto; overscroll-behavior: contain; animation: bp-pop 0.14s ease-out;
 }
 .bp-popover, .bp-menu { box-shadow: 0 0 0 6px color-mix(in srgb, var(--bp-bg) 66%, transparent); } /* a soft halo: it lies over other panels */
 @keyframes bp-pop { from { opacity: 0; transform: scale(0.96); } to { opacity: 1; transform: none; } }
@@ -279,7 +288,16 @@ label.bp-line { cursor: pointer; }
 
 /* a video to bring in: where it goes, from when to when, how fast */
 .bp-vimport .bp-warn { color: var(--bp-red); }
-.bp-vimport-preview { width: 100%; max-height: min(200px, 18vh); border-radius: var(--bp-r-in); background: #000; }
+.bp-clips { display: grid; grid-template-columns: 1fr 1fr; gap: var(--bp-g2); margin-bottom: 4px; } /* the clip, playing: smooth, and in steps (ui/clip-choice.ts) */
+.bp-clips.one { grid-template-columns: 1fr; }
+.bp-clip { gap: var(--bp-g1); padding: 4px 4px 8px; }
+.bp-clip-pic { height: 120px; border-radius: var(--bp-r-xs); }
+.bp-clip-rows { display: flex; gap: var(--bp-g1); align-self: stretch; }
+.bp-clip-icons { display: grid; gap: var(--bp-g1); }
+.bp-clip-icons > svg { width: 16px; height: 10px; }
+.bp-clip-strip { height: 24px; }
+.bp-clip > b { font-size: var(--bp-t); font-weight: 600; }
+.bp-clip > .bp-btile-name { color: var(--bp-soft); }
 .bp-vimport-sum { font-weight: 600; }
 .bp-progress-fill { height: 100%; width: 0; background: var(--bp-accent); transition: width 0.15s; }
 /* Import stays in reach when the window has to scroll */
@@ -394,6 +412,19 @@ label.bp-line { cursor: pointer; }
 /* the frame you are on, under the drawing */
 .bp-framestep { position: absolute; z-index: 3; transform: translateX(-50%); }
 .bp-framestep-n { min-width: 54px; font-weight: 600; font-variant-numeric: tabular-nums; text-align: center; }
+/* frame before and next frame, big, by the hand that doesn't draw. See-through, and the pen goes straight through (ui/flips.ts reads the presses) */
+.bp-flips { position: absolute; z-index: 2; display: grid; justify-items: center; gap: var(--bp-g1); opacity: .75; pointer-events: none; transition: opacity .2s; }
+.bp-flips.quiet { opacity: .2; }
+.bp-flips-row { display: flex; gap: var(--bp-g2); }
+.bp-flips.stack .bp-flips-row { flex-direction: column; }
+.bp-flip { display: flex; align-items: center; justify-content: center; width: 64px; height: 64px; padding: 0; border: 0; border-radius: var(--bp-r); background: color-mix(in srgb, var(--bp-panel) 80%, transparent); color: var(--bp-ink); }
+.bp-flip svg { flex: none; width: 32px; height: 32px; }
+.bp-flip svg + svg { width: 24px; height: 24px; margin-left: -4px; } /* a plus, and what the new frame has from this one */
+.bp-flip.on { background: var(--bp-fill-3); }
+.bp-flips-n { padding: 0 8px; border-radius: var(--bp-r-in); background: color-mix(in srgb, var(--bp-panel) 80%, transparent); font-weight: 600; font-variant-numeric: tabular-nums; }
+.bp-flips.small .bp-flip { width: 48px; height: 48px; }
+.bp-flips.small .bp-flip svg { width: 24px; height: 24px; }
+.bp-flips.small .bp-flip svg + svg { width: 16px; height: 16px; }
 /* a menu's pictures to pick from, four to a line */
 .bp-tiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: var(--bp-g1); }
 .bp-tiles > button { padding: 4px 0; background: none; }
@@ -610,7 +641,7 @@ label.bp-line { cursor: pointer; }
 .bp-set-top > .bp-sets-head { flex: 1 1 150px; }
 .bp-set-list :is(.bp-swatch-grid, .bp-latest) { grid-template-columns: repeat(10, 1fr); min-height: 0; padding: 0 4px; }
 .bp-set-list .bp-swatch-grid { padding-top: 4px; }
-.bp-set-list .bp-latest { padding-bottom: 4px; }
+.bp-set-list .bp-latest { padding-block: 4px; }
 .bp-set-list .bp-sub { padding-left: 4px; }
 
 /* ---- layers ---- */
@@ -658,7 +689,7 @@ label.bp-line { cursor: pointer; }
 .bp-bars.draws { touch-action: none; cursor: crosshair; }
 
 /* ---- button size (the Layout menu's slider): everything around the canvas scales together ---- */
-.bp-topbar, .bp-rail, .bp-palette, .bp-side, .bp-compact, .bp-framebar, .bp-framestep, .bp-unfocus, .bp-toast, .bp-popover { zoom: var(--bp-ui, 1); }
+.bp-topbar, .bp-rail, .bp-palette, .bp-side, .bp-compact, .bp-framebar, .bp-framestep, .bp-flips, .bp-unfocus, .bp-toast, .bp-popover { zoom: var(--bp-ui, 1); }
 /* ---- the timeline: a row of buttons, then the frames and the layers ---- */
 .bp-timeline { display: none; }
 .bp-animview .bp-timeline {
@@ -702,17 +733,37 @@ label.bp-line { cursor: pointer; }
 .bp-tl-inner { position: relative; }
 /* The 1 px around the sticky parts covers the sliver of what scrolls behind them, on screens where a pixel isn't whole. */
 .bp-tl-head { position: sticky; top: 0; z-index: 4; display: flex; background: var(--bp-panel); box-shadow: 0 -1px var(--bp-panel); }
-.bp-tl-corner { position: sticky; left: 0; z-index: 2; flex: none; width: var(--bp-tl-gutter); background: var(--bp-panel); box-shadow: -1px 0 var(--bp-panel); }
+.bp-tl-corner { position: sticky; left: 0; z-index: 3; flex: none; width: var(--bp-tl-gutter); background: var(--bp-panel); box-shadow: -1px 0 var(--bp-panel); }
 .bp-tl-ruler { position: relative; height: 24px; cursor: ew-resize; background: repeating-linear-gradient(90deg, var(--bp-line2) 0 1.5px, transparent 1.5px var(--bp-tl-cell)) bottom / 100% 6px no-repeat; }
 .bp-tl-dense .bp-tl-ruler { background: none; }
 .bp-tl-tick { position: absolute; bottom: 0; height: 12px; border-left: 1.5px solid var(--bp-line2); pointer-events: none; }
-.bp-tl-tick.major { height: 15px; padding-left: var(--bp-g2); color: var(--bp-soft); font-size: var(--bp-t-sm); font-weight: 500; line-height: 9px; white-space: nowrap; }
+.bp-tl-tick.major { z-index: 1; height: 15px; padding: 0 3px 0 var(--bp-g2); background: linear-gradient(color-mix(in srgb, var(--bp-panel) 85%, transparent) 0 0) 1px 0 / 100% 10px no-repeat; color: var(--bp-soft); font-size: var(--bp-t-sm); font-weight: 500; line-height: 9px; white-space: nowrap; }
 /* the part being looped: a band on the ruler with a mark at each end */
 .bp-tl-band { position: absolute; top: 8px; bottom: 0; background: color-mix(in srgb, var(--bp-accent) 26%, transparent); border-radius: var(--bp-r-xs); }
 .bp-tl-band-h { position: absolute; top: -8px; bottom: 0; left: -8px; width: 20px; cursor: ew-resize; }
 .bp-tl-band-h.end { left: auto; right: -8px; }
 .bp-tl-band-h::after { content: ''; position: absolute; top: 8px; bottom: 0; left: 8px; width: 6px; border-radius: var(--bp-r-xs); background: var(--bp-accent); }
 .bp-tl-band-h.end::after { left: auto; right: 8px; }
+/* where lines draw themselves: a squiggle from its start to its end, with a mark at each; `ink`: what is there on the frame shown */
+.bp-wr { position: absolute; box-sizing: border-box; background: color-mix(in srgb, var(--bp-ink) 9%, transparent); border-radius: var(--bp-r-xs); }
+.bp-wr-line { position: absolute; inset: 0 7px; background: color-mix(in srgb, var(--bp-ink) 30%, transparent); pointer-events: none;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 12'%3E%3Cpath d='M0 6c3-5 6-5 9 0s3 5 0 5-3-10 6-10 6 10 9 5' fill='none' stroke='%23000' stroke-width='2'/%3E%3C/svg%3E") 0 50% / 24px 12px repeat-x;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 12'%3E%3Cpath d='M0 6c3-5 6-5 9 0s3 5 0 5-3-10 6-10 6 10 9 5' fill='none' stroke='%23000' stroke-width='2'/%3E%3C/svg%3E") 0 50% / 24px 12px repeat-x; }
+.bp-wr-line.ink { background: var(--bp-ink); }
+.bp-wr-h { position: absolute; top: -8px; bottom: 0; left: -8px; width: 22px; cursor: ew-resize; }
+.bp-wr-h.end { left: auto; right: -8px; }
+.bp-wr-h::after { content: ''; position: absolute; top: 8px; bottom: 0; left: 8px; width: 6px; border-radius: var(--bp-r-xs); background: var(--bp-ink); }
+.bp-wr-h.end::after { left: auto; right: 8px; }
+.bp-tl-ruler .bp-wr { top: 8px; bottom: 0; }
+.bp-tl-ruler .bp-wr-h, .bp-tl-band-h { z-index: 2; }
+.bp-tl-ruler .bp-wr:not(.on) { opacity: 0.6; }
+.bp-span { display: grid; gap: var(--bp-g2); }
+.bp-span-track { position: relative; height: 40px; background: var(--bp-fill); border-radius: var(--bp-r-in); overflow: hidden; cursor: grab; touch-action: none; }
+.bp-span-track .bp-wr { top: 0; bottom: 0; }
+.bp-span-track .bp-wr-h { pointer-events: none; }
+.bp-span-row { display: grid; grid-template-columns: 1fr 1fr; gap: var(--bp-g1); }
+.bp-span-row > :last-child { grid-column: 1 / -1; }
+.bp-span-now { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--bp-accent); pointer-events: none; }
 /* a frame: its number and its picture, side by side where there is room */
 .bp-tl-row { display: flex; }
 .bp-tl-cell { position: relative; flex: none; width: var(--bp-tl-cell); height: var(--bp-tl-cellh); overflow: hidden; contain: strict; }
@@ -747,10 +798,14 @@ label.bp-line { cursor: pointer; }
 .bp-tl-block { position: absolute; top: 1px; bottom: 1px; box-sizing: border-box; display: flex; align-items: center; gap: var(--bp-g2); overflow: hidden; border-radius: var(--bp-r-in); background: var(--bp-tl-fill); cursor: pointer; }
 .bp-tl-block.key { --k: min(var(--bp-tl-cell), 33px); padding: 0 12px 0 calc(var(--k) - 4px); }
 .bp-tl-block.key::before { content: ''; position: absolute; left: calc(var(--k) / 2); top: 50%; width: min(9px, calc(var(--k) - 4px)); aspect-ratio: 1; box-sizing: border-box; transform: translate(-50%, -50%) rotate(45deg); background: var(--bp-ink); }
+.bp-tl-block.key.linked::before { width: min(15px, calc(var(--k) - 3px)); transform: translate(-50%, -50%); border: 0; background: var(--bp-ink);
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 14 14'%3E%3Cpath d='M6 3H4a4 4 0 0 0 0 8h2M8 3h2a4 4 0 0 1 0 8H8M4 7h6' fill='none' stroke='%23000' stroke-width='2.2'/%3E%3C/svg%3E") 50% / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 14 14'%3E%3Cpath d='M6 3H4a4 4 0 0 0 0 8h2M8 3h2a4 4 0 0 1 0 8H8M4 7h6' fill='none' stroke='%23000' stroke-width='2.2'/%3E%3C/svg%3E") 50% / contain no-repeat; }
 .bp-tl-block.key.blank { background: none; }
 .bp-tl-block.key.blank::before { border: 2px solid var(--bp-ink); background: var(--bp-panel); }
 .bp-tl-block.key.sel { background: var(--bp-fill-3); cursor: grab; }
 .bp-tl-block.key.blank.sel { background: var(--bp-fill-2); }
+.bp-tl-block.key.kin { background-image: linear-gradient(var(--bp-accent), var(--bp-accent)); background-position: 0 100%; background-size: 100% 4px; background-repeat: no-repeat; } /* the drawing you are on, the one it follows and all that follow it */
 .bp-tl-block.key.last.sel::after { content: ''; position: absolute; right: 0; top: 0; bottom: 0; width: min(9px, 40%); background: var(--bp-accent); cursor: ew-resize; } /* pulled, it lasts longer */
 .bp-tl-block.still { flex-wrap: wrap; align-content: flex-start; padding: 0 8px 0 0; border-radius: var(--bp-r-in) 0 0 var(--bp-r-in); background: repeating-linear-gradient(135deg, transparent 0 7px, color-mix(in srgb, var(--bp-line2) 14%, transparent) 7px 12px), var(--bp-field); }
 .bp-tl-block.still::before { content: ''; height: 100%; } /* one line as high as the row: words that don't fit in it go under it, out of sight */

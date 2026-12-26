@@ -1,4 +1,6 @@
-import type { LookKind } from '../model/types';
+import { LOOKS } from '../model/looks';
+import type { Look, LookKind } from '../model/types';
+import { TIMES } from './shaders';
 
 /**
  * A fragment shader per look. Each has a `vec4 look(vec2 p)`: the premultiplied color to put at canvas point p, read
@@ -30,18 +32,24 @@ uniform float uOpacity;
 uniform float uMix;        // on a layer: how much of the look shows
 uniform float uClear;      // nothing between the ink: the picture shows there
 uniform float uPaperPx;    // the paper tile's size in canvas px
-uniform int uStyle;
 uniform uint uLay;
 uniform vec3 uInk;
 uniform vec3 uBase;
 uniform vec2 uAnchor;      // what Zoom in is centred on
 uniform mat3 uBack;        // Cut-out: canvas point -> where it was cut from
 out vec4 outColor;
+${TIMES}
 
 const float PI = 3.14159265;
 const vec2 LIGHT = vec2(-0.6, -0.8); // light comes from the top left
 
 uint hashU(uint x) {
+  x ^= x >> 16; x *= 0x7feb352du;
+  x ^= x >> 15; x *= 0x846ca68bu;
+  x ^= x >> 16;
+  return x;
+}
+uvec4 hashU(uvec4 x) {
   x ^= x >> 16; x *= 0x7feb352du;
   x ^= x >> 15; x *= 0x846ca68bu;
   x ^= x >> 16;
@@ -56,11 +64,13 @@ vec2 h2(ivec2 c, uint s) { return vec2(h1(c, s), h1(c, s ^ 0x9e3779u)); }
 float rl(int i) { return h1(ivec2(i, 77), uLay); }
 float hashF(float v, uint salt) { return float(hashU(floatBitsToUint(v) ^ salt) >> 8) * (1.0 / 16777216.0); }
 
+/** Between the h1 of the four corners around q. They are worked out together: written out one by one, this is what took compilers seconds. */
 float noise(vec2 q, uint s) {
   vec2 i = floor(q), t = q - i;
   t = t * t * (3.0 - 2.0 * t);
-  ivec2 c = ivec2(i);
-  return mix(mix(h1(c, s), h1(c + ivec2(1, 0), s), t.x), mix(h1(c + ivec2(0, 1), s), h1(c + ivec2(1, 1), s), t.x), t.y);
+  uvec2 a = uvec2(ivec2(i) + 65536), b = a + 1u;
+  vec4 h = vec4(hashU(uvec4(a.x, b.x, a.x, b.x) ^ hashU(uvec4(a.y, a.y, b.y, b.y) ^ hashU(s))) >> 8) * (1.0 / 16777216.0);
+  return mix(mix(h.x, h.y, t.x), mix(h.z, h.w, t.x), t.y);
 }
 float fbm(vec2 q, uint s) {
   float a = noise(q, s) * 0.55;
@@ -82,7 +92,7 @@ float lum(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
 vec4 blur(vec2 p, float r) {
   if (r < 0.7) return pic(p);
   vec4 s = avg(p, r * 0.5) * 2.0;
-  for (int i = 0; i < 8; i++) {
+  for (int i = 0; i < TIMES(8); i++) {
     float a = float(i) * PI * 0.25 + 0.3;
     s += avg(p + vec2(cos(a), sin(a)) * r * (i % 2 == 0 ? 1.0 : 0.6), r * 0.5);
   }
@@ -115,7 +125,7 @@ vec3 facets(vec2 p, float size, float soft, uint s) {
   ivec2 b = ivec2(floor(q)), c1 = b, c2 = b;
   vec2 m1 = vec2(9.0), m2 = vec2(9.0);
   float d1 = 99.0, d2 = 99.0;
-  for (int i = 0; i < 9; i++) {
+  for (int i = 0; i < TIMES(9); i++) {
     ivec2 id = b + ivec2(i % 3 - 1, i / 3 - 1);
     vec2 m = vec2(id) + h2(id, s);
     float d = dot(q - m, q - m);
@@ -128,10 +138,15 @@ vec3 facets(vec2 p, float size, float soft, uint s) {
 }
 /** Long folds with smaller and smaller ones between them, each set pulled out its own way. */
 vec3 scrunch(vec2 p, float size, uint s) {
-  vec2 q = rot(p, 0.5 + h1(ivec2(1, 2), s)), r = rot(p + 97.0, 2.1 + h1(ivec2(1, 3), s));
-  vec3 a = facets(q * vec2(0.56, 1.0), size * 1.25, size * 0.16, s), b = facets(r * vec2(0.7, 1.0), size * 0.62, size * 0.07, s ^ 0x33u);
-  vec3 c = facets(p + 31.0, size * 0.27, size * 0.05, s ^ 0x55u);
-  return vec3(unrot(a.xy, 0.5) * 0.95 + unrot(b.xy, 2.1) * 0.5 + c.xy * 0.2, max(a.z, b.z * 0.6));
+  vec2 a = rot(p, 0.5 + h1(ivec2(1, 2), s)) * vec2(0.56, 1.0), b = rot(p + 97.0, 2.1 + h1(ivec2(1, 3), s)) * vec2(0.7, 1.0), lean = vec2(0.0);
+  float fold = 0.0;
+  for (int i = 0; i < TIMES(3); i++) {
+    vec3 k = i == 0 ? vec3(1.25, 0.16, 1.0) : i == 1 ? vec3(0.62, 0.07, 0.6) : vec3(0.27, 0.05, 0.0); // their size, how soft they are, how much their folds show
+    vec3 f = facets(i == 0 ? a : i == 1 ? b : p + 31.0, size * k.x, size * k.y, i == 0 ? s : i == 1 ? s ^ 0x33u : s ^ 0x55u);
+    lean += i == 0 ? unrot(f.xy, 0.5) * 0.95 : i == 1 ? unrot(f.xy, 2.1) * 0.5 : f.xy * 0.2;
+    fold = max(fold, f.z * k.z);
+  }
+  return vec3(lean, fold);
 }
 `;
 
@@ -140,7 +155,7 @@ const TAIL = /* glsl */ `
 float vnoise(vec2 q) { return noise(q, 0u); }
 float bfbm(vec2 q) {
   float s = 0.0, amp = 1.0, norm = 0.0;
-  for (int k = 0; k < 4; k++) {
+  for (int k = 0; k < TIMES(4); k++) {
     s += amp * vnoise(q);
     norm += amp;
     q = mat2(1.6, 1.2, -1.2, 1.6) * q + vec2(3.7, 1.3);
@@ -187,7 +202,7 @@ float dots(vec2 p, float a, vec2 off, int ch) {
   vec2 q = rot(p, a) / uLen + off, b = floor(q), f = q - b;
   vec2 to = vec2(f.x < 0.5 ? -1.0 : 1.0, f.y < 0.5 ? -1.0 : 1.0);
   float aa = 0.75 / uLen, ink = 0.0;
-  for (int i = 0; i < 4; i++) {
+  for (int i = 0; i < TIMES(4); i++) {
     vec2 mid = b + vec2((i & 1) == 1 ? to.x : 0.0, i > 1 ? to.y : 0.0) + 0.5;
     vec3 c = un(avg(unrot((mid - off) * uLen, a), uLen * 0.5));
     float d = inkCurve(ch == 4 ? 1.0 - lum(c) : cmyk(c)[ch]);
@@ -199,7 +214,7 @@ float dots(vec2 p, float a, vec2 off, int ch) {
 vec4 look(vec2 p) {
   float a = pic(p).a, ang = uAng + (rl(3) - 0.5) * 0.14;
   vec2 off = vec2(rl(1), rl(2));
-  if (uStyle == 1) {
+  if (STYLE == 1) {
     vec3 c = vec3(0.985, 0.975, 0.945) * tooth(p, 5u);
     float t = ang - 0.7854;
     c *= mix(vec3(1.0), vec3(1.0, 0.92, 0.05), dots(p, t, off.yx, 2));
@@ -209,7 +224,7 @@ vec4 look(vec2 p) {
     return vec4(c, 1.0) * a;
   }
   float ink;
-  if (uStyle == 2) {
+  if (STYLE == 2) {
     vec2 q = rot(p, ang);
     float v = q.y / uLen + off.y, b = floor(v);
     float d = inkCurve(1.0 - lum(un(avg(unrot(vec2(q.x, (b + 0.5 - off.y) * uLen), ang), uLen * 0.45))));
@@ -229,31 +244,30 @@ vec4 look(vec2 p) {
   float gr = uLen / 100.0;
   float g = (noise(p / (1.15 * uK), uLay) - 0.5) * 0.8 + (noise(p / (2.7 * uK), uLay ^ 7u) - 0.5) * 0.55;
   l += g * gr * (0.22 + 0.5 * (1.0 - abs(2.0 * clamp(l, 0.0, 1.0) - 1.0)));
-  if (uStyle == 1) {
+  if (STYLE == 1) {
     l = 0.1 + l * 0.8;
     l *= 1.0 + (rl(1) - 0.5) * 0.2; // the projector's flicker
     vec2 e = p / uSize - 0.5;
     l *= 1.0 - 0.55 * dot(e, e);
-    for (int i = 0; i < 5; i++) { // scratches down the film
+    for (int i = 0; i < TIMES(5); i++) { // scratches down the film
       if (rl(10 + i) > 0.55) continue;
       float x = rl(20 + i) * uSize.x + (noise(vec2(p.y / (260.0 * uK), float(i)), uLay) - 0.5) * 26.0 * uK;
       float on = smoothstep(0.42, 0.5, noise(vec2(p.y / (120.0 * uK), float(i) + 9.0), uLay));
       float w = (0.5 + rl(30 + i)) * uK;
       l += (rl(40 + i) < 0.7 ? 0.5 : -0.35) * on * smoothstep(w + 0.7, w * 0.4, abs(p.x - x));
     }
-    vec2 q = p / (95.0 * uK), b = floor(q);
-    for (int i = 0; i < 9; i++) { // dust
+    vec2 q = p / (95.0 * uK), b = floor(q), jag = (vec2(noise(p / (5.0 * uK), uLay), noise(p / (5.0 * uK) + 9.0, uLay)) - 0.5) * 9.0;
+    for (int i = 0; i < TIMES(9); i++) { // dust
       ivec2 c = ivec2(b) + ivec2(i % 3 - 1, i / 3 - 1);
       float h = h1(c, uLay ^ 0x5au);
       if (h > 0.13) continue;
-      vec2 d = (q - vec2(c) - h2(c, uLay ^ 0x5bu)) * 95.0;
-      d += (vec2(noise(p / (5.0 * uK), uLay), noise(p / (5.0 * uK) + 9.0, uLay)) - 0.5) * 9.0;
+      vec2 d = (q - vec2(c) - h2(c, uLay ^ 0x5bu)) * 95.0 + jag;
       l += (h < 0.09 ? 0.75 : -0.5) * smoothstep(1.0, 0.0, length(d) - 1.0 - h * 45.0);
     }
   }
   l = clamp(0.04 + l * 0.94, 0.0, 1.0);
   vec3 c = vec3(l) * vec3(1.0, 0.995, 0.98);
-  if (uStyle == 2) { // shadows in the ink, lights the color of paper
+  if (STYLE == 2) { // shadows in the ink, lights the color of paper
     vec3 deep = uInk * 0.3, pale = mix(uInk, vec3(1.0, 0.985, 0.955), 0.93);
     c = l < 0.42 ? mix(deep, uInk, smoothstep(0.0, 0.42, l)) : mix(uInk, pale, smoothstep(0.42, 1.0, l));
   }
@@ -274,11 +288,11 @@ vec4 look(vec2 p) {
   c += pit * (1.0 - l) * 0.75 * K; // ink doesn't reach the pits
   c = 0.11 * K + c * (1.0 - 0.11 * K);
   vec3 sheet = mix(vec3(1.0), t, K);
-  if (uStyle >= 1) {
+  if (STYLE >= 1) {
     // folded: creases a hand's width apart, their ink cracked, one side lit and the other in shade
-    float span = (uStyle == 1 ? 430.0 : 610.0) * uK, turn = (rl(3) - 0.5) * 0.09;
+    float span = (STYLE == 1 ? 430.0 : 610.0) * uK, turn = (rl(3) - 0.5) * 0.09;
     vec2 q = rot(p, turn) / span + vec2(rl(4), rl(5));
-    for (int i = 0; i < 2; i++) {
+    for (int i = 0; i < TIMES(2); i++) {
       float v = i == 0 ? q.x : q.y, n = floor(v + 0.5);
       float wob = (noise(vec2((i == 0 ? q.y : q.x) * 9.0, n), 11u) - 0.5) * 5.0 * uK;
       float d = (v - n) * span + wob, side = h1(ivec2(int(n), i), 13u) < 0.5 ? -1.0 : 1.0;
@@ -287,7 +301,7 @@ vec4 look(vec2 p) {
       c = mix(c, vec3(0.97), crack * K * 0.85);
     }
   }
-  if (uStyle == 2) {
+  if (STYLE == 2) {
     // worn: the ink rubbed off in patches, and fine wrinkles
     vec3 w = scrunch(p, 190.0 * uK, uLay ^ 0x21u);
     c *= 1.0 + dot(w.xy, LIGHT) * 0.085 * K;
@@ -332,7 +346,7 @@ vec4 look(vec2 p) {
   float fog = step(noise(p / (1.1 * uK), uLay ^ 4u), 0.035 + 0.11 * D) * D;
   ink = max(ink, fog * (0.35 + 0.65 * noise(p / (90.0 * uK), uLay ^ 5u)));
   vec2 q = p / (30.0 * uK), b = floor(q);
-  for (int i = 0; i < 9; i++) {
+  for (int i = 0; i < TIMES(9); i++) {
     ivec2 c = ivec2(b) + ivec2(i % 3 - 1, i / 3 - 1);
     float h = h1(c, uLay ^ 6u);
     if (h > 0.34 * D) continue;
@@ -340,7 +354,7 @@ vec4 look(vec2 p) {
     float r = 0.7 + 2.6 * h1(c, uLay ^ 9u) * h1(c, uLay ^ 10u);
     ink = max(ink, smoothstep(0.9, 0.0, length(d * vec2(1.0, 0.75 + h)) - r));
   }
-  for (int i = 0; i < 3; i++) {
+  for (int i = 0; i < TIMES(3); i++) {
     float y = rl(20 + i) * uSize.y + (p.x - uSize.x * 0.5) * (rl(23 + i) - 0.5) * 0.01;
     float line = smoothstep(1.6 * uK, 0.2 * uK, abs(p.y - y)) * smoothstep(0.45, 0.6, noise(vec2(p.x / (40.0 * uK), float(i)), uLay));
     if (rl(26 + i) < D * 1.1) ink = mix(ink, i == 0 ? 1.0 : 0.0, line * 0.75);
@@ -352,7 +366,7 @@ vec4 look(vec2 p) {
 float N;
 vec3 soft(vec2 p) {
   vec4 s = avg(p, uLen * 0.55) * 1.4;
-  for (int i = 0; i < 4; i++) { float a = float(i) * 1.5708 + 0.5; s += avg(p + vec2(cos(a), sin(a)) * uLen * 0.8, uLen * 0.55); }
+  for (int i = 0; i < TIMES(4); i++) { float a = float(i) * 1.5708 + 0.5; s += avg(p + vec2(cos(a), sin(a)) * uLen * 0.8, uLen * 0.55); }
   return un(s / 5.4);
 }
 float level(vec3 c, vec2 p) {
@@ -364,7 +378,7 @@ float tone(vec2 p) { return level(soft(p), p); }
 vec3 sheet(vec3 o, vec2 p, float n) {
   float y = clamp((n + 0.4) / (N - 0.35), 0.0, 1.0);
   vec3 c;
-  if (uStyle == 1) c = mix(uInk, uBase, n / (N - 1.0));
+  if (STYLE == 1) c = mix(uInk, uBase, n / (N - 1.0));
   else { // flat colors: the picture's, in a few steps
     vec3 d = (o - lum(o)) * 1.45;
     vec3 st = d / 0.13;
@@ -380,7 +394,7 @@ vec4 look(vec2 p) {
   float t = level(o, p), n = floor(t), e = (t - n) / max(fwidth(t), 1e-4); // px in from the edge of this sheet
   e = min(e, 60.0);
   float sh = 0.0;
-  for (int i = 1; i <= 3; i++) { // sheets nearer the light throw shade on the ones below
+  for (int i = 1; i <= TIMES(3); i++) { // sheets nearer the light throw shade on the ones below
     float up = floor(tone(p + LIGHT * float(i) * 3.4 * uK)) - n;
     sh += clamp(up, 0.0, 2.0) * (i == 1 ? 0.2 : i == 2 ? 0.15 : 0.1);
   }
@@ -398,11 +412,11 @@ vec4 look(vec2 p) {
   vec3 c = un(s);
   float l = lum(c), k = uAmt * 1.6 + 0.2;
   vec3 o;
-  if (uStyle == 0) {
+  if (STYLE == 0) {
     o = 1.0 - c;
     o = clamp((o - 0.5) * (0.6 + k) + 0.5, 0.0, 1.0);
     o = 0.03 + o * 0.95;
-  } else if (uStyle == 1) { // blueprint: white lines on blue
+  } else if (STYLE == 1) { // blueprint: white lines on blue
     vec2 g = slope(p, 2.0 * uK);
     float line = smoothstep(0.07, 0.24, length(g) * (0.6 + k)), fill = pow(1.0 - lum(un(avg(p, 3.0 * uK))), 1.6) * 0.34;
     vec2 q = p / (46.0 * uK), f = abs(fract(q) - 0.5) * 46.0 * uK;
@@ -441,7 +455,7 @@ vec4 look(vec2 p) {
   uint s = uLay;
   vec2 off = vec2(rl(1), rl(2));
   vec3 o;
-  if (uStyle == 0) { // tiles in grout
+  if (STYLE == 0) { // tiles in grout
     vec2 q = p / S + off;
     ivec2 id = ivec2(floor(q));
     vec2 f = fract(q) - 0.5, j = h2(id, s) - 0.5;
@@ -456,12 +470,12 @@ vec4 look(vec2 p) {
     vec3 g = vec3(0.70, 0.68, 0.64) * (0.86 + 0.2 * noise(p / (2.0 * uK), 3u));
     g *= 1.0 - 0.42 * R * smoothstep(0.075, 0.0, box(f + LIGHT * 0.055, half_, 0.07));
     o = mix(g, c, smoothstep(px, -px, d));
-  } else if (uStyle == 1) { // sequins: flat cups with a hole, each tilted its own way
+  } else if (STYLE == 1) { // sequins: flat cups with a hole, each tilted its own way
     vec2 q = p / (S * 0.8) + off;
     ivec2 b = ivec2(floor(q));
     float top = -1.0, cov = 0.0;
     o = bit(p) * 0.34;
-    for (int i = 0; i < 9; i++) {
+    for (int i = 0; i < TIMES(9); i++) {
       ivec2 id = b + ivec2(i % 3 - 1, i / 3 - 1);
       vec2 mid = vec2(id) + 0.5 + (h2(id, 5u) - 0.5) * 0.28;
       mid.x += (id.y & 1) == 0 ? 0.25 : -0.25;
@@ -479,7 +493,7 @@ vec4 look(vec2 p) {
       cov = smoothstep(0.5, 0.5 - px * 1.6, r);
       o = mix(o, c, cov);
     }
-  } else if (uStyle == 2) { // glass beads on a thread
+  } else if (STYLE == 2) { // glass beads on a thread
     vec2 q = p / S + off;
     float row = floor(q.y);
     q.x += mod(row, 2.0) * 0.5;
@@ -496,7 +510,7 @@ vec4 look(vec2 p) {
     b2 += pow(max(0.0, dot(n, normalize(vec3(LIGHT * 0.75, 1.0)))), 34.0) * 0.95 * R;
     b2 = mix(b2, c * 0.28, smoothstep(0.24, 0.15, length(f * vec2(1.0, 1.25)) / 0.485) * 0.85);
     o = mix(c * 0.22, b2, smoothstep(1.0, 1.0 - 2.4 * px, r));
-  } else if (uStyle == 3) { // cross-stitch on cloth
+  } else if (STYLE == 3) { // cross-stitch on cloth
     vec2 q = p / S;
     ivec2 id = ivec2(floor(q));
     vec2 f = fract(q) - 0.5;
@@ -506,7 +520,7 @@ vec4 look(vec2 p) {
     cloth *= 1.0 - 0.45 * smoothstep(0.42, 0.5, max(abs(f.x), abs(f.y))) * smoothstep(0.42, 0.5, min(abs(f.x), abs(f.y))); // the holes
     float wob = (h1(id, s ^ 1u) - 0.5) * 0.05;
     o = cloth;
-    for (int i = 0; i < 2; i++) { // one leg, then the other over it
+    for (int i = 0; i < TIMES(2); i++) { // one leg, then the other over it
       vec2 g = i == 0 ? vec2(f.x + f.y, f.x - f.y) : vec2(f.x - f.y, f.x + f.y);
       g *= 0.7071; g.y += wob;
       float half_ = 0.145, d = max(abs(g.y) - half_, abs(g.x) - 0.60), sh = max(abs(g.y + 0.03) - half_ - 0.03, abs(g.x) - 0.62);
@@ -516,12 +530,12 @@ vec4 look(vec2 p) {
       t += max(0.0, dot(vec2(0.0, g.y) / half_, vec2(0.0, -0.6))) * 0.12 * R;
       o = mix(o, t, smoothstep(px, -px, d));
     }
-  } else if (uStyle == 4) { // knit: rows of Vs
+  } else if (STYLE == 4) { // knit: rows of Vs
     vec2 q = p / vec2(S, S * 0.78);
     o = vec3(0.0);
     vec3 dark = bit(p) * 0.3;
     o = dark;
-    for (int i = -1; i <= 1; i++) {
+    for (int i = -1; i <= TIMES(1); i++) {
       float row = floor(q.y) + float(i);
       ivec2 id = ivec2(int(floor(q.x)), int(row));
       vec2 f = vec2(fract(q.x) - 0.5, (q.y - row - 0.5) * 0.78);
@@ -564,7 +578,7 @@ vec4 look(vec2 p) {
   vec4 s = pic(p);
   float t = rl(1) * 6.2832;
   vec2 A, B, C;
-  if (uStyle == 1) { A = vec2(uLen, (rl(2) - 0.5) * uLen * 0.3); B = C = -A; }
+  if (STYLE == 1) { A = vec2(uLen, (rl(2) - 0.5) * uLen * 0.3); B = C = -A; }
   else {
     A = vec2(cos(t), sin(t)) * uLen * (0.7 + 0.5 * rl(2));
     B = vec2(cos(t + 2.4), sin(t + 2.4)) * uLen * (0.5 + 0.6 * rl(3));
@@ -572,7 +586,7 @@ vec4 look(vec2 p) {
   }
   vec2 r = plate(p + A, 0), g = plate(p + B, 1), b = plate(p + C, 2);
   vec3 c = vec3(r.x, g.x, b.x);
-  if (uStyle == 0) {
+  if (STYLE == 0) {
     c = 1.0 - (1.0 - c) * (1.0 - 0.09 * vec3(noise(p / (1.6 * uK), 1u), noise(p / (1.6 * uK), 2u), noise(p / (1.6 * uK), 3u)));
     c *= vec3(0.995, 0.99, 0.97);
   }
@@ -586,7 +600,7 @@ vec4 look(vec2 p) {
   vec3 c = un(s), one = max(uInk, vec3(0.05)), two = max(uBase, vec3(0.05));
   vec2 q = (p - uArea.xy) / uArea.zw - 0.5;
   float gloss = 0.0;
-  if (uStyle == 0) {
+  if (STYLE == 0) {
     c = mix(c, c * one + one * 0.05, uAmt);
     gloss = smoothstep(0.05, 0.0, abs(q.x + q.y * 0.45 + 0.16) - 0.045) + 0.5 * smoothstep(0.03, 0.0, abs(q.x + q.y * 0.45 + 0.02) - 0.008);
   } else { // two sheets, overlapping in the middle
@@ -612,8 +626,8 @@ float lines(vec2 p, float a, float w, float ph) {
 vec4 look(vec2 p) {
   float a = pic(p).a, ink, ph = rl(1);
   float d = inkCurve(1.0 - lum(un(avg(p, uLen * 0.33))));
-  if (uStyle == 0) ink = lines(p, uAng, d * 0.98, ph);
-  else if (uStyle == 1) {
+  if (STYLE == 0) ink = lines(p, uAng, d * 0.98, ph);
+  else if (STYLE == 1) {
     ink = lines(p, uAng, smoothstep(0.08, 0.9, d) * 0.62, ph);
     ink = max(ink, lines(p, uAng + 1.5708, smoothstep(0.34, 1.0, d) * 0.62, ph + 0.3));
     ink = max(ink, lines(p, uAng + 0.7854, smoothstep(0.56, 1.05, d) * 0.62, ph + 0.6));
@@ -622,7 +636,7 @@ vec4 look(vec2 p) {
     vec2 q = rot(p, uAng);
     float v = q.y / uLen + ph, b = floor(v), aa = 0.8 / uLen;
     ink = 0.0;
-    for (int i = -1; i <= 1; i++) {
+    for (int i = -1; i <= TIMES(1); i++) {
       float n = b + float(i), y = (n + 0.5 - ph) * uLen;
       float t = inkCurve(1.0 - lum(un(avg(unrot(vec2(q.x, y), uAng), uLen * 0.4))));
       float f = 6.2832 / (uLen * 0.62), A = t * 0.62, x = q.x * f + h1(ivec2(int(n), 3), uLay) * 6.28;
@@ -653,7 +667,7 @@ vec4 look(vec2 p) {
   float d = 1.0 - lum(c0), g = noise(p / (1.35 * uK), 3u) * 0.65 + noise(p / (3.0 * uK), 4u) * 0.35;
   float sh = clamp(uAmt * 1.9 * d, 0.0, 1.15), ink;
   vec3 base = vec3(0.985, 0.978, 0.955) * tooth(p, 6u);
-  if (uStyle == 1) { // a pen: crisp lines, solid blacks
+  if (STYLE == 1) { // a pen: crisp lines, solid blacks
     ink = max(smoothstep(0.12, 0.19, o1), smoothstep(0.19, 0.25, o2) * 0.9);
     float t = 1.0 - lum(un(avg(p, 3.0 * uK)));
     ink = max(ink, smoothstep(0.80, 0.86, t + (uAmt - 0.5) * 0.35));
@@ -665,7 +679,7 @@ vec4 look(vec2 p) {
   }
   float line = max(smoothstep(0.045, 0.30, o1), smoothstep(0.09, 0.42, o2) * 0.7);
   float s1 = hatch(p, 0.72, sh, uLay), s2 = hatch(p, -0.35, sh - 0.42, uLay ^ 9u);
-  if (uStyle == 2) { // color pencil
+  if (STYLE == 2) { // color pencil
     vec3 hue = sat(c0, 1.5);
     vec3 c = base;
     float cov = clamp(hatch(p, 0.72, clamp(0.30 + uAmt * 0.75 + d * 0.35, 0.0, 1.2), uLay) * (0.62 + 0.6 * g), 0.0, 1.0);
@@ -696,12 +710,12 @@ vec4 look(vec2 p) {
   vec3 col = un(avg(p, uLen * 0.5));
   float h = 0.35, hl = 0.35; // how thick the paint is here, and a step toward the light
   vec2 p2 = p + LIGHT * 1.6 * uK;
-  for (int L = 0; L < 2; L++) {
+  for (int L = 0; L < TIMES(2); L++) {
     float S = uLen * (L == 0 ? 1.3 : 0.84);
     uint s = uLay * 3u + uint(L) + 50u;
     vec2 o = vec2(h1(ivec2(L, 1), s), h1(ivec2(L, 2), s));
     ivec2 b = ivec2(floor(p / S + o));
-    for (int i = 0; i < 9; i++) {
+    for (int i = 0; i < TIMES(9); i++) {
       ivec2 id = b + ivec2(i % 3 - 1, i / 3 - 1);
       vec2 j = h2(id, s);
       vec2 mid = (vec2(id) - o + 0.5 + (j - 0.5) * 0.8) * S;
@@ -716,7 +730,8 @@ vec4 look(vec2 p) {
       vec2 r = vec2(S * (0.96 + 0.34 * j.y), S * (L == 0 ? 0.52 : 0.4));
       c = clamp(c * (0.95 + 0.1 * h1(id, s ^ 5u)) + (vec3(h1(id, s ^ 6u), h1(id, s ^ 7u), h1(id, s ^ 8u)) - 0.5) * 0.045, 0.0, 1.0);
       float n = float(id.x * 7 + id.y * 13);
-      vec2 d = dab(rot(p - mid, ang) / r, n, s), dl = dab(rot(p2 - mid, ang) / r, n, s);
+      vec2 d, dl;
+      for (int k = 0; k < TIMES(2); k++) { dl = dab(rot((k == 0 ? p : p2) - mid, ang) / r, n, s); if (k == 0) d = dl; }
       col = mix(col, c * (0.95 + 0.1 * d.y), d.x);
       h = mix(h, d.y + 0.12 * float(L), d.x);
       hl = mix(hl, dl.y + 0.12 * float(L), dl.x);
@@ -733,7 +748,7 @@ vec4 look(vec2 p) {
   float a = pic(p).a;
   vec3 c = vec3(0.985, 0.976, 0.95) * tooth(p, 6u);
   float g = noise(p / (1.7 * uK), 21u) * 0.55 + noise(p / (3.6 * uK), 22u) * 0.45; // the paper's tooth
-  for (int i = 0; i < 2; i++) { // colored in twice, the second time across and lighter
+  for (int i = 0; i < TIMES(2); i++) { // colored in twice, the second time across and lighter
     float an = uAng + (i == 0 ? 0.0 : 1.15) + (rl(2 + i) - 0.5) * 0.22;
     vec2 q = rot(p, an);
     q.y += (noise(vec2(q.x / (90.0 * uK), q.y / (60.0 * uK)), uLay + uint(i)) - 0.5) * uLen * 1.5;
@@ -755,13 +770,13 @@ vec4 look(vec2 p) {
 vec4 look(vec2 p) {
   float S = uLen, E = max(1.0, 1.5 * uK);
   vec2 off = vec2(rl(1), rl(2));
-  if (uStyle == 2) { // squares, each knocked out of place
+  if (STYLE == 2) { // squares, each knocked out of place
     vec2 q = rot(p, uAng) / S + off;
     ivec2 b = ivec2(floor(q));
     float top = -1.0, sh = 0.0;
     vec4 o = pic(p);
     o.rgb *= 0.55;
-    for (int pass = 0; pass < 2; pass++) for (int i = 0; i < 9; i++) {
+    for (int pass = 0; pass < TIMES(2); pass++) for (int i = 0; i < TIMES(9); i++) {
       ivec2 id = b + ivec2(i % 3 - 1, i / 3 - 1);
       float pri = h1(id, uLay ^ 1u);
       vec2 j = (h2(id, uLay ^ 2u) - 0.5) * uAmt * 0.62;
@@ -788,7 +803,7 @@ vec4 look(vec2 p) {
   ivec2 id = ivec2(int(b), 1);
   float x = (h1(id, uLay ^ 5u) * 2.0 - 1.0) * uAmt * S * 1.4;
   vec4 s = pic(unrot(vec2(q.x + x, q.y), uAng));
-  if (uStyle == 1 && (int(b) & 1) == 0) {
+  if (STYLE == 1 && (int(b) & 1) == 0) {
     float l = lum(un(s));
     l = mix(l, l * l * (3.0 - 2.0 * l), 0.7) + (noise(p / (1.3 * uK), uLay) - 0.5) * 0.14;
     s.rgb = vec3(clamp(l, 0.0, 1.0)) * s.a;
@@ -823,7 +838,7 @@ vec4 look(vec2 p) {
   float z = 1.0 + uAmt * 3.0;
   vec2 mid = uArea.xy + uArea.zw * 0.5, q = (p - mid) / (uArea.zw * 0.5);
   float r = length(q);
-  if (uStyle == 0) return pic(uAnchor + (p - uAnchor) / z);
+  if (STYLE == 0) return pic(uAnchor + (p - uAnchor) / z);
   z = mix(z, 1.0, 0.8 * pow(clamp(r, 0.0, 1.0), 3.5)); // a lens lets go at its rim
   vec4 c = pic(uAnchor + (p - uAnchor) / z);
   vec2 h = q - LIGHT * 0.62;
@@ -857,14 +872,14 @@ vec4 look(vec2 p) {
   vec3 under = un(s);
   // flakes too small to see fill the gaps: the glue between them is never bare
   float dust = noise(p / (1.2 * uK), uLay) * 0.7 + 0.45, l = lum(under);
-  vec3 o = uStyle == 0 ? sat(under, 1.3) * dust : metal(uStyle, 0.18 + 0.5 * l * dust, noise(p / (40.0 * uK), 5u) + 0.2);
+  vec3 o = STYLE == 0 ? sat(under, 1.3) * dust : metal(STYLE, 0.18 + 0.5 * l * dust, noise(p / (40.0 * uK), 5u) + 0.2);
   o = mix(under, o, min(1.0, uAmt * 1.5));
   float glow = 0.0;
-  for (int L = 0; L < 2; L++) {
+  for (int L = 0; L < TIMES(2); L++) {
     float S = uLen * (L == 0 ? 0.92 : 0.7);
     vec2 q = p / S + float(L) * 0.41;
     ivec2 b = ivec2(floor(q));
-    for (int i = 0; i < 9; i++) {
+    for (int i = 0; i < TIMES(9); i++) {
       ivec2 id = b + ivec2(i % 3 - 1, i / 3 - 1);
       uint k = 60u + uint(L);
       if (h1(id, k) > uAmt * 1.15) continue;
@@ -874,8 +889,8 @@ vec4 look(vec2 p) {
       float tilt = h1(id, uLay ^ (k * 13u)), shine = pow(tilt, 2.4);
       if (tilt > 0.955) glow += exp(-length(q - mid) * 3.1) + 0.7 * (exp(-abs(d.x) * 13.0 - abs(d.y) * 2.6) + exp(-abs(d.y) * 13.0 - abs(d.x) * 2.6)); // a glint
       if (hex > size) continue;
-      vec3 c = uStyle == 0 ? sat(un(avg(mid * S - float(L) * 0.41 * S, S * 0.5)), 1.4) * (0.5 + 1.15 * shine) + shine * 0.35
-        : metal(uStyle, (0.2 + 1.0 * shine) * (0.5 + 0.75 * l), h1(id, k ^ 6u) * 0.35 + tilt);
+      vec3 c = STYLE == 0 ? sat(un(avg(mid * S - float(L) * 0.41 * S, S * 0.5)), 1.4) * (0.5 + 1.15 * shine) + shine * 0.35
+        : metal(STYLE, (0.2 + 1.0 * shine) * (0.5 + 0.75 * l), h1(id, k ^ 6u) * 0.35 + tilt);
       o = mix(o, c, smoothstep(size, size - 1.3 / S, hex));
     }
   }
@@ -898,9 +913,9 @@ vec4 look(vec2 p) {
   float spec = pow(clamp(0.5 + 0.5 * sin(n.x * 5.0 - n.y * 3.3 + swirl * 1.7), 0.0, 1.0), 14.0) * uAmt;
   float t = clamp(e * 0.72 + (l - 0.5) * 0.62 + 0.13, 0.0, 1.0);
   vec3 c;
-  if (uStyle == 0) c = ramp(vec3(0.30, 0.16, 0.02), vec3(0.84, 0.60, 0.17), vec3(1.0, 0.94, 0.66), t);
-  else if (uStyle == 1) c = ramp(vec3(0.20, 0.22, 0.26), vec3(0.67, 0.70, 0.75), vec3(0.99, 0.99, 1.0), t);
-  else if (uStyle == 2) c = ramp(vec3(0.33, 0.13, 0.11), vec3(0.87, 0.57, 0.50), vec3(1.0, 0.90, 0.85), t);
+  if (STYLE == 0) c = ramp(vec3(0.30, 0.16, 0.02), vec3(0.84, 0.60, 0.17), vec3(1.0, 0.94, 0.66), t);
+  else if (STYLE == 1) c = ramp(vec3(0.20, 0.22, 0.26), vec3(0.67, 0.70, 0.75), vec3(0.99, 0.99, 1.0), t);
+  else if (STYLE == 2) c = ramp(vec3(0.33, 0.13, 0.11), vec3(0.87, 0.57, 0.50), vec3(1.0, 0.90, 0.85), t);
   else c = mix(hsv(fract(n.x * 0.42 + n.y * 0.33 + swirl * 0.21 + p.y / (uLen * 9.0)), 0.55, 0.55 + 0.6 * t), vec3(1.0), smoothstep(0.75, 1.0, t) * 0.5);
   c += spec * 0.55;
   c += f.z * 0.14 * uAmt;
@@ -918,9 +933,16 @@ vec4 look(vec2 p) {
 };
 
 export const LOOK_UNIFORMS = ['uUnder', 'uMask', 'uPaper', 'uSize', 'uBox', 'uArea', 'uMove', 'uBoil', 'uBoilSeed', 'uFlipH', 'uAmt', 'uLen', 'uAng', 'uK', 'uOpacity', 'uMix',
-  'uClear', 'uPaperPx', 'uStyle', 'uLay', 'uInk', 'uBase', 'uAnchor', 'uBack'];
+  'uClear', 'uPaperPx', 'uLay', 'uInk', 'uBase', 'uAnchor', 'uBack'];
 
-/** `gain`: the boil noise's gain per octave (BOIL.fbmGain), so the mask wobbles exactly like the boil pass. */
-export function lookFragment(kind: Exclude<LookKind, 'plain'>, gain: number): string {
-  return `${HEAD}\n${BODIES[kind]}\n${TAIL.replace('BOIL_GAIN', Number.isInteger(gain) ? gain.toFixed(1) : String(gain))}`;
+/** A look in one of its styles, as numbered in LOOKS: what there is a program for. */
+export type LookProgram = `${LookKind}:${number}`;
+export const lookProgram = ({ kind, style }: Pick<Look, 'kind' | 'style'>): LookProgram => `${kind}:${Math.max(0, LOOKS[kind].styles?.findIndex(([id]) => id === style) ?? 0)}`;
+
+/**
+ * The program of a look in one of its styles (as numbered in LOOKS): all of them in one took compilers up to 8 seconds.
+ * `gain`: the boil noise's gain per octave (BOIL.fbmGain), so the mask wobbles exactly like the boil pass.
+ */
+export function lookFragment(kind: Exclude<LookKind, 'plain'>, gain: number, style = 0): string {
+  return `${HEAD.replace('\n', `\n#define STYLE ${style}\n`)}\n${BODIES[kind]}\n${TAIL.replace('BOIL_GAIN', Number.isInteger(gain) ? gain.toFixed(1) : String(gain))}`;
 }

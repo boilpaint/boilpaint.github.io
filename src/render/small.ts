@@ -1,10 +1,11 @@
 import { cutFrom, isLookItem, layerLooksAt, lookBeat, scaledLook, zoomAnchor, type Beat } from '../model/looks';
 import { mergeLayout } from '../model/merge';
 import { splitRuns, type LookOp } from '../model/runs';
-import { isPicture, type Item, type Layer, type LookKind, type Project } from '../model/types';
+import { isPicture, type Item, type Layer, type Look, type Project } from '../model/types';
 import type { AssetCache } from './brushes';
 import { drawLookMask } from './look-mask';
 import { lookReady, paintLook } from './look-paint';
+import { lookProgram } from './look-shaders';
 import type { Box } from './raster';
 import { BLEND_OPS, drawOp } from './torn';
 import { imageBounds } from './under';
@@ -43,16 +44,16 @@ function blank(w: number, h: number): OffscreenCanvas {
 /** Whether a layer's items change the picture under them. */
 export const hasLookItems = (items: readonly Item[]): boolean => items.some(isLookItem);
 
-/** The looks it takes to paint a view. Pure. */
-export function looksIn(view: Project): LookKind[] {
-  const kinds = new Set<LookKind>();
+/** The looks it takes to paint a view, each style once. Pure. */
+export function looksIn(view: Project): Look[] {
+  const looks = new Map<string, Look>();
+  const add = (l: Look) => { if (l.kind !== 'plain') looks.set(lookProgram(l), l); };
   for (const l of view.layers) {
     if (!l.visible || l.opacity <= 0) continue;
-    if (l.kind === 'drawing') for (const it of l.items) if (isLookItem(it) && it.look) kinds.add(it.look.kind);
-    for (const fx of [l.fx, 'outer' in l ? l.outer : undefined]) for (const x of fx?.list ?? []) if (!x.off) kinds.add(x.kind);
+    if (l.kind === 'drawing') for (const it of l.items) if (isLookItem(it) && it.look) add(it.look);
+    for (const fx of [l.fx, 'outer' in l ? l.outer : undefined]) for (const x of fx?.list ?? []) if (!x.off) add(x);
   }
-  kinds.delete('plain');
-  return [...kinds];
+  return [...looks.values()];
 }
 /** Whether a view can be painted small at once. If not, the looks it lacks are being made ready (the first time one is used). */
 export const looksReady = (view: Project): boolean => looksIn(view).map(lookReady).every(Boolean);

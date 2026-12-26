@@ -3,11 +3,10 @@ import { IDENTITY, type BoilType, type DrawingLayer, type ImageLayer, type Mat2D
 import type { AssetCache } from '../render/brushes';
 import { decodeBitmap } from '../render/assets';
 import { Compositor } from '../render/compositor';
-import { BOIL_TYPES } from '../render/shaders';
 import { canvasToScreen, fitView, type View } from '../render/view';
 
 const W = 1080, H = 1350;
-const TYPES: BoilType[] = BOIL_TYPES;
+const TYPES: BoilType[] = ['boil', 'wiggle', 'scratch', 'shake', 'chalk', 'echo', 'shimmer', 'sparkle', 'glow', 'none', 'wave', 'slices', 'drip'];
 const COLORS = ['#1b3a8a', '#b4237a', '#0f766e', '#ea580c', '#222222'];
 const ROW_H = 78, TOP = 60;
 

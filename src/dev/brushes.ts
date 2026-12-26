@@ -1,6 +1,6 @@
 /**
  * Every plain brush in a few sizes. /src/dev/brushes.html shows them as the graphics chip paints them; `await
- * brushes.check()` paints each item with the canvas too: the ink should be the same to about a percent, and only the
+ * brushes.check()` (or `check('pen')`: just those) paints each item with the canvas too: the ink should be the same to about a percent, and only the
  * pixels at the edges should differ (the canvas smooths those in coarser steps).
  */
 import { splitRuns, type RunOp } from '../model/runs';
@@ -14,7 +14,8 @@ const BRUSHES: BrushId[] = ['pencil', 'pen', 'marker', 'crayon', 'spray', 'pixel
 const SIZES = [1, 4, 16, 64];
 const LABEL_W = 70, CELL_W = 240, CELL_H = 110, SPECIAL_H = 220;
 const W = LABEL_W + CELL_W * SIZES.length;
-const H = CELL_H * BRUSHES.length + SPECIAL_H + 20;
+const PRESS_Y = CELL_H * BRUSHES.length + SPECIAL_H + 20;
+const H = PRESS_Y + 130;
 const BOIL = { type: 'none', strength: 0 } as const;
 const at = (x: number, y: number): Mat2D => [1, 0, 0, 1, x, y];
 
@@ -57,6 +58,12 @@ async function main() {
   items.push({ id: id(), transform: at(LABEL_W + CELL_W * 3, sy), kind: 'shape', shape: 'rect', brush: 'pencil', color: '#222', size: 6, opacity: 1, a: [10, 20], b: [100, 90], boil: BOIL, seed: 5 });
   items.push({ id: id(), transform: at(LABEL_W + CELL_W * 3, sy), kind: 'shape', shape: 'ellipse', brush: 'crayon', color: '#c2410c', size: 10, opacity: 1, a: [110, 20], b: [220, 90], boil: BOIL, seed: 6 });
   items.push({ id: id(), transform: at(LABEL_W + CELL_W * 3, sy), kind: 'shape', shape: 'line', brush: 'pen', color: '#000', size: 2, opacity: 1, a: [10, 130], b: [220, 190], boil: BOIL, seed: 7 });
+  // Lines whose width and strength follow the pen: slow and pressed hard, then quick and light.
+  for (const [i, brush] of (['pen', 'marker', 'pencil'] as const).entries()) for (const [j, size] of [6, 40].entries()) {
+    const points: number[] = [], w: number[] = [], a: number[] = [];
+    for (let k = 0; k <= 40; k++) { const u = k / 40; points.push(20 + 200 * u ** 1.6, 40 + Math.sin(u * 9) * 14); w.push(0.4 + 0.6 * Math.sin(u * 3.14)); a.push(0.25 + 0.75 * Math.abs(Math.sin(u * 7))); }
+    items.push({ id: id(), transform: at(LABEL_W + CELL_W * (i + 1), PRESS_Y + j * 60), kind: 'stroke', brush, color: '#1b3a8a', size, opacity: 1, points, w, a, boil: BOIL, seed: 20 + i });
+  }
   // Single-point strokes must still render a dot.
   for (const [i, brush] of BRUSHES.entries()) {
     items.push({ id: id(), transform: at(LABEL_W + CELL_W * 3 + 20 + i * 36, sy + 200), kind: 'stroke', brush, color: '#000', size: 16, opacity: 1, points: [0, 0], boil: BOIL, seed: i });
@@ -77,10 +84,11 @@ async function main() {
     for (const op of ops) drawOp(g, op, assets);
     return g.getImageData(0, 0, W, H).data;
   };
-  async function check(): Promise<string[]> {
+  const nameOf = (it: Exclude<Item, { kind: 'erase' }>) => (it.kind === 'fill' ? 'fill' : `${it.brush} ${it.size}${it.kind === 'stroke' && it.a ? ' pressed' : ''}${it.kind === 'shape' ? ` ${it.shape}` : it.points.length < 3 ? ' dot' : ''}`);
+  async function check(only = ''): Promise<string[]> {
     const out: string[] = [];
     for (const it of items) {
-      if (it.kind === 'erase') continue;
+      if (it.kind === 'erase' || !nameOf(it).includes(only)) continue;
       const a = byCanvas([it]), b = byChip([it]);
       let was = 0, now = 0, inked = 0, off = 0, most = 0;
       for (let i = 3; i < a.length; i += 4) {
@@ -90,8 +98,7 @@ async function main() {
         if (d > 2) off++;
         if (d > most) most = d;
       }
-      const name = it.kind === 'fill' ? 'fill' : `${it.brush} ${it.size}${it.kind === 'shape' ? ` ${it.shape}` : it.points.length < 3 ? ' dot' : ''}`;
-      out.push(`${name}: ink ${((now / Math.max(1, was)) * 100).toFixed(1)}%, ${off} of ${inked} pixels off, most ${most}`);
+      out.push(`${nameOf(it)}: ink ${((now / Math.max(1, was)) * 100).toFixed(1)}%, ${off} of ${inked} pixels off, most ${most}`);
       await new Promise((r) => setTimeout(r));
     }
     return out;
@@ -124,6 +131,7 @@ async function main() {
   ctx.fillText('eraser cut through marker', LABEL_W + CELL_W + 4, sy + 12);
   ctx.fillText('fill', LABEL_W + CELL_W * 2 + 4, sy + 12);
   ctx.fillText('shapes + single-point dots', LABEL_W + CELL_W * 3 + 4, sy + 12);
+  ctx.fillText('pressure', 8, PRESS_Y + 20);
   Object.assign(window, { brushes: { check } });
   document.title = 'ready';
 }

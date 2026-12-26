@@ -3,6 +3,7 @@ import type { EraseItem, Mat2D, ShapeItem, StrokeItem } from '../model/types';
 import { mulberry32 } from '../model/rng';
 import { at, PENCIL_ALPHA, shapePoints, TILE } from './brushes';
 import { cssColorPremultiplied } from './gl';
+import { CURVE_OFF, PenLine } from './pen-line';
 
 /**
  * Pen, pencil, marker and eraser lines, made ready for the graphics chip: each one is a chain of round-ended pieces in
@@ -10,13 +11,10 @@ import { cssColorPremultiplied } from './gl';
  * What isn't a plain line (textured brushes, fills, stretched strokes) is left to the canvas.
  */
 
-/** How far (canvas px) a curve may be from the straight pieces that stand in for it. */
-const CURVE_OFF = 0.1;
-
 export interface Chain {
   /** x, y and radius of each point, canvas px. */
   pts: number[];
-  /** How strong each point's piece is, 0..1 (pressure opacity); null: all full. */
+  /** How strong the line is at each point, 0..1 (pressure opacity); null: all full. */
   a: number[] | null;
 }
 
@@ -24,22 +22,6 @@ export interface Chain {
 export function evenScale(t: Mat2D): number {
   const x = Math.hypot(t[0], t[1]), y = Math.hypot(t[2], t[3]);
   return x > 0 && Math.abs(x - y) <= 1e-3 * x && Math.abs(t[0] * t[2] + t[1] * t[3]) <= 1e-3 * x * y ? x : 0;
-}
-
-/** The line a canvas draws through these points (strokePath in brushes.ts): curves through the middles, straight at the end. */
-function curveInto(out: number[], p: number[], r: number): void {
-  const n = p.length / 2;
-  let x0 = p[0], y0 = p[1];
-  for (let i = 1; i < n - 1; i++) {
-    const cx = p[i * 2], cy = p[i * 2 + 1], x1 = (cx + p[i * 2 + 2]) / 2, y1 = (cy + p[i * 2 + 3]) / 2;
-    const steps = Math.min(64, Math.max(1, Math.ceil(Math.sqrt(Math.hypot(x0 - 2 * cx + x1, y0 - 2 * cy + y1) / (4 * CURVE_OFF)))));
-    for (let k = 1; k <= steps; k++) {
-      const t = k / steps, u = 1 - t;
-      out.push(u * u * x0 + 2 * u * t * cx + t * t * x1, u * u * y0 + 2 * u * t * cy + t * t * y1, r);
-    }
-    x0 = x1; y0 = y1;
-  }
-  out.push(p[n * 2 - 2], p[n * 2 - 1], r);
 }
 
 /** Whether an item is a line the graphics chip can paint. Pure. */
@@ -60,23 +42,16 @@ export function chainOf(item: RunOp): Chain | null {
     p.push(t[0] * x + t[2] * y + t[4], t[1] * x + t[3] * y + t[5]);
   }
   const w = op.kind === 'stroke' && op.w?.length ? op.w : undefined, a = op.kind === 'stroke' && op.a?.length ? op.a : undefined;
-  const pts: number[] = [];
-  if (w || a) {
-    const strong: number[] = [];
-    for (let i = 0; i < n; i++) {
-      pts.push(p[i * 2], p[i * 2 + 1], (Math.max(op.size * at(w, i), 0.5) / 2) * sc);
-      strong.push(at(a, i));
-    }
-    return { pts, a: a ? strong : null };
+  const r = (i: number) => (w || a ? Math.max(op.size * at(w, i), 0.5) / 2 : n === 1 ? Math.max(op.size / 2, 0.5) : op.size / 2) * sc;
+  const pts: number[] = [], strong: number[] | null = a ? [] : null;
+  if (op.kind === 'shape' && op.shape === 'rect') for (let i = 0; i < n; i++) pts.push(p[i * 2], p[i * 2 + 1], r(i)); // (its corners stay sharp)
+  else {
+    const l = new PenLine(CURVE_OFF, !!a);
+    for (let i = 0; i < n; i++) l.add(p[i * 2], p[i * 2 + 1], r(i), at(a, i));
+    const all = l.end().at;
+    for (let o = 0; o < all.length; o += 4) { pts.push(all[o], all[o + 1], all[o + 2]); strong?.push(all[o + 3]); }
   }
-  const r = (op.size / 2) * sc;
-  if (n === 1) pts.push(p[0], p[1], Math.max(op.size / 2, 0.5) * sc);
-  else if (n > 1) {
-    pts.push(p[0], p[1], r);
-    if (n > 2 && (op.kind !== 'shape' || op.shape !== 'rect')) curveInto(pts, p, r);
-    else for (let i = 1; i < n; i++) pts.push(p[i * 2], p[i * 2 + 1], r);
-  }
-  return { pts, a: null };
+  return { pts, a: strong };
 }
 
 /** What a line is painted with. `grain`: where the pencil's grain starts (null: none). */

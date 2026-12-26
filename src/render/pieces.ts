@@ -2,6 +2,8 @@
 // point is from its edge, how high it stands and what color it is, and one light from the top left does the rest. A
 // piece is lit where it lies, so turning it turns its pattern and not its highlights.
 
+import { deeper, LX, LY, LZ } from './matte';
+
 export type RGB = readonly [number, number, number];
 export type PieceKind = 'sequins' | 'gems' | 'sprinkles' | 'confetti' | 'stars' | 'leaf' | 'candy' | 'eyes' | 'buttons' | 'pearls' | 'pompoms' | 'flowers';
 
@@ -159,7 +161,7 @@ const PIECES: Record<PieceKind, Piece> = {
     bump: 1.25, room: 1.35, shade: 0.4,
     edge: (x, y, p) => (p.v === 1 ? Math.hypot(x, y) - 0.36 : p.v === 2 ? rod(x, y - 0.1 * x * x, 0.42, 0.2) : rod(x, y, 0.78, 0.2)),
     high: (x, y, p) => { const d = PIECES.sprinkles.edge(x, y, p), r = p.v === 1 ? 0.36 : 0.2; return Math.sqrt(Math.max(0, r * r - (d + r) ** 2)); },
-    paint: (x, y, _d, p) => { color(p.c, 0.97 + 0.06 * noise(x * 9, y * 9, p.s)); on.gloss = 0.5; on.sharp = 22; on.glow = 0.12; },
+    paint: (x, y, _d, p) => { color(p.c, 0.97 + 0.06 * noise(x * 9, y * 9, p.s)); on.gloss = 0.36; on.sharp = 18; on.glow = 0.12; },
   },
   confetti: {
     bump: 0.9, room: 1.4, shade: 0.3,
@@ -256,7 +258,7 @@ const PIECES: Record<PieceKind, Piece> = {
     },
     paint: (x, y, d, p) => {
       color(p.c, 0.94 + 0.08 * noise(x * 3 + 4, y * 11, p.s));
-      on.gloss = 0.6; on.sharp = 26; on.glow = 0.1;
+      on.gloss = 0.42; on.sharp = 20; on.glow = 0.1;
       const h = holes(x, y, p.v);
       if (h < 0.02) { mixTo(0.08, 0.07, 0.08, step(0.02, -0.03, h) * 0.8); on.gloss = 0; }
       if (thread(x, y, p.v)) { const lum = p.c[0] * 0.3 + p.c[1] * 0.6 + p.c[2] * 0.1, t = lum > 0.6 ? 0.28 : 0.96; on.r = on.g = on.b = t * (0.85 + 0.25 * Math.abs(Math.sin((x + y) * 40))); on.gloss = 0; }
@@ -329,8 +331,7 @@ export const SHAPES: Record<PieceKind, number> = { sequins: 3, gems: 5, sprinkle
 /** Kinds that look the same however they are turned. */
 const ROUND = new Set<PieceKind>(['pearls']);
 
-// The light: from the top left, toward the viewer.
-const LX = -0.46, LY = -0.62, LZ = 0.636;
+// The light: from the top left, toward the viewer (LX, LY, LZ), and halfway between it and the viewer.
 const HLEN = Math.hypot(LX, LY, LZ + 1), HX = LX / HLEN, HY = LY / HLEN, HZ = (LZ + 1) / HLEN;
 
 let dist = new Float32Array(0), rise = new Float32Array(0), sum = new Float32Array(0);
@@ -378,7 +379,7 @@ export function shadePiece(kind: PieceKind, v: number, c: RGB, s: number, px: nu
   // The shadow: the piece's outline, softened, down and to the right.
   const flat = new Float32Array(W * W);
   for (let j = 0; j < W * n; j++) for (let k = 0; k < W * n; k++) flat[Math.floor(j / n) * W + Math.floor(k / n)] += clamp01(0.5 - dist[j * S + k] * unit) / (n * n);
-  const shadow = soften(flat, W, Math.max(1, Math.round(px * 0.1))), dark = K.shade ?? 0.4, sx = Math.round(0.09 * px), sy = Math.round(0.15 * px);
+  const shadow = soften(flat, W, Math.max(1, Math.round(px * 0.1))), dark = (K.shade ?? 0.4) * 0.7, cast = deeper(deeper(c)), sx = Math.round(0.09 * px), sy = Math.round(0.15 * px);
   for (let j = 0; j < W * n; j++) {
     const o0 = Math.floor(j / n) * W;
     for (let k = 0; k < W * n; k++) {
@@ -412,7 +413,7 @@ export function shadePiece(kind: PieceKind, v: number, c: RGB, s: number, px: nu
       const under = a < 1 && y0 >= 0 && x0 >= 0 ? dark * shadow[y0 * W + x0] * (1 - a) : 0;
       if (a + under <= 0) continue;
       const o = (o0 + Math.floor(k / n)) * 4;
-      sum[o] += r * m; sum[o + 1] += g * m; sum[o + 2] += b * m; sum[o + 3] += (a + under) * m;
+      sum[o] += (r + under * cast[0] * 0.5) * m; sum[o + 1] += (g + under * cast[1] * 0.5) * m; sum[o + 2] += (b + under * cast[2] * 0.5) * m; sum[o + 3] += (a + under) * m; // (some of its color falls on the paper too)
     }
   }
   for (let o = 0; o < data.length; o++) data[o] = sum[o];

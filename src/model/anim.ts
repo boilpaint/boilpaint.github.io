@@ -1,3 +1,4 @@
+import { checkLinks } from './links';
 import { expandStickers, stickerLoops } from './sticker';
 import { runAt, setSpan, tidy } from './cels';
 import { hasFx, isLookItem, layerLooksAt, looksKey, looksMove, remapFx } from './looks';
@@ -296,9 +297,10 @@ function sanitizeSkin(x: unknown): OnionSkin | undefined {
 
 /** Untrusted anim settings → valid ones; animated layers get exactly `count` frames. */
 export function sanitizeAnim(p0: Project): Project {
-  // Holds mean nothing on a layer that is the same on every frame.
-  const p = p0.layers.some((l) => 'held' in l && !isAnimated(l))
-    ? { ...p0, layers: p0.layers.map((l) => { if (!('held' in l) || isAnimated(l)) return l; const { held: _, ...rest } = l as DrawingLayer; return rest as Layer; }) } : p0;
+  // Holds and linked copies mean nothing on a layer that is the same on every frame.
+  const odd = (l: Layer) => ('held' in l || 'links' in l) && !isAnimated(l);
+  const p = p0.layers.some(odd)
+    ? { ...p0, layers: p0.layers.map((l) => { if (!odd(l)) return l; const { held: _, links: _l, ...rest } = l as DrawingLayer; return rest as Layer; }) } : p0;
   const raw = (p as { anim?: Partial<Anim> }).anim;
   const animated = p.layers.filter(perFrame);
   if (!raw && !animated.length) return p;
@@ -326,7 +328,8 @@ export function sanitizeAnim(p0: Project): Project {
       const flags: unknown[] = Array.isArray(l.held) ? l.held : [];
       const held = frames.map((_, i) => i > 0 && flags[i] === true);
       held.forEach((h, i) => { if (h) frames[i] = frames[i - 1]; });
-      return tidy({ ...l, frames, held, items: [] });
+      const { links, ...rest } = tidy({ ...l, frames, held, items: [] }), good = links && checkLinks(links, rest);
+      return good ? { ...rest, links: good } : rest;
     }),
   };
 }

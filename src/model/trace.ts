@@ -5,9 +5,11 @@ import { VIDEO_FPS, type Item, type Project, type StrokeItem } from './types';
 
 /**
  * Lines that animate along the stroke just drawn. 'draw': the line draws itself and stays. 'travel': a short piece of
- * it runs along the stroke and leaves at the end.
+ * it runs along the stroke and leaves at the end. 'pop': it is there all at once; the letters of a word come one by one.
  */
-export type TraceMode = 'draw' | 'travel';
+export type TraceMode = 'draw' | 'travel' | 'pop';
+/** The ways a single line goes along itself. */
+export type LineMode = Exclude<TraceMode, 'pop'>;
 /** 'mine': as fast as the pen moved; 'slow' / 'fast': half and twice that; 'whole': over the whole animation. */
 export type TraceSpeed = 'mine' | 'slow' | 'fast' | 'whole';
 
@@ -23,7 +25,7 @@ export function ease(m: Exclude<TraceMotion, 'hand'>, u: number): number {
 }
 
 /** How much of the stroke's length the travelling piece covers. */
-const PIECE = 0.3;
+export const PIECE = 0.3;
 /** A quick flick still takes this many frames, or it would just appear. */
 const LEAST = 3;
 const STRETCH: Record<Exclude<TraceSpeed, 'whole'>, number> = { mine: 1, slow: 2, fast: 0.5 };
@@ -32,7 +34,7 @@ const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
 const r2 = (v: number) => Math.round(v * 100) / 100;
 
 /** Where `v` falls in the rising list `xs`, as an index with a fraction. */
-function indexAt(xs: number[], v: number): number {
+export function indexAt(xs: number[], v: number): number {
   const last = xs.length - 1;
   if (v >= xs[last]) return last;
   if (v <= xs[0]) return 0;
@@ -40,7 +42,7 @@ function indexAt(xs: number[], v: number): number {
   while (hi - lo > 1) { const m = (lo + hi) >> 1; if (xs[m] <= v) lo = m; else hi = m; }
   return lo + (v - xs[lo]) / (xs[hi] - xs[lo]);
 }
-function valueAt(xs: number[], i: number): number {
+export function valueAt(xs: number[], i: number): number {
   const k = Math.min(xs.length - 1, Math.floor(i));
   return k + 1 < xs.length ? lerp(xs[k], xs[k + 1], i - k) : xs[k];
 }
@@ -61,8 +63,15 @@ export function cutStroke(it: StrokeItem, from: number, to: number): StrokeItem 
   };
 }
 
+/** How many frames a line takes at a speed of its own (at most what an animation holds is up to the caller). */
+export function framesOf(p: Project, it: StrokeItem, times: number[], mode: LineMode, speed: Exclude<TraceSpeed, 'whole'>): number {
+  const dot = !it.points.some((v, i) => i > 1 && Math.abs(v - it.points[i % 2]) > 1);
+  const ms = (times[times.length - 1] - times[0]) * STRETCH[speed] * (mode === 'travel' ? 1 + PIECE : 1);
+  return Math.max(dot ? 1 : LEAST, Math.round((ms / 1000) * (VIDEO_FPS / animHold(animOf(p)))));
+}
+
 /** What shows on each of `n` frames. `times`: when each point was drawn (ms, rising). */
-function pieces(it: StrokeItem, times: number[], n: number, mode: TraceMode, motion: TraceMotion): StrokeItem[] {
+function pieces(it: StrokeItem, times: number[], n: number, mode: LineMode, motion: TraceMotion): StrokeItem[] {
   const count = it.points.length / 2, t0 = times[0], T = times[count - 1] - t0;
   const byTime = (u: number) => (T > 0 ? indexAt(times, t0 + u * T) : u * (count - 1));
   const len = [0];
@@ -84,14 +93,12 @@ function pieces(it: StrokeItem, times: number[], n: number, mode: TraceMode, mot
  * longer when it needs to. `end` is the frame the line is finished on, so the next stroke can go on from there. A drawn
  * line stays on until the layer's next empty keyframe. Null when there is no such drawing layer. Pure.
  */
-export function traceStroke(p: Project, id: string, it: StrokeItem, times: number[], at: number, mode: TraceMode, speed: TraceSpeed, motion: TraceMotion = 'hand'): { project: Project; end: number; cut: boolean } | null {
+export function traceStroke(p: Project, id: string, it: StrokeItem, times: number[], at: number, mode: LineMode, speed: TraceSpeed, motion: TraceMotion = 'hand'): { project: Project; end: number; cut: boolean } | null {
   const l0 = p.layers.find((l) => l.id === id);
   if (!l0 || l0.kind !== 'drawing' || !it.points.length) return null;
-  const dot = !it.points.some((v, i) => i > 1 && Math.abs(v - it.points[i % 2]) > 1);
   const count = frameCount(p), whole = speed === 'whole' && count >= LEAST;
   const start = whole ? 0 : at;
-  const ms = (times[times.length - 1] - times[0]) * (speed === 'whole' ? 1 : STRETCH[speed]) * (mode === 'travel' ? 1 + PIECE : 1);
-  const want = whole ? count : Math.max(dot ? 1 : LEAST, Math.round((ms / 1000) * (VIDEO_FPS / animHold(animOf(p)))));
+  const want = whole ? count : framesOf(p, it, times, mode, speed === 'whole' ? 'mine' : speed);
   const n = Math.min(want, MAX_ANIM_FRAMES - start), end = start + n - 1;
   // A travelling line is gone on the frame after it, or it would hold on when the animation grows later.
   const need = Math.min(MAX_ANIM_FRAMES, end + 1 + +(mode === 'travel' && !whole));

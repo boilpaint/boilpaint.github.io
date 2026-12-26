@@ -6,11 +6,12 @@ import { MATERIALS, usesSecond, validBits } from '../model/materials';
 import type { Bits, BoilSetting, BoilType, BrushId, Inside, InsideBlend, Look, LookBrush, LookEdge, MaterialBrush } from '../model/types';
 import { PAPER_LABELS, PAPER_TYPES, paperTile } from '../render/paper';
 import { DEFAULT_INSIDE, INSIDE_BLENDS, validInside } from '../model/merge';
-import { BOIL_LABELS, BOIL_TYPES, MAX_STRENGTH } from '../render/shaders';
+import { boilOf, MOVES, modernBoil, type Move } from '../model/boils';
 import { IDENTITY, type FillItem, type StrokeItem } from '../model/types';
 import { drawItem, type AssetCache } from '../render/brushes';
 import { ICONS } from './icons';
 import { alphaFactor, sizeFactor, type PressureCurve } from '../model/pressure';
+import { boilRows } from './boil-panel';
 import { chips, el, fold, group, heading, iconButton, segment, slider, switchRow } from './dom';
 import { drawLookSample, lookPicture } from './look-sample';
 import { bitsRows, edgeRow, lookRows } from './modify-panel';
@@ -57,11 +58,9 @@ export const evenOpacity = (b: SettingsKey): boolean => b === 'pixel' || isMater
 /** What the rail shows: one slot for all brushes (it wears the current brush), then the other tools. */
 export type RailSlot = 'brush' | 'eraser' | 'fill' | 'lasso' | 'eyedropper' | 'shape' | 'select';
 export const RAIL_SLOTS: RailSlot[] = ['brush', 'eraser', 'fill', 'lasso', 'eyedropper', 'shape', 'select'];
-/** The boils to choose from for ink: the shader effects, and Reshuffle. A modifier's edge can only move. */
-export const BOIL_CHOICES: BoilType[] = [...BOIL_TYPES.slice(0, 4), 'reshuffle', ...BOIL_TYPES.slice(4)];
-const EDGE_BOILS: BoilType[] = ['boil', 'wiggle', 'scratch', 'shake', 'none'];
-export const boilsFor = (k: SettingsKey): BoilType[] => (isLookBrush(k) ? EDGE_BOILS : BOIL_CHOICES);
-export { BOIL_LABELS, BOIL_TYPES, MAX_STRENGTH };
+/** The ways to move there are for a brush. A modifier's edge can only wobble, and has nothing on top. */
+const EDGE_MOVES: readonly Move[] = ['boil', 'shake', 'none'];
+export const movesFor = (k: SettingsKey): readonly Move[] => (isLookBrush(k) ? EDGE_MOVES : MOVES);
 export const SETTINGS_KEY = 'boilpaint.brushes.v1';
 export const MIN_SIZE = 1;
 export const MAX_SIZE = 200;
@@ -107,7 +106,7 @@ export const DEFAULT_SETTINGS: AllSettings = {
   pen: { size: 6, opacity: 1, boil: { type: 'boil', strength: 50 }, pSize: 60, pOpacity: 0, merge: false },
   marker: { size: 24, opacity: 0.6, boil: { type: 'boil', strength: 30 }, pSize: 0, pOpacity: 0, merge: false },
   crayon: { size: 16, opacity: 1, boil: { type: 'boil', strength: 50 }, pSize: 40, pOpacity: 30, merge: false },
-  spray: { size: 40, opacity: 1, boil: { type: 'sparkle', strength: 50 }, pSize: 0, pOpacity: 0, merge: false },
+  spray: { size: 40, opacity: 1, boil: boilOf(modernBoil({ type: 'sparkle', strength: 50 })), pSize: 0, pOpacity: 0, merge: false },
   pixel: { size: 8, opacity: 1, boil: { type: 'boil', strength: 40 }, pSize: 0, pOpacity: 0, merge: false },
   halftone: { size: 40, opacity: 1, boil: { type: 'boil', strength: 30 }, pSize: 50, pOpacity: 0, merge: false },
   tape: { size: 36, opacity: 0.8, boil: { type: 'shake', strength: 30 }, pSize: 0, pOpacity: 0, merge: false },
@@ -156,10 +155,10 @@ export function sizeToSlider(size: number): number {
   return Math.round(Math.sqrt((clampSize(size) - MIN_SIZE) / (MAX_SIZE - MIN_SIZE)) * SLIDER_STEPS);
 }
 
+const KNOWN_BOILS: readonly BoilType[] = [...MOVES, 'wiggle', 'scratch', 'chalk', 'echo', 'shimmer', 'sparkle', 'glow'];
 function validBoil(b: unknown, fallback: BoilSetting): BoilSetting {
-  const o = b as Partial<BoilSetting> | undefined;
-  if (!o || !BOIL_CHOICES.includes(o.type as BoilType) || typeof o.strength !== 'number') return { ...fallback };
-  return { type: o.type as BoilType, strength: clamp(Math.round(o.strength), 0, MAX_STRENGTH) };
+  const o = b as BoilSetting | undefined;
+  return o && KNOWN_BOILS.includes(o.type) && typeof o.strength === 'number' ? boilOf(modernBoil({ ...o, strength: Math.round(o.strength) })) : { ...fallback };
 }
 
 /** Load per-brush settings, falling back to defaults for anything missing or malformed. */
@@ -467,7 +466,7 @@ export interface BrushParts {
  * it, so a modifier has no size of its own and the pen's pressure does nothing.
  */
 export function brushParts(brush: SettingsKey, s: BrushSettings, color: string, onChange: () => void, pressure?: CurveHost, color2 = '#ffffff', lasso = false): BrushParts {
-  if (brush === 'fill') return { name: LABELS.fill, sample: null, main: [], boil: { title: 'Boil', rows: boilRows(s, onChange) }, press: null };
+  if (brush === 'fill') return { name: LABELS.fill, sample: null, main: [], boil: { title: 'Boil', rows: boilOfBrush(brush, s, onChange, () => ({ color, color2 })) }, press: null };
   const inks = () => ({ color, color2 });
   const look = isLookBrush(brush) ? brush : null, material = brush !== 'eraser' && isMaterial(brush) ? brush : null;
   const sample = () => (look ? lookSample(look, s, lasso, inks)
@@ -515,7 +514,7 @@ export function brushParts(brush: SettingsKey, s: BrushSettings, color: string, 
   parts.main.push(slider('Opacity', 1, 100, Math.round(s.opacity * 100), (v) => { s.opacity = v / 100; changed(); }, (v) => `${v}%`).row);
   if (mine) parts.main.push(mine);
   if (!look && !material) parts.main.push(mergeSwitch(s, changed));
-  parts.boil = { title: look ? 'Boil of its edge' : 'Boil', rows: boilRows(s, changed, boilsFor(brush)) };
+  parts.boil = { title: look ? 'Boil of its edge' : 'Boil', rows: boilOfBrush(brush, s, changed, inks) };
   if (pressure && !NO_PRESSURE_BRUSHES.includes(brush) && !(lasso && (look || material))) parts.press = pressureSection(brush, s, pressure, changed);
   return parts;
 }
@@ -527,15 +526,9 @@ export function brushGroups(lines: HTMLElement | null, ...of: Parameters<typeof 
 /** What a lasso made with this brush is called. */
 const lassoName = (b: BrushId): string => (isLookBrush(b) || isMaterial(b) ? LASSO_LABELS[b] : LABELS[b]);
 
-/** How it wobbles, and how far. */
-function boilRows(s: BrushSettings, changed: () => void, types = BOIL_CHOICES): HTMLElement {
-  const box = el('div', 'bp-choice');
-  const strength = slider('Strength', 0, MAX_STRENGTH, s.boil.strength, (v) => { s.boil = { ...s.boil, strength: v }; changed(); }, String);
-  const mark = () => strength.row.classList.toggle('off', s.boil.type === 'none');
-  box.append(chips(types, BOIL_LABELS, s.boil.type, (type) => { s.boil = { ...s.boil, type }; mark(); changed(); }, 'four'), strength.row);
-  mark();
-  return box;
-}
+/** How it moves, and what goes on top. */
+const boilOfBrush = (key: SettingsKey, s: BrushSettings, changed: () => void, colors: () => { color: string; color2: string }): HTMLElement =>
+  boilRows(() => s.boil, (b) => { s.boil = b; changed(); }, { moves: movesFor(key), extras: !isLookBrush(key), colors });
 
 /** Removes the listener of the last settings panel built that shows the second color (only one is open at a time). */
 let secondListener: (() => void) | null = null;

@@ -1,7 +1,9 @@
 import { zipSync, strToU8 } from 'fflate';
 import { expect, test } from 'vitest';
-import { createProject } from '../../src/model/project';
-import type { DrawingLayer } from '../../src/model/types';
+import { atFrame, storeFrame } from '../../src/model/anim';
+import { keepLinks, linkedCopy } from '../../src/model/links';
+import { appendItem, createProject } from '../../src/model/project';
+import type { DrawingLayer, Item } from '../../src/model/types';
 import { openBoilFile, saveBoilFile } from '../../src/storage/file';
 
 const png = (n: number) => new Blob([new Uint8Array([137, 80, 78, 71, n])], { type: 'image/png' });
@@ -86,6 +88,16 @@ test('saveBoilFile skips unreferenced assets', async () => {
   const p = addImageLayer(p0, imageLayerFor(p0, 10, 10, 'keep'));
   const zip = unzipSync(new Uint8Array(await (await saveBoilFile(p, new Map([['keep', png(1)], ['old', png(2)]]))).arrayBuffer()));
   expect(Object.keys(zip).filter((k) => k.startsWith('assets/'))).toEqual(['assets/keep.png']);
+});
+
+test('linked copies still follow their source after a file is opened again', async () => {
+  const ink = (id: string): Item => ({ id, kind: 'stroke', brush: 'pen', color: '#000', size: 4, opacity: 1, points: [0, 0, 9, 9], boil: { type: 'boil', strength: 50 }, seed: 1, transform: [1, 0, 0, 1, 0, 0] });
+  let p = createProject({ name: 'pops', width: 100, height: 100, background: '#fff' });
+  p = linkedCopy(appendItem(p, p.layers[0].id, ink('A')), p.layers[0].id, 0)!.project;
+  p = storeFrame(appendItem(atFrame(p, 1), p.layers[0].id, ink('B')), 1);
+  const { project: q } = await openBoilFile(await saveBoilFile(p, new Map()));
+  const next = keepLinks(q, storeFrame(appendItem(atFrame(q, 0), q.layers[0].id, ink('X')), 0));
+  expect((next.layers[0] as DrawingLayer).frames!.map((f) => f.map((x) => x.id).join(''))).toEqual(['AX', 'AXB']);
 });
 
 test('modifiers and materials come back as they were saved', async () => {

@@ -13,7 +13,7 @@ export type Inks = () => { color: string; color2: string; more?: string[] };
 const names = <T extends string>(pairs: readonly (readonly [T, string])[]) => Object.fromEntries(pairs) as Record<T, string>;
 
 /** A round swatch; no color: see-through. */
-function dot(color: string | null): HTMLElement {
+export function dot(color: string | null): HTMLElement {
   const d = el('span', 'bp-dot' + (color ? '' : ' clear'));
   if (color) d.style.background = color;
   return d;

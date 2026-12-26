@@ -1,3 +1,4 @@
+import { boilKey } from './boils';
 import { PAPER_TYPES } from '../render/paper';
 import type { BoilSetting, EraseItem, Inside, InsideBlend, Item, Mat2D, PaperType, StrokeItem } from './types';
 
@@ -30,7 +31,7 @@ const IDENT: Mat2D = [1, 0, 0, 1, 0, 0];
 
 /** Strokes join only when these match; size and opacity may differ. */
 export function mergeKey(it: StrokeItem): string {
-  const base = `${it.brush}|${it.color.toLowerCase()}|${it.boil.type}:${it.boil.strength}`;
+  const base = `${it.brush}|${it.color.toLowerCase()}|${boilKey(it.boil)}`;
   if (it.brush !== 'torn2') return base;
   const i = insideOf(it);
   return `${base}|${i.color}|${i.fill}|${i.opacity}|${i.blend}`;

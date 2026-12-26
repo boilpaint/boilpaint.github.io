@@ -5,6 +5,8 @@ import { GestureTracker } from '../input/gestures';
 import { PenTracker, guardTouches } from '../input/pointer';
 import type { Sound } from '../model/types';
 import { FingerHold, FINGER_HOLD_MS, FINGER_HOLD_SLOP_PX } from '../input/finger-hold';
+import { ScreenClock } from '../input/screen-clock';
+import { boilName } from '../model/boils';
 import { floodFill, growFill } from '../model/flood';
 import { History, assetsInUse } from '../model/history';
 import { mul, pointsBox } from '../model/geometry';
@@ -21,7 +23,7 @@ import {
 } from '../model/cels';
 import { onionAt, type Onion } from '../model/onion';
 import { addVideoLayer, atMoment, playMoment, smoothRate, videoAssetsAt, videoPlaces, videosIn } from '../model/video';
-import { isLookBrush, isLookItem, kindOf, plainItem } from '../model/looks';
+import { defaultLook, isLookBrush, isLookItem, kindOf, plainItem } from '../model/looks';
 import {
   coversArea, effectDepth, inksOf, isLassoBrush, isLassoPaper, isMaterial, LASSO_LOOKS, LASSO_NOTES, LASSO_PAPER, lassoPaperItem, recolored, roughenLoop, shapeArea, type LassoLook,
 } from '../model/mixed-media';
@@ -55,15 +57,18 @@ import { curveEditor } from './pressure-ui';
 import { buildPalette, rgbToHex, wheelPanel } from './palette-panel';
 import { LiveStroke, spares } from './live-stroke';
 import { Settling } from './settling';
-import { TRACE_MOTIONS, traceStroke, type TraceMode, type TraceMotion, type TraceSpeed } from '../model/trace';
+import { TRACE_MOTIONS, type TraceMode, type TraceMotion } from '../model/trace';
 import { openExportDialog } from './export-dialog';
 import { Popover } from './popover';
 import { SelectionOverlay } from './selection';
-import { FRAME_TAGS, TAG_COLORS, buildTimeline } from './timeline';
+import { FLIP, buildFlips, rightDoes, stacks, type NewFrame } from './flips';
+import { LINKED, FRAME_TAGS, TAG_COLORS, buildTimeline } from './timeline';
+import { followersOf, keepLinks, linkedCopy, linksAt, unlink } from '../model/links';
 import { looksReady, withoutLooks } from '../render/small';
 import { group, heading, panel, segment, setIcon, slider } from './dom';
 import { foldTab } from './fold-tab';
 import { linesGroup, type LinesHost } from './lines-panel';
+import { keepWritings, type LineSpeed } from './writings';
 import { addMenu, drawingMenu, framesMenu, moreMenu, onionMenu, speedMenu, UI_MAX, UI_MIN, viewMenu, type FramesHost, type Layout, type Menu } from './menus';
 import { buildTopBar } from './topbar';
 import { drawingPic, frameThumb, paintDrawingPic, paintLayers } from '../storage/thumb';
@@ -71,7 +76,7 @@ import { imageEraseMatrix } from '../model/image-erase';
 import { applyScheme, loadScheme, saveScheme } from './theme';
 import { alphaFactor, loadCurve, saveCurve, sizeFactor, type PressureCurve } from '../model/pressure';
 import {
-  BOIL_LABELS, BRUSHES, MAX_SIZE, SHAPE_LABELS, brushGroups, brushPicker, buildRail, el, iconButton, isBrush, lassoPicker, loadSettings,
+  BRUSHES, MAX_SIZE, SHAPE_LABELS, brushGroups, brushPicker, buildRail, el, iconButton, isBrush, lassoPicker, loadSettings,
   safeStorage, saveSettings, settingsKeyFor, sizeToSlider, sliderToSize, strokeExtras, type BrushSettings, type PickerHost, type RailSlot, type SettingsKey, type ShapeKind, type ToolId,
 } from './tools';
 
@@ -100,6 +105,7 @@ export interface EditorDeps {
 const TOOL_KEY = 'boilpaint.tool.v1';
 const LAYOUT_KEY = 'boilpaint.layout.v1'; // 'simple' (rail + palette), 'compact' (one slim sidebar) or 'studio' (two sidebars)
 const UI_SCALE_KEY = 'boilpaint.uiscale.v1';
+const FLIPS_KEY = 'boilpaint.flips.v1'; // '0': no big frame buttons on the canvas
 const HAND_KEY = 'boilpaint.hand.v1'; // 'left': tools on the right, colors on the left
 const FIT_MARGIN_PX = 13; // CSS px between the drawing and the panels around it
 /** Less room than this between the panels, and the small frame bar goes under them. */
@@ -176,11 +182,18 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
   let lookAt = 0, lookMs = 0; // when the picture last followed it, and how long that took
   let pathFor: string | null = null; // a sticker waiting for its path: the next line drawn is the path
   /** Brush strokes become animations along themselves (see model/trace.ts). Off each time a drawing opens. */
-  let trace: TraceMode | null = null, traceSpeed: TraceSpeed = 'mine';
+  let trace: TraceMode | null = null, traceSpeed: LineSpeed = 'mine';
   const MOTION_KEY = 'boilpaint.linemotion.v1';
   let traceMotion: TraceMotion = TRACE_MOTIONS.find((m) => m === safeStorage()?.getItem(MOTION_KEY)) ?? 'hand';
-  /** The last moving line, while nothing else has changed since: new settings remake it. */
-  let traced: { before: Project; after: Project; layerId: string; item: StrokeItem; times: number[]; at: number } | null = null;
+  const faintLines = new WeakMap<StrokeItem, Path2D>();
+  const PACE_KEY = 'boilpaint.letterpace.v1';
+  let letterPace = Math.max(1, Math.min(12, Math.round(Number(safeStorage()?.getItem(PACE_KEY)) || 2)));
+  const writings = keepWritings({
+    project: () => full, frame: () => cur, mode: () => trace, motion: () => traceMotion, speed: () => traceSpeed, setSpeed: (s) => { traceSpeed = s; }, pace: () => letterPace,
+    commit: (next, instead) => { if (instead) history.undo(); commitFull(next, undefined, false); }, // (later keyframes have the finished lines already)
+    go: (f) => goFrame(f), say: (msg) => say(msg),
+    changed: () => { overlayDirty = true; timeline.refresh(); if (studioOn) studio?.refreshTool(); },
+  });
   let peelBtn: HTMLButtonElement | null = null; // shows while the layer you're on has masking tape on this frame
   /** Shows "Peel tape" when there is masking tape on the layer and frame you're on (not while playing). */
   function syncPeel(): void {
@@ -194,7 +207,8 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
   let glLost = false; // the GL context is gone (Android drops it in the background) until 'webglcontextrestored'
   let hoverAt: [number, number] | null = null; // where the pen or mouse hovers (canvas px), for the size ring
   let pickPos: [number, number] | null = null; // last eyedropper sample (canvas px), for the loupe
-  let hold: { timer: number; x: number; y: number } | null = null; // pending long-press pick
+  const screens = new ScreenClock();
+  let hold: { x: number; y: number; /** When it began (screens.ms). */ at: number; owner: Live } | null = null; // pending long-press pick
   let sizing: { key: SettingsKey; pos: number } | null = null; // three-finger size slide in progress
   let leftHanded = safeStorage()?.getItem(HAND_KEY) === 'left';
   let focus = false; // everything but the canvas hidden
@@ -272,11 +286,12 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
   const frameList = el('div', 'bp-frames');
   const addFrameBtn = iconButton('plus', 'New frame after this one');
   const dupFrameBtn = iconButton('copy', 'New frame, copying this one');
+  const linkFrameBtn = iconButton('link', LINKED);
   const moreFrameBtn = iconButton('more', 'More about frames');
   let pulledUp = false;
   const openTab = foldTab('the timeline', () => setAnimView(true), (by) => { if (by) pulledUp = by.y < 0; else if (pulledUp) setAnimView(true); });
   openTab.set('bottom', true);
-  frameBar.append(openTab.root, playBtn, frameList, addFrameBtn, dupFrameBtn, moreFrameBtn);
+  frameBar.append(openTab.root, playBtn, frameList, addFrameBtn, dupFrameBtn, linkFrameBtn, moreFrameBtn);
 
   // ‹ 3/24 ›: steps through the frames from just under the canvas, where the pen already is.
   const stepper = el('div', 'bp-framestep');
@@ -287,6 +302,15 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
   };
   const stepLabel = el('span', 'bp-framestep-n');
   stepper.append(stepBtn('back', 'Previous frame', -1), stepLabel, stepBtn('forward', 'Next frame', 1));
+  // Two big ones by the hand that doesn't draw take its place, unless they are switched off (View).
+  let flipsOn = safeStorage()?.getItem(FLIPS_KEY) !== '0', lastAdd: NewFrame | null = null; // how the last frame was added
+  const flips = buildFlips(stage, {
+    step: (by) => goFrame(cur + by),
+    add: addNext,
+    every: () => Math.max(70, (animHold(animOf(full)) * 1000) / 24),
+    busy: () => !!live || exporting || touchIds.size > 0 || performance.now() < tracker.penActiveUntil(),
+  });
+  flips.root.hidden = true;
 
   const COPY_LAYER_KEY = 'boilpaint.copylayer.v1';
   let copyOnlyLayer = safeStorage()?.getItem(COPY_LAYER_KEY) === '1';
@@ -356,6 +380,8 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     cel: (items) => drawingPic(full, items),
     range: () => (animOf(full).range && frameCount(full) > 1 ? playRange(full) : null),
     setRange: (r) => { stopPlay(); setAnimSetting({ range: r ?? undefined }); },
+    writings: () => writings.shown(),
+    moveWriting: (w, from, to) => { if (!exporting) writings.move(w, from, to); },
     go: (f) => goFrame(f),
     pick: (id, f) => { stopPlay(); layersCtx.activate(id); goFrame(f); },
     settle: () => endSelection(true),
@@ -370,6 +396,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     step: (by) => goFrame(cur + by),
     add: () => addFrame(false),
     copy: () => addFrame(true, copyOnlyLayer),
+    link: () => addLinked(),
     menu: (f, anchor) => openFrameMenu(f, anchor),
     showLayer: (id) => { const l = getLayer(p, id); if (l) commitProject(updateLayer(p, id, { visible: !l.visible })); },
     onion: () => !!animOf(full).onion,
@@ -397,10 +424,10 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
   tracePill.type = 'button';
   tracePill.title = 'Back to normal lines';
   tracePill.hidden = true;
-  tracePill.addEventListener('click', () => { popover.close(); setTrace(null); });
+  tracePill.addEventListener('click', () => { popover.close(); setTrace(null); timeline.refresh(); });
   topBar.left.after(tracePill);
   topBar.right.before(peelBtn);
-  shell.append(stage, stepper, top, rail.root, palette.root, frameBar, timeline.root, bar, toast, unfocusBtn);
+  shell.append(stage, stepper, flips.root, top, rail.root, palette.root, frameBar, timeline.root, bar, toast, unfocusBtn);
   shell.classList.toggle('bp-animview', animView);
   shell.style.setProperty('--bp-ui', String(uiScale / 100));
   root.appendChild(shell);
@@ -584,20 +611,30 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     refreshLayers();
   }
 
+  let toldLinks = false;
+  /** An edit with what it does to linked copies (model/links.ts). `follow` false: they stay as they are. */
+  function passedOn(next: Project, follow = true): Project {
+    const q = keepLinks(full, next, follow), l = getLayer(q, q.activeLayerId), was = getLayer(next, q.activeLayerId);
+    if (follow && !toldLinks && l !== was && l?.kind === 'drawing' && was?.kind === 'drawing' && isAnimated(l) && isAnimated(was)) {
+      const n = followersOf(l, cur).filter((f) => l.frames[f] !== was.frames[f]).length;
+      if (n) { toldLinks = true; say(n > 1 ? `Changed on its ${n} linked copies too` : 'Changed on its linked copy too'); }
+    }
+    return q;
+  }
   /** An edit of the frame being drawn (`next` is a frame view): one undo step. `still`: it is new ink (see pushGL). */
   function commitProject(next: Project, still?: Still): void {
     if (next === p) return;
-    full = storeFrame(next, cur);
+    full = passedOn(storeFrame(next, cur));
     p = atFrame(full, cur);
     history.push(full);
     changed(still);
   }
 
   /** An edit of the whole project (frames added, removed, moved…): one undo step. */
-  function commitFull(next: Project, still?: Still): void {
+  function commitFull(next: Project, still?: Still, follow = true): void {
     if (next === full) return;
     endSelection(true);
-    full = next;
+    full = passedOn(next, follow);
     cur = Math.min(cur, frameCount(full) - 1);
     p = atFrame(full, cur);
     history.push(full);
@@ -615,6 +652,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     full = next;
     cur = Math.min(cur, frameCount(full) - 1);
     p = atFrame(full, cur);
+    writings.undone();
     changed();
   }
 
@@ -681,17 +719,44 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     if (active?.kind !== 'drawing' && !full.layers.some(isAnimated)) { say('Pick a drawing layer to animate'); return; }
     const one = copy && onlyLayer && active?.kind === 'drawing' ? full.activeLayerId : undefined; // a picture layer on top: copy all
     endSelection(true);
+    lastAdd = copy ? 'copy' : 'new';
     // The new frame goes on showing the drawing before it, until you draw on it (or stays blank, in the old way).
     commitFull(copy ? insertFrame(full, cur, true, full.activeLayerId, one) : newOnHeld ? insertHold(full, cur, full.activeLayerId) : insertFrame(full, cur, false, full.activeLayerId));
     goFrame(cur + 1);
     if (frameCount(full) === 2 && !copy) say(newOnHeld ? 'Frame 2 — draw on it to make a keyframe' : 'Frame 2 — the layer you draw on is now animated');
   }
+  /** The drawing on frame f of the layer you are on is a linked copy. */
+  const followsAt = (f: number): boolean => { const l = getLayer(full, full.activeLayerId); return l?.kind === 'drawing' && linksAt(l, f).from !== null; };
+  /** One frame more after this one, the last, made the way the one before it was. */
+  function addNext(kind: NewFrame): void {
+    const l = getLayer(full, full.activeLayerId);
+    if (kind !== 'link' || l?.kind !== 'drawing') { addFrame(kind === 'copy', copyOnlyLayer); return; }
+    const q = isAnimated(l) && runAt(l, cur).start === cur ? full : insertHold(full, cur, l.id);
+    addLinked(l.id, q === full ? cur : cur + 1, q);
+  }
+  /** A linked copy of the drawing you see (or of the last one before this empty frame): here, or on the next frame. */
+  function addLinked(id = full.activeLayerId, f = cur, q = full): void {
+    stopPlay();
+    endSelection(true);
+    const l = getLayer(q, id);
+    if (l?.kind !== 'drawing') { say('Pick a drawing layer first'); return; }
+    const r = linkedCopy(q, l.id, f);
+    if (!r) { say(frameCount(full) >= MAX_ANIM_FRAMES ? `Frame limit reached (${MAX_ANIM_FRAMES})` : 'Draw something first'); return; }
+    const src = linksAt(getLayer(r.project, l.id) as DrawingLayer, r.frame).from!;
+    lastAdd = 'link';
+    commitFull(r.project);
+    goFrame(r.frame);
+    say(`Frame ${r.frame + 1} follows frame ${src + 1}: draw on it freely`);
+  }
   let lastFramesKey = '';
   function refreshFrames(): void {
     const n = frameCount(full);
-    const wasHidden = stepper.hidden;
-    stepper.hidden = n < 2 || playing || animView; // (the timeline has its own)
+    const wasHidden = stepper.hidden, flipless = n < 2 || playing || !flipsOn;
+    stepper.hidden = n < 2 || playing || animView || flipsOn; // (the timeline has its own)
     stepLabel.textContent = `${cur + 1} / ${n}`;
+    if (flips.root.hidden && !flipless) requestAnimationFrame(() => { if (!closed) placeStepper(); });
+    flips.root.hidden = flipless;
+    if (!flipless) flips.refresh(cur, rightDoes({ cur, count: n, max: MAX_ANIM_FRAMES, clip: full.layers.some((l) => l.kind === 'video'), kind: lastAdd ?? (followsAt(cur) ? 'link' : 'new') }), animView && !focus ? '' : `${cur + 1} / ${n}`);
     if (wasHidden !== stepper.hidden) requestAnimationFrame(() => { if (fitted) setView(fit()); else placeStepper(); }); // after setup; make room
     setIcon(playBtn, playing ? 'pause' : 'play', playing ? 'Pause' : 'Play');
     playBtn.disabled = !canPlay();
@@ -725,6 +790,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
   playBtn.addEventListener('click', () => (playing ? stopPlay() : startPlay()));
   addFrameBtn.addEventListener('click', () => addFrame(false));
   dupFrameBtn.addEventListener('click', () => addFrame(true, copyOnlyLayer));
+  linkFrameBtn.addEventListener('click', () => addLinked());
   /** A menu about frames, over its button; tapped again it closes. */
   function openFramesMenu(anchor: HTMLElement, menu: () => Menu): void {
     if (popover.isFor(anchor)) { popover.close(); return; }
@@ -890,10 +956,20 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
       about.push(heading(l.name), el('p', 'bp-note', 'This layer is the same on every frame.'));
       act('Animate this layer', () => commitFull(setAnimated(full, id, true)), frameCount(full) < 2);
     } else {
-      const r = runAt(l, f), items = l.frames[f], long = r.end - r.start;
-      about.push(heading(`${l.name}: ${r.blank ? '◇ empty keyframe' : '◆ keyframe'} on frame ${r.start + 1}${long > 1 ? `, holds to ${r.end}` : ''}`));
+      const r = runAt(l, f), items = l.frames[f], long = r.end - r.start, { from } = linksAt(l, f), along = followersOf(l, f);
+      about.push(heading(`${l.name}: ${from !== null ? 'linked copy' : r.blank ? '◇ empty keyframe' : '◆ keyframe'} on frame ${r.start + 1}${long > 1 ? `, holds to ${r.end}` : ''}`));
       if (f > r.start) act('Empty keyframe here', () => commitFull(beginDrawing(full, id, f)));
       if (!r.blank && f > r.start) act('Copy of it here', () => commitFull(pasteRun(full, id, f, items.slice())));
+      act('Linked copy', () => addLinked(id, f), r.blank && !l.frames.slice(0, f).some((x) => x.length));
+      const kin = [
+        ...(from !== null ? [`It follows frame ${from + 1}.`] : []),
+        ...(along.length ? [along.length > 5 ? `${along.length} linked copies follow it.` : `Frame${along.length > 1 ? 's' : ''} ${along.map((x) => x + 1).join(', ')} follow${along.length > 1 ? '' : 's'} ${from !== null ? 'this one' : 'it'}.`] : []),
+      ];
+      if (kin.length) about.push(el('p', 'bp-note', kin.join(' ')));
+      if (from !== null) {
+        act(`Go to frame ${from + 1}`, () => goFrame(from));
+        act('Unlink', () => commitFull(unlink(full, id, f)));
+      }
       act('Copy', () => { celClip = items; say('Keyframe copied'); }, r.blank);
       act('Paste here', () => { if (celClip) commitFull(pasteRun(full, id, f, celClip)); }, !celClip || celClip === items);
       act('Repeat to the end', () => {
@@ -1079,38 +1155,23 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
   function setTrace(m: TraceMode | null): void {
     trace = m;
     tracePill.hidden = !m;
-    tracePill.textContent = `${m === 'travel' ? 'Lines travel' : 'Lines draw themselves'}  ✕`;
+    tracePill.textContent = `${m === 'travel' ? 'Lines travel' : m === 'pop' ? 'Letters pop up' : 'Lines draw themselves'}  ✕`;
     if (m && !isBrush(tool)) setTool(lastBrush);
     if (studioOn) studio?.refreshTool(); // its panel says so too
   }
+  /** How lines move has changed: the ones drawn last follow. */
+  const again = () => { if (!exporting) writings.again(); };
   const linesHost: LinesHost = {
-    mode: () => trace, setMode: (m) => { setTrace(m); retrace(); },
-    motion: () => traceMotion, setMotion: (m) => { traceMotion = m; remember(MOTION_KEY, m); retrace(); },
-    speed: () => traceSpeed, setSpeed: (s) => { traceSpeed = s; retrace(); },
-    times: () => traced?.times,
+    mode: () => trace, setMode: (m) => { setTrace(m); again(); },
+    motion: () => traceMotion, setMotion: (m) => { traceMotion = m; remember(MOTION_KEY, m); again(); },
+    speed: () => traceSpeed, setSpeed: (s) => { traceSpeed = s; again(); },
+    pace: () => letterPace, setPace: (n) => { letterPace = n; remember(PACE_KEY, String(n)); again(); }, fps: () => animOf(full).fps,
+    times: () => writings.times(),
+    span: () => { const w = writings.current(); return w && { from: w.from, to: w.to, count: frameCount(full), at: cur, fps: animOf(full).fps }; },
+    setSpan: (from, to) => { const w = writings.current(); if (w && !exporting) writings.move(w, from, to); },
+    go: (f) => { if (f !== cur && f < frameCount(full)) goFrame(f); },
+    next: () => { if (!exporting) writings.next(); },
   };
-  /** Remakes the line just drawn with the settings as they are now; still one undo step. */
-  function retrace(): void {
-    const t = traced;
-    if (!trace || !t || full !== t.after || exporting) return;
-    const r = traceStroke(t.before, t.layerId, t.item, t.times, t.at, trace, traceSpeed, traceMotion);
-    if (!r) return;
-    history.undo();
-    commitFull(r.project);
-    traced = { ...t, after: full };
-    goFrame(r.end);
-  }
-  /** A finished stroke becomes its animation, from this frame on; you end up on the frame where it is complete. */
-  function addTrace(layerId: string, item: StrokeItem, times: number[], mode: TraceMode): void {
-    endSelection(true);
-    const before = full, at = cur;
-    const r = traceStroke(before, layerId, item, times, at, mode, traceSpeed, traceMotion);
-    if (!r) return;
-    commitFull(r.project);
-    traced = { before, after: full, layerId, item, times, at };
-    goFrame(r.end);
-    if (r.cut) say(`Sped up to fit: an animation has up to ${MAX_ANIM_FRAMES} frames`);
-  }
 
   function setTiming(t: Timing): void {
     full = { ...full, timing: t, updatedAt: Date.now() };
@@ -1134,8 +1195,6 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     syncSelect();
     try { safeStorage()?.setItem(TOOL_KEY, JSON.stringify({ tool: t === 'eyedropper' ? lastBrush : t, lastBrush, shape: shapeKind, lasso: lassoLook })); } catch { /* ignore */ }
     // Ready by the time it is drawn with:
-    const m = modifierInHand();
-    if (m && !glLost) compositor.warmLook(kindOf(m));
     if (isSlowBrush(inHand())) finishing.wake();
     if (isMaterial(inHand())) following.wake();
     refreshSize();
@@ -1219,7 +1278,12 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     chipDot.style.width = chipDot.style.height = d + 'px';
     chipDot.style.background = key === 'eraser' ? '#ffffff' : palette.color();
     chipDot.classList.toggle('square', key === 'pixel');
-    chipBoil.textContent = key === 'eraser' ? 'Eraser' : st.boil.type === 'none' || st.boil.strength === 0 ? 'Still' : `${BOIL_LABELS[st.boil.type]} ${st.boil.strength}`;
+    chipBoil.textContent = key === 'eraser' ? 'Eraser' : boilName(st.boil);
+    if (key !== 'eraser' && compositor && !glLost) { // what it is drawn with is ready by the first stroke
+      compositor.warmBoil(st.boil);
+      const m = modifierInHand();
+      if (m) compositor.warmLook(settings[m].look ?? defaultLook(kindOf(m)));
+    }
     if (studioOn) studio?.refreshTool();
     if (layout === 'compact') compact?.refreshTool();
   }
@@ -1292,6 +1356,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
         },
         buttonSize: () => uiScale, setButtonSize: (v) => { setUiScale(v); open(); },
         leftHanded: () => leftHanded, setLeftHanded: setHand,
+        flips: () => flipsOn, setFlips: (on) => { flipsOn = on; remember(FLIPS_KEY, on ? '1' : '0'); refreshFrames(); refit(); },
       });
     };
     open();
@@ -1302,6 +1367,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     focus = on;
     shell.classList.toggle('bp-focus', on);
     refit();
+    refreshFrames();
   }
   unfocusBtn.addEventListener('click', () => setFocus(false));
   const layersCtx: LayersCtx = {
@@ -1826,26 +1892,23 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     overlayDirty = true;
   }
 
-  /** Holding the pen still at the start of a stroke turns it into an eyedropper pick (the stroke is dropped). */
-  function armHold(x: number, y: number): void {
-    cancelHold();
-    const owner = live;
-    hold = {
-      x, y,
-      timer: window.setTimeout(() => {
-        hold = null;
-        if (closed || !owner || live !== owner) return;
-        live = { kind: 'pick' };
-        dropFresh(fresh);
-        if (lookShown) pushGL(); // the color is picked from the picture without it
-        pickAt(x, y);
-        overlayDirty = true;
-        try { navigator.vibrate?.(12); } catch { /* no vibration */ }
-      }, HOLD_MS),
-    };
-  }
-  function cancelHold(): void {
-    if (hold) { clearTimeout(hold.timer); hold = null; }
+  /**
+   * Holding the pen still at the start of a stroke turns it into an eyedropper pick (the stroke is dropped). Not on bare
+   * paper: whoever hesitates there wants to draw, and would go on in the paper's own color, seeing nothing.
+   */
+  function armHold(x: number, y: number): void { hold = live && { x, y, at: screens.ms, owner: live }; }
+  function cancelHold(): void { hold = null; }
+  function holdDue(): void {
+    if (!hold || screens.ms - hold.at < HOLD_MS) return;
+    const { x, y, owner } = hold;
+    hold = null;
+    if (live !== owner || isBare(x, y)) return;
+    live = { kind: 'pick' };
+    dropFresh(fresh);
+    if (lookShown) pushGL(); // the color is picked from the picture without it
+    pickAt(x, y);
+    overlayDirty = true;
+    try { navigator.vibrate?.(12); } catch { /* no vibration */ }
   }
 
   function startSelectPress(x: number, y: number): void {
@@ -1970,7 +2033,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     }
     if (!item || (dismissPress && isTap(item))) return;
     if (item.kind === 'erase') commitProject(appendItem(p, layer.id, item), still);
-    else if (trace && l.kind === 'stroke') addTrace(layer.id, l.item, l.times, trace);
+    else if (trace && l.kind === 'stroke') { endSelection(true); writings.add(layer.id, { item: l.item, times: l.times }); }
     else { addInk(layer.id, item, cur, still); pickUp(item); }
     if (item.kind !== 'erase') inkUsed(item);
   }
@@ -1987,12 +2050,21 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     return Math.max(x1 - x0, y1 - y0) * view.scale <= TAP_SLOP_PX * dpr;
   }
 
+  /** The picture's color there: the paper's where nothing is drawn. */
+  function colorAt(x: number, y: number): string {
+    const [r, g, b, a] = compositor.readPixel(x, y);
+    return a === 0 ? p.background : rgbToHex(r, g, b);
+  }
+  /** There is no color to pick there but the paper's (or it is off the drawing). */
+  function isBare(x: number, y: number): boolean {
+    return x < 0 || y < 0 || x >= p.width || y >= p.height || glLost || colorAt(x, y).toLowerCase() === p.background.toLowerCase();
+  }
+
   function pickAt(x: number, y: number): void {
     if (x < 0 || y < 0 || x >= p.width || y >= p.height || glLost) return;
     pickPos = [x, y];
     if (settling.size) pushGL(); // the color is picked from the finished picture
-    const [r, g, b, a] = compositor.readPixel(x, y);
-    palette.setColor(a === 0 ? p.background : rgbToHex(r, g, b));
+    palette.setColor(colorAt(x, y));
   }
 
   async function fillAt(x: number, y: number): Promise<void> {
@@ -2112,6 +2184,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
       ctx.drawImage(stickerGhost(moving), 0, 0, moving.w, moving.h);
       ctx.restore();
     }
+    drawFaint(ctx);
     settling.draw((still) => still.draw(ctx)); // ink that is being finished
     if (live?.kind === 'stroke' || live?.kind === 'erase') drawInk(ctx, live, live.predicted);
     else if (live?.kind === 'shape') drawInk(ctx, live);
@@ -2143,6 +2216,23 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     placeBar();
   }
 
+  /** The word written so far, where its lines travel and are gone again: something to go on from. */
+  function drawFaint(ctx: OffscreenCanvasRenderingContext2D): void {
+    if (trace !== 'travel' || playing || !isBrush(tool)) return;
+    const lines = writings.faint();
+    if (!lines.length) return;
+    ctx.save();
+    ctx.setTransform(...viewMatrix(view));
+    ctx.globalAlpha = 0.2; ctx.lineCap = ctx.lineJoin = 'round';
+    for (const it of lines) {
+      let line = faintLines.get(it);
+      if (!line) { faintLines.set(it, line = new Path2D()); for (let i = 0; i < it.points.length; i += 2) line.lineTo(it.points[i], it.points[i + 1]); if (it.points.length === 2) line.lineTo(it.points[0] + 0.1, it.points[1]); }
+      ctx.lineWidth = Math.max(1, it.size); ctx.strokeStyle = it.color;
+      ctx.stroke(line);
+    }
+    ctx.restore();
+  }
+
   /** Ink on its way, over the picture. `color`: what a loop is filled with. */
   function drawInk(ctx: OffscreenCanvasRenderingContext2D, l: Ink, predicted: number[] = [], color = palette.color()): void {
     const t = viewMatrix(view);
@@ -2153,7 +2243,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
       if (l.as && l.item.shape !== 'line') drawLoop(ctx, shapeArea(l.item.shape, l.item.a, l.item.b).points, !isLookBrush(l.as.brush), color);
       else drawItem(ctx, { ...l.item, transform: t, ...(torn || l.as ? { brush: 'marker' as const, opacity: l.item.opacity * (torn ? 0.8 : 0.45) } : {}) }, deps.assets);
     } else if (l.preview) l.preview.render(ctx, t, predicted); // incremental: only the new segment is drawn each frame
-    else if (l.kind === 'stroke' && compositor.missing(kindOf(l.item.brush as LookBrush))) drawItem(ctx, { ...plainItem(l.item), transform: t }, deps.assets); // its look isn't ready yet
+    else if (l.kind === 'stroke' && l.item.look && compositor.missing(l.item.look)) drawItem(ctx, { ...plainItem(l.item), transform: t }, deps.assets); // its look isn't ready yet
   }
 
   let ghost: { layer: StickerLayer; frame: number; canvas: OffscreenCanvas } | null = null;
@@ -2273,13 +2363,13 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
   // One finger held still picks a color: the loupe follows the finger, lifting keeps the color.
   const fingerHold = new FingerHold();
   const touchIds = new Set<number>();
-  let fingerTimer = 0;
-  function startFingerPick(): void {
+  /** A finger held still long enough picks a color. */
+  function fingerDue(): void {
     const at = fingerHold.start;
     if (closed || exporting || !at) return;
     const [x, y] = canvasAt(at[0], at[1]);
     if (x < 0 || y < 0 || x >= p.width || y >= p.height) { fingerHold.cancel(); return; } // off the artboard: stays a pan
-    if (!fingerHold.due(performance.now() + 1)) return; // +1: a timer may land a hair before the event clock says 450 ms
+    if (!fingerHold.due(screens.ms)) return;
     gesture.cancel(); // the held finger is no longer a pan, and lifting it is no tap
     pickPos = null;
     pickAt(x, y);
@@ -2287,7 +2377,6 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     try { navigator.vibrate?.(12); } catch { /* no vibration */ }
   }
   function endFingerPick(): void {
-    clearTimeout(fingerTimer);
     fingerHold.cancel();
     if (pickPos && live?.kind !== 'pick') { pickPos = null; }
     overlayDirty = true;
@@ -2309,10 +2398,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
       if (kind === 'down') {
         popover.close();
         touchIds.add(id);
-        if (fingerHold.down(id, x, y, t, touchIds.size)) {
-          clearTimeout(fingerTimer);
-          fingerTimer = window.setTimeout(startFingerPick, FINGER_HOLD_MS);
-        }
+        fingerHold.down(id, x, y, screens.ms, touchIds.size);
         if (!fingerHold.picking) gesture.down(id, x, y, t);
         return;
       }
@@ -2441,8 +2527,17 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
 
   /** The frame stepper sits centered over the free canvas area, above the frame bar and its tab. */
   function placeStepper(): void {
+    const { s, l, r, bottom } = freeArea(), z = uiScale / 100;
+    if (!flips.root.hidden) {
+      const small = (r - l) / z < DOCK_UNDER, side = `${(leftHanded ? s.width - r : l) / z + FLIP.gap}px`;
+      const beside = !lastFit ? 0 : leftHanded ? r - (lastFit.tx + p.width * lastFit.scale) / dpr : lastFit.tx / dpr - l;
+      flips.root.style.left = leftHanded ? '' : side;
+      flips.root.style.right = leftHanded ? side : '';
+      flips.root.style.bottom = `${bottom / z + FLIP.gap}px`;
+      flips.root.classList.toggle('small', small);
+      flips.root.classList.toggle('stack', stacks(beside / z, small ? FLIP.small : FLIP.size));
+    }
     if (stepper.hidden) return;
-    const { l, r, bottom } = freeArea(), z = uiScale / 100;
     stepper.style.left = `${(l + r) / 2 / z}px`;
     stepper.style.bottom = `${bottom / z + STEPPER_ROOM - 40}px`;
   }
@@ -2483,6 +2578,9 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
   const tick = (now: number) => {
     if (closed) return;
     raf = requestAnimationFrame(tick); // first, so a throw below can't stop the loop for good
+    screens.tick(now); // (where the pen and the fingers are by now has come in just before)
+    holdDue();
+    fingerDue();
     if (playing) {
       if (full.sound !== heardSound || full.anim !== heardAnim) startSound();
       const v = playV0 + Math.floor(((now - playT0) * 24) / 1000);
@@ -2545,7 +2643,6 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
       timeline.dispose();
       player.dispose();
       document.removeEventListener('visibilitychange', onHidden);
-      clearTimeout(fingerTimer);
       for (const u of unguard) u();
       tracker.dispose();
       studio?.dispose();

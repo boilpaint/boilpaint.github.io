@@ -4,9 +4,10 @@ import { fillSpill, strokeSpill } from '../model/mixed-media';
 import { mulberry32 } from '../model/rng';
 import type { PartOp, RunOp } from '../model/runs';
 import type { DrawItem, EraseItem, InsideBlend, Mat2D, StrokeItem } from '../model/types';
-import { drawItem, type AssetCache } from './brushes';
+import { drawItem, type AssetCache, SHADE } from './brushes';
 import { drawLookRim, lookSpill } from './look-mask';
 import { paperTile } from './paper';
+import { drawJoined } from './shape-looks';
 import { blurOnto, can, canvasPts, cut, dropCans, fillWith, scaleOf, sweep, tear, tornParams } from './tear';
 
 export { tornParams };
@@ -134,9 +135,9 @@ function makePiece(members: StrokeItem[], cuts: EraseItem[][], ox: number, oy: n
     if (!two) cut(piece, holeRim, 'destination-out');
     const sh = can('torn-shadow', W, H);
     blurOnto(sh, piece, W, H, depth * 0.8, depth * 0.5, depth * 0.8);
-    fillWith(sh, W, H, '#000');
+    fillWith(sh, W, H, SHADE);
     cut(sh, piece, 'destination-out');
-    o.globalAlpha = 0.35;
+    o.globalAlpha = 0.25;
     o.drawImage(sh, 0, 0);
     o.globalAlpha = 1;
     const rim = can('torn-rim', W, H);
@@ -173,8 +174,8 @@ function makePiece(members: StrokeItem[], cuts: EraseItem[][], ox: number, oy: n
     const lg = lip.getContext('2d')!;
     lg.drawImage(col, 0, 0);
     cut(lip, col, 'destination-out', -depth * 0.4, -depth * 0.4);
-    fillWith(lip, W, H, '#000');
-    o.globalAlpha = 0.18;
+    fillWith(lip, W, H, SHADE);
+    o.globalAlpha = 0.13;
     o.drawImage(lip, 0, 0);
     o.globalAlpha = 1;
   }
@@ -211,8 +212,9 @@ function flush(ctx: Ctx, out: OffscreenCanvas, ox: number, oy: number, W: number
 }
 
 /**
- * A merged group of a non-torn brush: drawn as if in one stroke (each member at full strength onto one sheet, cuts
- * applied between them), then put down at the newest member's opacity, so overlaps don't darken.
+ * A merged group of a non-torn brush: drawn as if in one stroke (one line if the brush is one, else each member at full
+ * strength onto one sheet; cuts applied between them), then put down at the newest member's opacity, so overlaps don't
+ * darken.
  */
 function drawUnion(ctx: Ctx, op: MergeOp, assets: AssetCache): void {
   const top = op.members[op.members.length - 1];
@@ -229,10 +231,9 @@ function drawUnion(ctx: Ctx, op: MergeOp, assets: AssetCache): void {
   const sheet = new OffscreenCanvas(W, H);
   const g = sheet.getContext('2d')!;
   const shift: Mat2D = [1, 0, 0, 1, -ox, -oy];
-  op.members.forEach((m, i) => {
-    drawItem(g, { ...m, opacity: 1, transform: mul(shift, m.transform) }, assets);
-    for (const e of op.cuts[i] ?? []) drawItem(g, { ...e, transform: mul(shift, e.transform) }, assets);
-  });
+  const members = op.members.map((m) => ({ ...m, opacity: 1, transform: mul(shift, m.transform) }));
+  const erase = (s: Ctx, i: number) => { for (const e of op.cuts[i] ?? []) drawItem(s, { ...e, transform: mul(shift, e.transform) }, assets); };
+  if (!drawJoined(g, members, new DOMMatrix().translate(-ox, -oy), erase)) members.forEach((m, i) => { drawItem(g, m, assets); erase(g, i); });
   flush(ctx, sheet, ox, oy, W, H, top.opacity);
 }
 

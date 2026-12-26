@@ -1,6 +1,26 @@
-/** 'reshuffle' lays the piece down again on each boil step (see model/runs.ts); the rest are shader effects. */
-export type BoilType = 'boil' | 'wiggle' | 'scratch' | 'shake' | 'chalk' | 'echo' | 'shimmer' | 'sparkle' | 'glow' | 'reshuffle' | 'none';
-export interface BoilSetting { type: BoilType; strength: number } // 0..300 (MAX_STRENGTH)
+/**
+ * How a line moves (model/boils.ts): 'reshuffle' lays the piece down again on each boil step (see model/runs.ts), the rest
+ * are done by the graphics chip. The last seven are only in older drawings: they are a boil of another size, or a boil
+ * with something on top.
+ */
+export type BoilType = 'boil' | 'shake' | 'wave' | 'slices' | 'drip' | 'reshuffle' | 'none' | 'wiggle' | 'scratch' | 'chalk' | 'echo' | 'shimmer' | 'sparkle' | 'glow';
+export type SparkShape = 'star' | 'plus' | 'dot' | 'heart';
+/** Glints: `amount` how many, `size` px across, `color` one, 'own' (a pale one of the line) or 'rainbow'; `around`: near the line too; `twinkle`: they stay where they are and come and go. */
+export interface Sparkle { amount: number; size: number; shape: SparkShape; color: string; around?: true; twinkle?: true }
+/** What goes on top of a line, whichever way it moves. Amounts 0..100, lengths in canvas px. */
+export interface BoilFx {
+  sparkle?: Sparkle;
+  /** A halo; without a color it is the line's own. */
+  glow?: { amount: number; size: number; color?: string };
+  /** A fainter copy, `far` px off, somewhere else on each step. */
+  echo?: { amount: number; far: number };
+  /** Grains of `size` px knocked out of the line. */
+  chalk?: { amount: number; size: number };
+  /** How much its color and brightness change from step to step. */
+  shimmer?: { amount: number };
+}
+/** `strength` 0..300; `wide` -100..100: how fine or wide the way it moves is. */
+export interface BoilSetting { type: BoilType; strength: number; wide?: number; fx?: BoilFx }
 export type BrushId = 'pencil' | 'pen' | 'marker' | 'crayon' | 'spray' | 'pixel'
   | 'halftone' | 'tape' | 'fold' | 'riso' | 'linocut' | 'photocopy' | 'gouache' | 'watercolor' | 'charcoal' | 'glitter' | 'stitch' | 'staple' | 'coffee'
   | 'torn' | 'torn2' | 'masking' | 'bloom' | MaterialBrush | LookBrush;
@@ -73,7 +93,9 @@ export type BoilSpeed = 'half' | 'quarter' | 'still';
 /** `held`: frames that go on showing the drawing of the frame before them (see model/cels.ts). */
 /** `shift`: render-only (never saved): a sticker piece on a path, drawn moved by this many canvas px. */
 /** `at` / `outer`: render-only: a sticker piece's own frame and frame count (its looks go by those), and the looks put on the whole sticker. */
-export interface DrawingLayer { kind: 'drawing'; id: string; name: string; visible: boolean; opacity: number; items: Item[]; frames?: Item[][]; held?: boolean[]; boilSpeed?: BoilSpeed; shift?: [number, number]; fx?: LayerFx; at?: [number, number]; outer?: LayerFx }
+/** A keyframe that a linked copy follows, or that is one: the frame it starts on, and which one it follows (model/links.ts). */
+export interface CelLink { id: string; f: number; from?: string }
+export interface DrawingLayer { kind: 'drawing'; id: string; name: string; visible: boolean; opacity: number; items: Item[]; frames?: Item[][]; held?: boolean[]; links?: CelLink[]; boilSpeed?: BoilSpeed; shift?: [number, number]; fx?: LayerFx; at?: [number, number]; outer?: LayerFx }
 export interface ImageLayer { kind: 'image'; id: string; name: string; visible: boolean; opacity: number; asset: string; w: number; h: number; transform: Mat2D; boil: BoilSetting; posterize: number /* 0 = off, else 2..32 */; fx?: LayerFx; at?: [number, number]; outer?: LayerFx }
 /**
  * An imported video: one picture asset per animation frame (`frames` always has the animation's frame count; short

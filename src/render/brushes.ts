@@ -2,8 +2,11 @@ import { isLookBrush } from '../model/looks';
 import { isMaterial } from '../model/mixed-media';
 import { mulberry32 } from '../model/rng';
 import { drawMixedBrush, drawMixedFill, drawTapeCut, live } from './mixed';
+import { drawShaped } from './shape-looks';
 import { drawTorn, isTorn } from './torn';
 import { drawMaterial } from './materials';
+import { paintLine } from './paint-line';
+import { CURVE_OFF, PenLine } from './pen-line';
 import type { BrushId, FillItem, Item, Mat2D } from '../model/types';
 
 /** Decoded pictures by asset id. `ensure` (when present) loads ids that are decoded on demand, such as video frames. */
@@ -15,7 +18,6 @@ type Bounds = [number, number, number, number]; // x0 y0 x1 y1 (device pixels, i
 
 const TILE = 64;
 let grain: OffscreenCanvas | null = null;
-let waxTile: OffscreenCanvas | null = null;
 
 function makeTile(seed: number, alphaOf: (rnd: Rng, x: number, y: number) => number): OffscreenCanvas {
   const c = new OffscreenCanvas(TILE, TILE);
@@ -36,14 +38,6 @@ function makeTile(seed: number, alphaOf: (rnd: Rng, x: number, y: number) => num
 /** Fine noise used to roughen the pencil edge (its alpha). */
 export function grainTile(): OffscreenCanvas {
   return (grain ??= makeTile(0x9e3779b1, (r) => (r() < 0.22 ? r() * 0.35 : 0.7 + r() * 0.3)));
-}
-
-/** Waxy, slightly streaky noise used for crayon stamps. */
-function getWax(): OffscreenCanvas {
-  return (waxTile ??= makeTile(0x85ebca6b, (r, x, y) => {
-    const streak = 0.5 + 0.5 * Math.sin(x * 0.9 + y * 0.15 + r() * 0.6);
-    return r() < 0.28 ? r() * 0.3 : 0.45 + 0.55 * streak * (0.6 + 0.4 * r());
-  }));
 }
 
 /**
@@ -76,7 +70,7 @@ function pointsBounds(pts: number[], pad: number): [number, number, number, numb
 }
 
 /** Device-space integer bounds of a local-space box under the ctx transform, clamped to the canvas. */
-function deviceBounds(ctx: Ctx, b: [number, number, number, number]): Bounds | null {
+export function deviceBounds(ctx: Ctx, b: [number, number, number, number]): Bounds | null {
   const m = ctx.getTransform();
   const xs: number[] = [], ys: number[] = [];
   for (const [x, y] of [[b[0], b[1]], [b[2], b[1]], [b[0], b[3]], [b[2], b[3]]]) {
@@ -182,53 +176,14 @@ const at = (f: number[] | undefined, i: number) => { const v = f?.[i]; return ty
 /** The factor between point i-1 and i, t of the way. */
 const lerpAt = (f: number[] | undefined, i: number, t: number) => (f ? at(f, i - 1) + (at(f, i) - at(f, i - 1)) * t : 1);
 
-/** A capsule from (x0,y0, radius r0) to (x1,y1, radius r1), all wound the same way so overlaps never cancel. */
-function capsule(ctx: Ctx, x0: number, y0: number, r0: number, x1: number, y1: number, r1: number): void {
-  ctx.moveTo(x0 + r0, y0);
-  ctx.arc(x0, y0, r0, 0, Math.PI * 2);
-  ctx.moveTo(x1 + r1, y1);
-  ctx.arc(x1, y1, r1, 0, Math.PI * 2);
-  const dx = x1 - x0, dy = y1 - y0, len = Math.hypot(dx, dy);
-  if (len < 1e-6) return;
-  const nx = -dy / len, ny = dx / len;
-  const q = [x0 + nx * r0, y0 + ny * r0, x1 + nx * r1, y1 + ny * r1, x1 - nx * r1, y1 - ny * r1, x0 - nx * r0, y0 - ny * r0];
-  let area = 0;
-  for (let k = 0; k < 8; k += 2) area += q[k] * q[(k + 3) % 8] - q[(k + 2) % 8] * q[k + 1];
-  if (area < 0) for (let k = 0; k < 4; k += 2) { // reverse to match the arcs' direction
-    const j = 6 - k;
-    [q[k], q[j]] = [q[j], q[k]]; [q[k + 1], q[j + 1]] = [q[j + 1], q[k + 1]];
-  }
-  ctx.moveTo(q[0], q[1]);
-  ctx.lineTo(q[2], q[3]); ctx.lineTo(q[4], q[5]); ctx.lineTo(q[6], q[7]);
-  ctx.closePath();
-}
+/** How wide a stroke is at point i, from its middle. `grow`: that much wider all round. */
+export const pressRadius = (size: number, pr: Press, i: number, grow: number) => (grow ? Math.max(0, (size * at(pr.w, i)) / 2 + grow) : Math.max(size * at(pr.w, i), 0.5) / 2);
 
-/**
- * A stroke whose width and opacity change from point to point, as capsules between neighbouring points, in the
- * current fillStyle. Opacity changes are drawn so each piece replaces what is under it ('copy' inside its own shape)
- * instead of piling up, so the joins never darken. `ctx` must be a layer of its own (a scratch or the live preview).
- */
+/** A stroke whose width and strength follow the pen, in the current fillStyle. With pressure opacity `ctx` must be a layer of its own. */
 export function pressurePath(ctx: Ctx, pts: number[], size: number, pr: Press, grow = 0): void {
-  const n = pts.length / 2;
-  if (n === 0) return;
-  const r = (i: number) => (grow ? Math.max(0, (size * at(pr.w, i)) / 2 + grow) : Math.max(size * at(pr.w, i), 0.5) / 2);
-  const varyAlpha = !!pr.a?.length;
-  const piece = (i: number) => { // capsule from point i-1 (or i itself, for the first) to point i
-    const j = Math.max(0, i - 1);
-    ctx.beginPath();
-    capsule(ctx, pts[j * 2], pts[j * 2 + 1], r(j), pts[i * 2], pts[i * 2 + 1], r(i));
-    if (!varyAlpha) { ctx.fill('nonzero'); return; }
-    ctx.save();
-    ctx.clip('nonzero');
-    ctx.globalAlpha = at(pr.a, i);
-    ctx.globalCompositeOperation = 'copy';
-    const pad = Math.max(r(i), r(j)) + 2;
-    const x0 = Math.min(pts[j * 2], pts[i * 2]) - pad, y0 = Math.min(pts[j * 2 + 1], pts[i * 2 + 1]) - pad;
-    ctx.fillRect(x0, y0, Math.abs(pts[i * 2] - pts[j * 2]) + pad * 2, Math.abs(pts[i * 2 + 1] - pts[j * 2 + 1]) + pad * 2);
-    ctx.restore();
-  };
-  if (n === 1) { piece(0); return; }
-  for (let i = 1; i < n; i++) piece(i);
+  const m = ctx.getTransform(), l = new PenLine(CURVE_OFF / (Math.hypot(m.a, m.b) || 1), !!pr.a?.length);
+  for (let i = 0; i * 2 + 1 < pts.length; i++) l.add(pts[i * 2], pts[i * 2 + 1], pressRadius(size, pr, i, grow), at(pr.a, i));
+  paintLine(ctx, l.end());
 }
 
 function drawPen(ctx: Ctx, pts: number[], color: string, size: number, opacity: number, smooth: boolean, pr?: Press): void {
@@ -291,62 +246,6 @@ function drawMarker(ctx: Ctx, pts: number[], color: string, size: number, opacit
   });
 }
 
-const CRAYON_VARIANTS = 4;
-const CRAYON_CACHE_MAX = 16;
-/** Tinted crayon stamp variants by color and size, most recently used last (a small LRU). */
-const crayonCache = new Map<string, OffscreenCanvas[]>();
-
-/** A few tinted stamp variants (different wax texture offsets) for this color and size, cached. */
-function crayonVariants(color: string, size: number, side: number): OffscreenCanvas[] {
-  const key = `${color}|${size}`;
-  const hit = crayonCache.get(key);
-  if (hit) { crayonCache.delete(key); crayonCache.set(key, hit); return hit; }
-  const wax = getWax();
-  const variants: OffscreenCanvas[] = [];
-  for (let v = 0; v < CRAYON_VARIANTS; v++) {
-    const c = new OffscreenCanvas(side, side);
-    const g = c.getContext('2d')!;
-    g.fillStyle = color;
-    g.beginPath();
-    g.arc(side / 2, side / 2, size / 2 > 0.5 ? size / 2 : 0.5, 0, Math.PI * 2);
-    g.fill();
-    const pat = g.createPattern(wax, 'repeat');
-    if (pat) {
-      pat.setTransform(new DOMMatrix().translate((v * 23 + 5) % TILE, (v * 41 + 11) % TILE));
-      g.globalCompositeOperation = 'destination-in';
-      g.fillStyle = pat;
-      g.fillRect(0, 0, side, side);
-    }
-    variants.push(c);
-  }
-  crayonCache.set(key, variants);
-  if (crayonCache.size > CRAYON_CACHE_MAX) crayonCache.delete(crayonCache.keys().next().value!);
-  return variants;
-}
-
-function drawCrayon(ctx: Ctx, pts: number[], color: string, size: number, opacity: number, seed: number, pr?: Press): void {
-  const rnd = mulberry32(seed);
-  const side = Math.max(2, Math.ceil(size) + 2);
-  const variants = crayonVariants(color, size, side);
-  // The variants used to take their texture offsets from this stream: skip those draws so each stroke keeps its stamp order.
-  for (let i = 0; i < CRAYON_VARIANTS * 2; i++) rnd();
-  ctx.globalAlpha = opacity;
-  const step = Math.max(size * 0.25, 0.5);
-  if (!hasPress(pr)) {
-    walk(pts, step, (x, y) => {
-      const v = variants[Math.floor(rnd() * variants.length)];
-      ctx.drawImage(v, x - side / 2, y - side / 2);
-    });
-    return;
-  }
-  walk(pts, step, (x, y, i, t) => {
-    const v = variants[Math.floor(rnd() * variants.length)];
-    const d = side * lerpAt(pr.w, i, t);
-    ctx.globalAlpha = opacity * lerpAt(pr.a, i, t);
-    ctx.drawImage(v, x - d / 2, y - d / 2, d, d);
-  });
-}
-
 function drawSpray(ctx: Ctx, pts: number[], color: string, size: number, opacity: number, seed: number, pr?: Press): void {
   const rnd = mulberry32(seed);
   ctx.globalAlpha = opacity;
@@ -403,10 +302,9 @@ function drawBrush(
     case 'pen': drawPen(ctx, pts, color, size, opacity, smooth, pr); break;
     case 'pencil': drawPencil(ctx, pts, color, size, opacity, seed, smooth, pr); break;
     case 'marker': drawMarker(ctx, pts, color, size, opacity, smooth, pr); break;
-    case 'crayon': drawCrayon(ctx, pts, color, size, opacity, seed, pr); break;
     case 'spray': drawSpray(ctx, pts, color, size, opacity, seed, pr); break;
     case 'pixel': drawPixel(ctx, pts, color, size, opacity, pr?.w?.length ? pr.w : undefined); break;
-    default: drawMixedBrush(ctx, brush, pts, color, size, opacity, seed, smooth, pr);
+    default: if (!drawShaped(ctx, brush, pts, color, size, opacity, seed, smooth, pr)) drawMixedBrush(ctx, brush, pts, color, size, opacity, seed, smooth, pr);
   }
 }
 
@@ -455,6 +353,9 @@ function cutBy(c: OffscreenCanvas, cut: CanvasImageSource, dx: number, dy: numbe
   g.globalCompositeOperation = 'source-over';
 }
 
+/** What shadows are painted in: they are never quite black. */
+export const SHADE = '#2b1a2a';
+
 /**
  * Raised, pressed-in and torn-paper fills. Everything is worked out in the mask's own pixels with a margin for the
  * shadow, then drawn over the item's box. Light comes from the top left.
@@ -476,9 +377,9 @@ function drawFillEffect(ctx: Ctx, it: FillItem, mask: ImageBitmap): void {
   if (it.effect === 'raise' || it.effect === 'torn') {
     const lift = it.effect === 'torn' ? 0.6 : 1;
     const sh = maskAt('fx-a', mask, W, H, P + d * 0.5 * lift, P + d * 0.8 * lift, d * 0.8 * lift); // soft drop shadow
-    tintIn(sh, W, H, '#000');
+    tintIn(sh, W, H, SHADE);
     cutBy(sh, mask, P, P, 'destination-out');
-    put(sh, it.effect === 'torn' ? 0.35 : 0.42);
+    put(sh, 0.3);
   }
   if (it.effect === 'torn') {
     const paper = maskAt('fx-a', mask, W, H, P, P);
@@ -497,31 +398,31 @@ function drawFillEffect(ctx: Ctx, it: FillItem, mask: ImageBitmap): void {
     tintIn(lit, W, H, '#fff');
     const litSoft = maskAt('fx-b', lit, W, H, 0, 0, b * 0.6);
     cutBy(litSoft, mask, P, P, 'destination-in');
-    put(litSoft, it.effect === 'torn' ? 0.5 : 0.75);
+    put(litSoft, it.effect === 'torn' ? 0.25 : 0.48);
     const dark = maskAt('fx-a', mask, W, H, P, P); // inside, along the bottom-right edges
     cutBy(dark, mask, P - b, P - b, 'destination-out');
-    tintIn(dark, W, H, '#000');
+    tintIn(dark, W, H, SHADE);
     const darkSoft = maskAt('fx-b', dark, W, H, 0, 0, b * 0.6);
     cutBy(darkSoft, mask, P, P, 'destination-in');
-    put(darkSoft, it.effect === 'torn' ? 0.15 : 0.3);
+    put(darkSoft, it.effect === 'torn' ? 0.1 : 0.2);
   }
   if (it.effect === 'press') {
     // An inner shadow where the top-left wall falls away, and a lit rim along the bottom right.
     const hole = maskAt('fx-a', mask, W, H, P, P);
     cutBy(hole, mask, P + d * 0.5, P + d * 0.8, 'destination-out');
-    tintIn(hole, W, H, '#000');
+    tintIn(hole, W, H, SHADE);
     const holeSoft = maskAt('fx-b', hole, W, H, 0, 0, d * 0.5);
     cutBy(holeSoft, mask, P, P, 'destination-in');
-    put(holeSoft, 0.5);
+    put(holeSoft, 0.34);
     const b = d * 0.4;
     const rim = maskAt('fx-a', mask, W, H, P, P);
     cutBy(rim, mask, P - b, P - b, 'destination-out');
     tintIn(rim, W, H, '#fff');
     const rimSoft = maskAt('fx-b', rim, W, H, 0, 0, b * 0.5);
     cutBy(rimSoft, mask, P, P, 'destination-in');
-    put(rimSoft, 0.7);
+    put(rimSoft, 0.36);
     const floor = maskAt('fx-a', mask, W, H, P, P); // the pressed floor sits a touch darker
-    tintIn(floor, W, H, '#000');
+    tintIn(floor, W, H, SHADE);
     put(floor, 0.05);
   }
   ctx.globalAlpha = it.opacity;

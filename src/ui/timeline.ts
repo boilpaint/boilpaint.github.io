@@ -1,17 +1,22 @@
-import { frameCount, isAnimated, nextTagged } from '../model/anim';
+import { frameCount, isAnimated, MAX_ANIM_FRAMES, nextTagged } from '../model/anim';
 import { evenHold, isHeld, moveEdge, runAt, runsOf, slideRun } from '../model/cels';
 import { peakBetween } from '../model/sound';
 import type { FrameTag, Item, Layer, Project } from '../model/types';
+import { followersOf, linksAt } from '../model/links';
+import type { Writing } from '../model/writing';
 import { caret, el, group, iconButton, segment, setIcon, slider, switchRow, wordButton } from './dom';
 import { foldTab } from './fold-tab';
 import { ICONS } from './icons';
 import { safeStorage } from './tools';
+import { writingBand, type WritingBand } from './writing-band';
 
 export const TAG_COLORS: Record<FrameTag, string> = {
   red: '#e0525a', orange: '#ec8a3a', yellow: '#e6c234', green: '#5aa860', blue: '#4f86d6', purple: '#9a6ad0',
 };
 export const FRAME_TAGS = Object.keys(TAG_COLORS) as FrameTag[];
 
+/** What the button for a linked copy says. */
+export const LINKED = 'Linked copy: what you change on this drawing changes there too, not the other way round';
 const ZOOM_KEY = 'boilpaint.timeline.cell.v1';
 const MAX_CELL = 120;
 /** Below this width a frame is a plain cell: no picture. */
@@ -113,6 +118,9 @@ export interface TimelineHost {
   /** The frames being looped, or null for all of them. */
   range(): [number, number] | null;
   setRange(r: [number, number] | null): void;
+  /** Lines that draw themselves between two frames, on the layer you are on; `on`: the one the next line goes with. */
+  writings(): { w: Writing; on: boolean }[];
+  moveWriting(w: Writing, from: number, to: number): void;
   go(f: number): void;
   /** Tapped a layer's row on frame f: draw on that layer there. */
   pick(layerId: string, f: number): void;
@@ -126,6 +134,8 @@ export interface TimelineHost {
   add(): void;
   /** New frame after this one, copying it. */
   copy(): void;
+  /** A linked copy of this drawing: what changes on it changes there too. */
+  link(): void;
   /** An empty keyframe here, on the layer you are on. */
   addKey(): void;
   /** On 1s, 2s or 3s: each drawing lasts k frames. */
@@ -184,6 +194,7 @@ export function buildTimeline(host: TimelineHost): Timeline {
 
   const add = tap(wordButton('plus', 'New', 'New frame after this one'), () => host.add());
   const dup = tap(wordButton('copy', 'Copy', 'New frame, copying this one'), () => host.copy());
+  const link = tap(wordButton('link', 'Linked', LINKED), () => host.link());
   const keyBtn = tap(wordButton('empty', 'Empty', 'Empty keyframe here'), () => host.addKey());
   const ones = segment(['1', '2', '3'] as const, { 1: '1s', 2: '2s', 3: '3s' }, null, (k) => { host.exposure(+k); showOnes(); });
   [...ones.children].forEach((b, i) => { (b as HTMLElement).title = `On ${i + 1}s: a keyframe every ${i ? `${i + 1} frames` : 'frame'} on this layer`; });
@@ -196,7 +207,7 @@ export function buildTimeline(host: TimelineHost): Timeline {
     const r = l && isAnimated(l) ? runAt(l, f) : { start: f, end: f + 1 };
     host.setRange(r.end - r.start > 1 && r.end - r.start < n ? [r.start, r.end - 1] : [f, Math.min(n - 1, f + host.fps() - 1)]);
   });
-  const edits = part('bp-tl-mid', part('bp-tl-part', add, dup, keyBtn), sep(), part('bp-tl-part', el('span', 'bp-tl-ones', 'On'), ones), sep(), part('bp-tl-part', part('bp-tl-split', onion, onionMore), loop));
+  const edits = part('bp-tl-mid', part('bp-tl-part', add, dup, link, keyBtn), sep(), part('bp-tl-part', el('span', 'bp-tl-ones', 'On'), ones), sep(), part('bp-tl-part', part('bp-tl-split', onion, onionMore), loop));
 
   // Marking frames: the colors take the place of the buttons in the middle, so they can be tapped along while it plays.
   const dots = FRAME_TAGS.map((t) => {
@@ -261,6 +272,9 @@ export function buildTimeline(host: TimelineHost): Timeline {
   const bandA = el('div', 'bp-tl-band-h'), bandB = el('div', 'bp-tl-band-h end');
   bandA.title = 'Loop from here'; bandB.title = 'Loop to here';
   band.append(bandA, bandB);
+  /** The bands of the writings, and the one being dragged with where it is. */
+  const written: { band: WritingBand; w: Writing | null }[] = [];
+  let moving: { w: Writing; from: number; to: number } | null = null;
   const cellRow = el('div', 'bp-tl-row');
   const top = el('div', 'bp-tl-top');
   top.append(ruler, cellRow);
@@ -424,7 +438,7 @@ export function buildTimeline(host: TimelineHost): Timeline {
     // Ticks every second at the drawing's speed; labels thin out when seconds get narrow.
     const rate = host.fps(), secPx = rate * cell;
     const every = secPx >= 40 ? 1 : secPx >= 16 ? 5 : 10;
-    ruler.replaceChildren(band);
+    ruler.replaceChildren(band, ...written.map((w) => w.band.root));
     for (let s = 0; s * rate < n; s++) {
       const t = el('span', 'bp-tl-tick' + (s % every === 0 ? ' major' : ''));
       t.style.left = `${s * secPx}px`;
@@ -445,6 +459,22 @@ export function buildTimeline(host: TimelineHost): Timeline {
     loop.classList.toggle('on', !!r);
     loop.title = r ? 'Play everything again' : 'Loop just a part';
     if (r) { band.style.left = `${r[0] * cell}px`; band.style.width = `${(r[1] - r[0] + 1) * cell}px`; }
+    placeWritings();
+  }
+  /** Where lines draw themselves: a band for each writing, from its start to its end. */
+  function placeWritings(): void {
+    const ws = host.writings();
+    while (written.length < ws.length) { const b = writingBand(); written.push({ band: b, w: null }); ruler.append(b.root); }
+    written.forEach((x, i) => {
+      const s = ws[i], el = x.band.root;
+      x.w = s?.w ?? null;
+      el.hidden = !s;
+      if (!s) return;
+      const { from, to } = moving?.w === s.w ? moving : s.w;
+      el.style.left = `${from * cell}px`; el.style.width = `${(to - from + 1) * cell}px`;
+      el.classList.toggle('on', s.on);
+      x.band.done((host.current() - from + 1) / (to - from + 1));
+    });
   }
 
   function build(): void {
@@ -510,7 +540,7 @@ export function buildTimeline(host: TimelineHost): Timeline {
         r = { root: rowEl, eye, name: name.say, track, key: [], blocks: [] };
         rows.set(l.id, r);
       }
-      const key = [l.name, l.visible, n, cell, ...(isAnimated(l) ? [l.frames, l.held] : [l.kind, l.kind === 'sticker' ? l.start : 0, l.kind === 'drawing' ? l.items : 0])];
+      const key = [l.name, l.visible, n, cell, ...(isAnimated(l) ? [l.frames, l.held, l.links] : [l.kind, l.kind === 'sticker' ? l.start : 0, l.kind === 'drawing' ? l.items : 0])];
       if (key.length !== r.key.length || key.some((x, i) => x !== r.key[i])) { r.key = key; fillRow(r, l, n); }
       order.push(r.root);
     }
@@ -543,7 +573,8 @@ export function buildTimeline(host: TimelineHost): Timeline {
     };
     r.track.replaceChildren();
     r.blocks = [];
-    if (isAnimated(l)) for (const run of runsOf(l)) add_(run.start, run.end, `key${run.blank ? ' blank' : ''}${run.end === n ? ' last' : ''}`, run.blank ? null : l.frames[run.start]);
+    const copies = new Set(l.kind === 'drawing' ? l.links?.filter((k) => k.from).map((k) => k.f) : []);
+    if (isAnimated(l)) for (const run of runsOf(l)) add_(run.start, run.end, `key${run.blank ? ' blank' : ''}${copies.has(run.start) ? ' linked' : ''}${run.end === n ? ' last' : ''}`, run.blank ? null : l.frames[run.start]);
     else if (l.kind === 'drawing') add_(0, n, 'still', l.items, 'Same on every frame');
     else add_(l.kind === 'sticker' ? Math.min(n - 1, l.start ?? 0) : 0, n, 'still', null);
   }
@@ -552,10 +583,11 @@ export function buildTimeline(host: TimelineHost): Timeline {
   function mark(): void {
     const id = shownProject().activeLayerId, f = host.current();
     const set = (e: HTMLElement, cls: string, on: boolean) => { if (e.classList.contains(cls) !== on) e.classList.toggle(cls, on); };
+    const l = shownProject().layers.find((x) => x.id === id), from = l?.kind === 'drawing' ? linksAt(l, f).from : null, along = l?.kind === 'drawing' ? followersOf(l, f) : [];
     for (const [lid, r] of rows) {
       const on = lid === id;
       set(r.root, 'active', on);
-      for (const b of r.blocks) set(b.el, 'sel', on && f >= b.start && f < b.end);
+      for (const b of r.blocks) { set(b.el, 'sel', on && f >= b.start && f < b.end); set(b.el, 'kin', on && (from !== null || along.length > 0) && (b.start === from || along.includes(b.start) || (f >= b.start && f < b.end))); }
     }
   }
 
@@ -645,12 +677,14 @@ export function buildTimeline(host: TimelineHost): Timeline {
     | { kind: 'pan'; left: number; top: number }
     | { kind: 'scrub' }
     | { kind: 'range'; end: 0 | 1 }
+    | { kind: 'write'; w: Writing; part: -1 | 1; at: number }
     | { kind: 'edge' | 'slide'; layer: string; start: number; last: number; from: number; base: Project });
   let op: Op | null = null;
   const touches = new Map<number, number>();
   let pinch: { d: number; zoom: number; frame: number; mid: number } | null = null;
   const dropOp = () => {
     op = null;
+    if (moving) { moving = null; placeWritings(); }
     if (preview) { preview = null; refresh(); layout(); renderRows(); }
   };
   const scrubAt = (clientX: number) => {
@@ -676,6 +710,10 @@ export function buildTimeline(host: TimelineHost): Timeline {
     const base = { id: e.pointerId, x: e.clientX, y: e.clientY, moved: false };
     const pan = (tap?: () => void): Op => ({ ...base, kind: 'pan', left: scroller.scrollLeft, top: scroller.scrollTop, tap });
     if (t.classList.contains('bp-tl-band-h')) { op = { ...base, kind: 'range', end: t === bandA ? 0 : 1 }; return; }
+    if (t.classList.contains('bp-wr-h')) {
+      const x = written.find((v) => v.band.root.contains(t));
+      if (x?.w) { op = { ...base, kind: 'write', w: x.w, part: t.classList.contains('end') ? 1 : -1, at }; return; }
+    }
     if (ruler.contains(t)) { op = { ...base, kind: 'scrub' }; scrubAt(e.clientX); return; }
     const c = t.closest<HTMLElement>('.bp-tl-cell');
     if (c) { op = pan(() => tapFrame(+c.dataset.f!)); return; }
@@ -736,6 +774,16 @@ export function buildTimeline(host: TimelineHost): Timeline {
       if (next[0] !== cur[0] || next[1] !== cur[1]) host.setRange(next);
       return;
     }
+    if (op.kind === 'write') {
+      const { w, part } = op, by = Math.round(at - op.at);
+      const next = { w, from: part < 0 ? Math.max(0, Math.min(w.to, w.from + by)) : w.from, to: part > 0 ? Math.max(w.from, Math.min(MAX_ANIM_FRAMES - 1, w.to + by)) : w.to };
+      if (next.from === (moving ?? w).from && next.to === (moving ?? w).to) return;
+      moving = next;
+      const f = clampF(part < 0 ? next.from : next.to);
+      if (f !== host.current()) host.go(f); // shows what is there at that moment
+      else placeWritings();
+      return;
+    }
     if (host.project() !== op.base) { dropOp(); return; }
     const next = op.kind === 'edge' ? moveEdge(op.base, op.layer, op.start, Math.round(at)) : slideRun(op.base, op.layer, op.start, Math.round(at - op.from));
     if (next === (preview ?? op.base)) return;
@@ -752,6 +800,7 @@ export function buildTimeline(host: TimelineHost): Timeline {
     op = null;
     // Something else changed the drawing meanwhile (a fill landing, an undo): keep that, and drop the drag.
     if ((o.kind === 'edge' || o.kind === 'slide') && o.moved && host.project() !== o.base) { dropOp(); return; }
+    if (o.kind === 'write') { const m = moving; moving = null; if (m) host.moveWriting(m.w, m.from, m.to); placeWritings(); return; }
     if (!o.moved) { o.tap?.(); return; }
     if ((o.kind === 'edge' || o.kind === 'slide') && preview) {
       const next = preview;

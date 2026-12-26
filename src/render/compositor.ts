@@ -1,3 +1,4 @@
+import { MOVES } from '../model/boils';
 import { layerBoilFrame, slowestBoil } from '../model/timing';
 import { invert, itemBounds, mul } from '../model/geometry';
 import { MAX_LAYS, layAt } from '../model/lays';
@@ -5,7 +6,7 @@ import { cutFrom, fxAreas, fxMoves, hasFx, layerLooksAt, lookBeat, needBox, spre
 import { onionOps, type Onion } from '../model/onion';
 import { splitRuns, type Run, type RunOp } from '../model/runs';
 import type { InsideBlend } from '../model/types';
-import type { BoilSetting, BoilType, Layer, LookKind, PictureLayer, Mat2D, Project } from '../model/types';
+import type { BoilSetting, Layer, Look, LookKind, PictureLayer, Mat2D, Project } from '../model/types';
 import { isPicture, type DrawItem, type Item } from '../model/types';
 import { bakeCap, planBake, type BakePlan } from './bake';
 import type { AssetCache } from './brushes';
@@ -13,14 +14,15 @@ import type { Finished } from './finisher';
 import { itemSpill, opItems } from './torn';
 import {
   createCanvasTexture, createImageTexture, createTarget, cssColorPremultiplied, deleteTarget, getGL,
-  uploadBitmap, uploadImage, uploadMask, type GL, type Target,
+  uploadBitmap, uploadImage, uploadMask, type GL, type Program, type Target,
 } from './gl';
 import { InkPainter } from './ink-paint';
 import { drawLookMask, lookRim, type Sheet } from './look-mask';
+import { lookProgram, type LookProgram } from './look-shaders';
 import { LookPainter, needsMips } from './looks';
 import { Programs, type ProgramSource } from './programs';
 import { allInside, asDrawn, leftToPaint, opTokens, opsBounds, runCacheKey, unpremultiplied, wayToPaint, type Box, type RunPic, type Way } from './raster';
-import { BOIL, BOIL_TYPES, FULLSCREEN_VS, LAYER_FS, MAX_STRENGTH, QUAD_FS, QUAD_VS, boilFragment, effectPad, uniformsIn } from './shaders';
+import { BOIL, FULLSCREEN_VS, LAYER_FS, QUAD_FS, QUAD_VS, boilFragment, boilNumbers, boilProgram, effectPad, uniformsIn, type BoilProgram } from './shaders';
 import { cutsTo, imageBounds } from './under';
 import type { View } from './view';
 import { PAPER_TILE, paperOffset, paperScale, paperTile } from './paper';
@@ -31,7 +33,6 @@ import { dustCanvas, tapeCanvas } from './scanbed';
 const SCAN_PLAIN_GRAIN = 35;
 import type { PaperType } from '../model/types';
 
-const BOIL_UNIFORMS = ['uTex', 'uInv', 'uSrcSize', 'uPost', 'uSeed', 'uStrength', 'uPhase', 'uOpacity'];
 
 /** Flipbook budget: all boil frames' composites are cached while they fit in this many bytes. */
 export const FLIPBOOK_BUDGET_BYTES = 256 * 1024 * 1024;
@@ -67,22 +68,18 @@ export function runBounds(run: Run, w: number, h: number): Box | null {
   return clampBox(x0 - pad, y0 - pad, x1 + pad, y1 + pad, w, h);
 }
 
-/** A run or image is still (no effect pass needed) when its type is 'none' or its strength is 0. */
-function effectiveType(b: BoilSetting): BoilType {
-  // An unknown type (a file from a newer version) draws still rather than failing.
-  return b.type === 'none' || !(b.strength > 0) || !BOIL_TYPES.includes(b.type) ? 'none' : b.type;
-}
-
 /** What it draws with: a program for each way of moving, one that copies layers, one that shows the picture. */
-type ProgramName = BoilType | 'layer' | 'quad';
+type ProgramName = BoilProgram | 'layer' | 'quad';
 const programOf = (k: ProgramName): ProgramSource =>
   k === 'layer' ? { vs: FULLSCREEN_VS, fs: LAYER_FS, uniforms: uniformsIn(LAYER_FS) }
     : k === 'quad' ? { vs: QUAD_VS, fs: QUAD_FS, uniforms: uniformsIn(QUAD_VS, QUAD_FS) }
-      : { vs: FULLSCREEN_VS, fs: boilFragment(k), uniforms: BOIL_UNIFORMS };
-/** The ways things move in a drawing. */
-const movesIn = (p: Project): Set<BoilType> => new Set(p.layers.flatMap((l) => (!l.visible ? []
-  : isPicture(l) ? [effectiveType(l.boil)]
-    : l.kind === 'drawing' ? l.items.flatMap((it) => (it.kind === 'erase' ? [] : [effectiveType(it.boil)])) : [])));
+      : (() => { const fs = boilFragment(k as BoilProgram); return { vs: FULLSCREEN_VS, fs, uniforms: uniformsIn(fs) }; })();
+/** What the things in a drawing are moved with. */
+const movesIn = (p: Project): Set<BoilProgram> => new Set(p.layers.flatMap((l) => (!l.visible ? []
+  : isPicture(l) ? [boilProgram(l.boil)]
+    : l.kind === 'drawing' ? l.items.flatMap((it) => (it.kind === 'erase' ? [] : [boilProgram(it.boil)])) : [])));
+/** What is made ready ahead of time: each way to move. (With something on top: warmBoil, once a brush has it.) */
+const LIKELY: BoilProgram[] = MOVES.filter((m) => m !== 'reshuffle');
 
 /** A live run's picture on the GPU, and what it shows. */
 interface RunTex extends RunPic { tex: WebGLTexture }
@@ -226,32 +223,45 @@ export class Compositor {
 
   /** Gets one more way of moving ready in the background, so that picking it later doesn't wait. False: there are no more. */
   warmNext(): boolean {
-    if (this.disposed || this.isLost() || this.warmed >= BOIL_TYPES.length) return false;
-    if (this.progs.ready(BOIL_TYPES[this.warmed])) this.warmed++;
+    if (this.disposed || this.isLost() || this.warmed >= LIKELY.length) return false;
+    if (this.progs.ready(LIKELY[this.warmed])) this.warmed++;
     return true;
   }
 
+  /** Gets what a boil setting is drawn with ready in the background, before its first stroke. */
+  warmBoil(b: BoilSetting): void { if (!this.disposed && !this.isLost()) this.progs.warm(boilProgram(b)); }
+
   /** Gets a look ready in the background, before its first stroke. */
-  warmLook(kind: LookKind): void { if (!this.disposed && !this.isLost()) this.painter.warm(kind); }
+  warmLook(look: Look): void { if (!this.disposed && !this.isLost()) this.painter.warm(look); }
 
   /**
-   * Whether a look that isn't ready yet is left out of the picture instead of waited for (making one takes up to a few
-   * seconds). For the editor, which asks `looksArrived` on each frame; exports wait.
+   * Whether a look or a boil that isn't ready yet is left out of the picture instead of waited for (making one takes up
+   * to a few seconds). For the editor, which asks `looksArrived` on each frame; exports wait.
    */
   lazyLooks = false;
-  private missed = new Set<LookKind>(); // looks left out of the pictures made so far
-  private waits(kind: LookKind): boolean {
-    if (!this.lazyLooks || this.painter.ready(kind)) return false;
-    this.missed.add(kind);
+  private missed = new Map<LookProgram, Look>(); // looks left out of the pictures made so far
+  private waits(look: Look): boolean {
+    if (!this.lazyLooks || this.painter.ready(look)) return false;
+    this.missed.set(lookProgram(look), look);
     return true;
   }
   /** Whether the picture on show goes without this look for now. */
-  missing(kind: LookKind): boolean { return this.missed.has(kind); }
-  /** True once more of the looks that were left out are ready: the pictures are then made again, on the next render. */
+  missing(look: Look): boolean { return this.missed.has(lookProgram(look)); }
+  private missedBoils = new Set<BoilProgram>(); // ways to boil that the pictures made so far go without
+  /** What a boil setting is drawn with: while that is still being made, just how it moves (or standing still). */
+  private boilWith(boil: BoilSetting): Program {
+    const k = boilProgram(boil), { progs } = this;
+    if (!this.lazyLooks || progs.ready(k)) return progs.get(k) ?? progs.must('none');
+    this.missedBoils.add(k);
+    const move = k.split('+')[0] as BoilProgram;
+    return (move !== k && progs.ready(move) ? progs.get(move) : null) ?? progs.must('none');
+  }
+  /** True once more of what was left out is ready: the pictures are then made again, on the next render. */
   looksArrived(): boolean {
-    if (!this.missed.size || this.disposed || this.isLost()) return false;
+    if ((!this.missed.size && !this.missedBoils.size) || this.disposed || this.isLost()) return false;
     let more = false;
-    for (const k of [...this.missed]) if (this.painter.ready(k)) { this.missed.delete(k); more = true; }
+    for (const k of [...this.missedBoils]) if (this.progs.ready(k)) { this.missedBoils.delete(k); more = true; }
+    for (const [k, look] of [...this.missed]) if (this.painter.ready(look)) { this.missed.delete(k); more = true; }
     if (more) for (const s of this.slots) { s.frame = -1; s.stale = null; }
     return more;
   }
@@ -978,6 +988,7 @@ export class Compositor {
       const r = runs[i];
       bk.keys.push(r.key);
       if (!r.bounds) continue;
+      this.progs.get(boilProgram(r.run.boil)); // a bake is made once: it waits for what it is drawn with
       const cropped = st.patches.get(r.key);
       let tex = cropped?.tex ?? st.textures.get(r.key)?.tex;
       if (!tex) {
@@ -1225,7 +1236,7 @@ export class Compositor {
   /** Puts a modifier's look into `into`, over what is there: `comp` and, when that is another target, the layer so far. */
   private lookPass(r: LayerRun, mask: Patch, b: Box, v: Shown, fi: number, frames: number, into: Target, comp: Target, plan: LookPlan): void {
     const gl = this.gl, p = this.project!, look = r.run.look!, { dx, dy } = v;
-    if (this.waits(look.kind)) return;
+    if (this.waits(look)) return;
     let under: Target;
     if (look.kind === 'reveal') under = this.target(`behind${plan.shows.get(r) ?? 0}`);
     else {
@@ -1286,7 +1297,7 @@ export class Compositor {
     if (region) {
       const area = isPicture(layer) ? imageBounds(layer, p.width, p.height) ?? all : all;
       for (const f of fx) {
-        if (this.waits(f.look.kind)) continue;
+        if (this.waits(f.look)) continue;
         this.mips(cur, f.look.kind);
         blank(next);
         this.scissor(region);
@@ -1323,7 +1334,7 @@ export class Compositor {
       return;
     }
     // Still runs skip the effect: the 'none' program is a straight (transformed, posterized) copy.
-    const prog = this.progs.get(effectiveType(boil)) ?? this.progs.must('none');
+    const prog = this.boilWith(boil);
     gl.useProgram(prog.prog);
     gl.bindTexture(gl.TEXTURE_2D, tex);
     const u = prog.u;
@@ -1331,9 +1342,11 @@ export class Compositor {
     gl.uniformMatrix3fv(u.uInv, false, inv);
     gl.uniform2f(u.uSrcSize, srcW, srcH);
     gl.uniform1f(u.uPost, posterize > 1 ? posterize : 0);
-    gl.uniform1f(u.uSeed, fi * BOIL.seedStep + hash);
-    gl.uniform1f(u.uStrength, Math.max(0, Math.min(MAX_STRENGTH, boil.strength)) / 100);
-    gl.uniform1f(u.uPhase, fi / frames);
+    for (const [name, v] of Object.entries(boilNumbers(boil, fi, frames, hash))) {
+      const at = u[name];
+      if (!at) continue; // (this program has no use for it)
+      if (v.length === 1) gl.uniform1fv(at, v); else if (v.length === 2) gl.uniform2fv(at, v); else if (v.length === 3) gl.uniform3fv(at, v); else gl.uniform4fv(at, v);
+    }
     gl.uniform1f(u.uOpacity, opacity);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }

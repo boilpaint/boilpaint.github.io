@@ -1,16 +1,17 @@
 import { expandStickers } from '../model/sticker';
 import { paintLayers, sharedSize } from '../storage/thumb';
 import { frameCount, isAnimated, layerHasContent } from '../model/anim';
+import { MOVES } from '../model/boils';
 import { fxWords } from '../model/looks';
 import { addDrawingLayer, duplicateLayer, getLayer, mergeDown, mergeDownBlocker, moveLayer, removeLayer, updateLayer } from '../model/project';
-import { isPicture, MAX_VIDEOS, type Item, type Layer, type LayerFx, type Project } from '../model/types';
+import { isPicture, MAX_VIDEOS, type BoilSetting, type Item, type Layer, type LayerFx, type PictureLayer, type Project } from '../model/types';
 import { videosIn } from '../model/video';
 import type { AssetCache } from '../render/brushes';
 import { looksReady, paintLayerLooks, withoutLooks } from '../render/small';
-import { chips, dropMenu, el, fold, heading, iconButton, labelled, menuItem, segment, slider, wordButton } from './dom';
+import { dropMenu, el, fold, heading, iconButton, labelled, menuItem, segment, slider, wordButton } from './dom';
 import { effectsList, type EffectsCtx } from './effects';
 import type { Popover } from './popover';
-import { BOIL_LABELS, BOIL_TYPES, MAX_STRENGTH } from './tools';
+import { boilRows } from './boil-panel';
 
 export const MAX_LAYERS = 20;
 
@@ -327,9 +328,8 @@ export function buildLayersPanel(ctx: LayersCtx): LayersPanel {
         out.push(labelled('Path', ways), bar('Takes (frames)', 2, most, Math.min(most, path.frames), String, (q, v) => updateLayer(q, l.id, { path: { ...path, frames: v } })));
       } else out.push(labelled('Path', ways), el('p', 'bp-note', 'Draw a line on the canvas: the sticker follows its shape, one step per frame, from where it is now.'));
     } else {
-      const strength = bar('Strength', 0, MAX_STRENGTH, l.boil.strength, String, (q, v) => updateLayer(q, l.id, { boil: { ...l.boil, strength: v } }));
-      strength.classList.toggle('off', l.boil.type === 'none');
-      out.push(el('div', 'bp-sub', 'Boil'), chips(BOIL_TYPES, BOIL_LABELS, l.boil.type, (type) => edit((q) => updateLayer(q, l.id, { boil: { ...l.boil, type } })), 'four'), strength,
+      const boil = (b: BoilSetting) => (q: Project) => updateLayer(q, l.id, { boil: b });
+      out.push(el('div', 'bp-sub', 'Boil'), boilRows(() => (getLayer(ctx.project(), l.id) as PictureLayer).boil, (b, live) => (live ? ctx.preview(boil(b)(ctx.project())) : edit(boil(b))), { moves: MOVES.filter((m) => m !== 'reshuffle'), colors: ctx.inks }),
         // 1 is off; 2..32 is the number of tone levels
         bar('Posterize', 1, 32, l.posterize || 1, (v) => (v < 2 ? 'Off' : String(v)), (q, v) => updateLayer(q, l.id, { posterize: v < 2 ? 0 : v })));
     }

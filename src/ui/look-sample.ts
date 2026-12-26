@@ -1,4 +1,4 @@
-import { kindOf, MIXES, type Mix } from '../model/looks';
+import { defaultLook, kindOf, MIXES, type Mix } from '../model/looks';
 import type { LookBrush, LookKind, StrokeItem } from '../model/types';
 import type { AssetCache } from '../render/brushes';
 import { lookReady } from '../render/look-paint';
@@ -240,19 +240,19 @@ const SAMPLE_SCALE = 0.45;
 export function drawLookSample(c: HTMLCanvasElement, brush: LookBrush, shape: LookShape, make: (points: number[], closed: boolean) => StrokeItem): void {
   const kind = kindOf(brush), g = c.getContext('2d')! as unknown as OffscreenCanvasRenderingContext2D;
   const dpr = window.devicePixelRatio || 1, s = SAMPLE_SCALE * dpr, W = c.width / s, H = c.height / s;
-  if (!lookReady(kind)) {
-    drawLookTile(g, kind, shape, c.width, c.height);
-    if (!sheetReady) whenSheet(() => { if (!lookReady(kind)) drawLookTile(g, kind, shape, c.width, c.height); });
-    // try again soon, as long as the sample is on the page
-    window.setTimeout(() => { if (c.isConnected) drawLookSample(c, brush, shape, make); }, 160);
-    return;
-  }
   const pts: number[] = [];
   if (shape === 'loop') for (let i = 0; i < 40; i++) {
     const a = (i / 40) * Math.PI * 2, r = 1 + 0.1 * Math.sin(a * 3 + 1) + 0.05 * Math.cos(a * 5);
     pts.push(W / 2 + Math.cos(a) * W * 0.4 * r, H / 2 + Math.sin(a) * H * 0.38 * r);
   } else for (let i = 0; i <= 30; i++) pts.push(W * 0.24 + (i / 30) * W * 0.6, H / 2 + Math.sin((i / 30) * Math.PI * 2) * H * 0.07);
-  const it = make(pts, shape === 'loop');
+  const it = make(pts, shape === 'loop'), look = it.look ?? defaultLook(kind);
+  if (!lookReady(look)) {
+    drawLookTile(g, kind, shape, c.width, c.height);
+    if (!sheetReady) whenSheet(() => { if (!lookReady(look)) drawLookTile(g, kind, shape, c.width, c.height); });
+    // try again soon, as long as the sample is on the page
+    window.setTimeout(() => { if (c.isConnected) drawLookSample(c, brush, shape, make); }, 160);
+    return;
+  }
   g.setTransform(1, 0, 0, 1, 0, 0);
   g.globalAlpha = 1;
   g.globalCompositeOperation = 'source-over';
