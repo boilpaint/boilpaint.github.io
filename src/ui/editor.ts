@@ -23,7 +23,7 @@ import {
 } from '../model/cels';
 import { onionAt, type Onion } from '../model/onion';
 import { addVideoLayer, atMoment, playMoment, smoothRate, videoAssetsAt, videoPlaces, videosIn } from '../model/video';
-import { isLookBrush, isLookItem, kindOf, plainItem } from '../model/looks';
+import { defaultLook, isLookBrush, isLookItem, kindOf, plainItem } from '../model/looks';
 import {
   coversArea, effectDepth, inksOf, isLassoBrush, isLassoPaper, isMaterial, LASSO_LOOKS, LASSO_NOTES, LASSO_PAPER, lassoPaperItem, recolored, roughenLoop, shapeArea, type LassoLook,
 } from '../model/mixed-media';
@@ -1195,8 +1195,6 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     syncSelect();
     try { safeStorage()?.setItem(TOOL_KEY, JSON.stringify({ tool: t === 'eyedropper' ? lastBrush : t, lastBrush, shape: shapeKind, lasso: lassoLook })); } catch { /* ignore */ }
     // Ready by the time it is drawn with:
-    const m = modifierInHand();
-    if (m && !glLost) compositor.warmLook(kindOf(m));
     if (isSlowBrush(inHand())) finishing.wake();
     if (isMaterial(inHand())) following.wake();
     refreshSize();
@@ -1281,7 +1279,11 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
     chipDot.style.background = key === 'eraser' ? '#ffffff' : palette.color();
     chipDot.classList.toggle('square', key === 'pixel');
     chipBoil.textContent = key === 'eraser' ? 'Eraser' : boilName(st.boil);
-    if (key !== 'eraser' && compositor && !glLost) compositor.warmBoil(st.boil); // ready by the time it is drawn with
+    if (key !== 'eraser' && compositor && !glLost) { // what it is drawn with is ready by the first stroke
+      compositor.warmBoil(st.boil);
+      const m = modifierInHand();
+      if (m) compositor.warmLook(settings[m].look ?? defaultLook(kindOf(m)));
+    }
     if (studioOn) studio?.refreshTool();
     if (layout === 'compact') compact?.refreshTool();
   }
@@ -2241,7 +2243,7 @@ export function openEditor(root: HTMLElement, project: Project, deps: EditorDeps
       if (l.as && l.item.shape !== 'line') drawLoop(ctx, shapeArea(l.item.shape, l.item.a, l.item.b).points, !isLookBrush(l.as.brush), color);
       else drawItem(ctx, { ...l.item, transform: t, ...(torn || l.as ? { brush: 'marker' as const, opacity: l.item.opacity * (torn ? 0.8 : 0.45) } : {}) }, deps.assets);
     } else if (l.preview) l.preview.render(ctx, t, predicted); // incremental: only the new segment is drawn each frame
-    else if (l.kind === 'stroke' && compositor.missing(kindOf(l.item.brush as LookBrush))) drawItem(ctx, { ...plainItem(l.item), transform: t }, deps.assets); // its look isn't ready yet
+    else if (l.kind === 'stroke' && l.item.look && compositor.missing(l.item.look)) drawItem(ctx, { ...plainItem(l.item), transform: t }, deps.assets); // its look isn't ready yet
   }
 
   let ghost: { layer: StickerLayer; frame: number; canvas: OffscreenCanvas } | null = null;

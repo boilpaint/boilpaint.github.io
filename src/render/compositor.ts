@@ -6,7 +6,7 @@ import { cutFrom, fxAreas, fxMoves, hasFx, layerLooksAt, lookBeat, needBox, spre
 import { onionOps, type Onion } from '../model/onion';
 import { splitRuns, type Run, type RunOp } from '../model/runs';
 import type { InsideBlend } from '../model/types';
-import type { BoilSetting, Layer, LookKind, PictureLayer, Mat2D, Project } from '../model/types';
+import type { BoilSetting, Layer, Look, LookKind, PictureLayer, Mat2D, Project } from '../model/types';
 import { isPicture, type DrawItem, type Item } from '../model/types';
 import { bakeCap, planBake, type BakePlan } from './bake';
 import type { AssetCache } from './brushes';
@@ -18,6 +18,7 @@ import {
 } from './gl';
 import { InkPainter } from './ink-paint';
 import { drawLookMask, lookRim, type Sheet } from './look-mask';
+import { lookProgram, type LookProgram } from './look-shaders';
 import { LookPainter, needsMips } from './looks';
 import { Programs, type ProgramSource } from './programs';
 import { allInside, asDrawn, leftToPaint, opTokens, opsBounds, runCacheKey, unpremultiplied, wayToPaint, type Box, type RunPic, type Way } from './raster';
@@ -231,21 +232,21 @@ export class Compositor {
   warmBoil(b: BoilSetting): void { if (!this.disposed && !this.isLost()) this.progs.warm(boilProgram(b)); }
 
   /** Gets a look ready in the background, before its first stroke. */
-  warmLook(kind: LookKind): void { if (!this.disposed && !this.isLost()) this.painter.warm(kind); }
+  warmLook(look: Look): void { if (!this.disposed && !this.isLost()) this.painter.warm(look); }
 
   /**
    * Whether a look or a boil that isn't ready yet is left out of the picture instead of waited for (making one takes up
    * to a few seconds). For the editor, which asks `looksArrived` on each frame; exports wait.
    */
   lazyLooks = false;
-  private missed = new Set<LookKind>(); // looks left out of the pictures made so far
-  private waits(kind: LookKind): boolean {
-    if (!this.lazyLooks || this.painter.ready(kind)) return false;
-    this.missed.add(kind);
+  private missed = new Map<LookProgram, Look>(); // looks left out of the pictures made so far
+  private waits(look: Look): boolean {
+    if (!this.lazyLooks || this.painter.ready(look)) return false;
+    this.missed.set(lookProgram(look), look);
     return true;
   }
   /** Whether the picture on show goes without this look for now. */
-  missing(kind: LookKind): boolean { return this.missed.has(kind); }
+  missing(look: Look): boolean { return this.missed.has(lookProgram(look)); }
   private missedBoils = new Set<BoilProgram>(); // ways to boil that the pictures made so far go without
   /** What a boil setting is drawn with: while that is still being made, just how it moves (or standing still). */
   private boilWith(boil: BoilSetting): Program {
@@ -260,7 +261,7 @@ export class Compositor {
     if ((!this.missed.size && !this.missedBoils.size) || this.disposed || this.isLost()) return false;
     let more = false;
     for (const k of [...this.missedBoils]) if (this.progs.ready(k)) { this.missedBoils.delete(k); more = true; }
-    for (const k of [...this.missed]) if (this.painter.ready(k)) { this.missed.delete(k); more = true; }
+    for (const [k, look] of [...this.missed]) if (this.painter.ready(look)) { this.missed.delete(k); more = true; }
     if (more) for (const s of this.slots) { s.frame = -1; s.stale = null; }
     return more;
   }
@@ -1235,7 +1236,7 @@ export class Compositor {
   /** Puts a modifier's look into `into`, over what is there: `comp` and, when that is another target, the layer so far. */
   private lookPass(r: LayerRun, mask: Patch, b: Box, v: Shown, fi: number, frames: number, into: Target, comp: Target, plan: LookPlan): void {
     const gl = this.gl, p = this.project!, look = r.run.look!, { dx, dy } = v;
-    if (this.waits(look.kind)) return;
+    if (this.waits(look)) return;
     let under: Target;
     if (look.kind === 'reveal') under = this.target(`behind${plan.shows.get(r) ?? 0}`);
     else {
@@ -1296,7 +1297,7 @@ export class Compositor {
     if (region) {
       const area = isPicture(layer) ? imageBounds(layer, p.width, p.height) ?? all : all;
       for (const f of fx) {
-        if (this.waits(f.look.kind)) continue;
+        if (this.waits(f.look)) continue;
         this.mips(cur, f.look.kind);
         blank(next);
         this.scissor(region);

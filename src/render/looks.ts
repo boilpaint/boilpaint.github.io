@@ -1,7 +1,7 @@
 import { LOOKS } from '../model/looks';
 import type { BoilSetting, Look, LookKind, Mat2D, PaperType } from '../model/types';
 import { cssColorPremultiplied, type GL } from './gl';
-import { LOOK_UNIFORMS, lookFragment } from './look-shaders';
+import { LOOK_UNIFORMS, lookFragment, lookProgram, type LookProgram } from './look-shaders';
 import { PAPER_TILE, paperTile } from './paper';
 import { Programs } from './programs';
 import type { Box } from './raster';
@@ -34,26 +34,29 @@ export interface LookDraw {
   flipH?: number;
 }
 
-/** Draws looks with WebGL: one program per look, made the first time it is used. */
+/** Draws looks with WebGL: one program for each style of a look, made the first time it is used. */
 export class LookPainter {
-  private progs: Programs<LookKind>; // (one this device can't make draws nothing)
+  private progs: Programs<LookProgram>; // (one this device can't make draws nothing)
   private papers = new Map<PaperType, WebGLTexture>();
 
   constructor(private gl: GL) {
-    this.progs = new Programs(gl, (k) => ({ vs: FULLSCREEN_VS, fs: lookFragment(k as Exclude<LookKind, 'plain'>, BOIL.fbmGain), uniforms: LOOK_UNIFORMS }));
+    this.progs = new Programs(gl, (k) => {
+      const [kind, style] = k.split(':');
+      return { vs: FULLSCREEN_VS, fs: lookFragment(kind as Exclude<LookKind, 'plain'>, BOIL.fbmGain, Number(style)), uniforms: LOOK_UNIFORMS };
+    });
   }
 
   /** Starts making a look's program in the background, so its first stroke doesn't stutter. */
-  warm(kind: LookKind): void { if (kind !== 'plain') this.progs.warm(kind); }
+  warm(look: Look): void { if (look.kind !== 'plain') this.progs.warm(lookProgram(look)); }
 
   /** Whether a look can be drawn without waiting for its program; starts making it if it isn't there. */
-  ready(kind: LookKind): boolean { return kind === 'plain' || this.progs.ready(kind); }
+  ready(look: Look): boolean { return look.kind === 'plain' || this.progs.ready(lookProgram(look)); }
 
   /** Draws into the bound target (its scissor and blending are the caller's). Leaves texture unit 0 active. */
   draw(d: LookDraw): void {
     const { look } = d;
     if (look.kind === 'plain') return;
-    const gl = this.gl, made = this.progs.get(look.kind), m = LOOKS[look.kind];
+    const gl = this.gl, made = this.progs.get(lookProgram(look)), m = LOOKS[look.kind];
     if (!made) return;
     const { prog, u } = made;
     gl.useProgram(prog);
@@ -85,7 +88,6 @@ export class LookPainter {
     gl.uniform1f(u.uMix, d.mix ?? 1);
     gl.uniform1f(u.uClear, look.clear && m.ink?.(look.style) ? 1 : 0);
     gl.uniform1f(u.uPaperPx, PAPER_TILE * d.k * ((m.size && look.kind === 'paper' ? look.size : 100) / 100) * 1.2);
-    gl.uniform1i(u.uStyle, Math.max(0, m.styles?.findIndex(([id]) => id === look.style) ?? 0));
     gl.uniform1ui(u.uLay, d.lay >>> 0);
     const [ink, base] = look.kind === 'riso' && RISO_INKS[look.style ?? ''] ? RISO_INKS[look.style!] : [look.color ?? '#17161a', look.color2 ?? '#fdfbf6'];
     const c1 = cssColorPremultiplied(ink), c2 = cssColorPremultiplied(base);

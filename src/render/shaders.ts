@@ -212,6 +212,12 @@ export function boilNumbers(b: BoilSetting, fi: number, frames: number, hash: nu
 const f = (n: number) => (Number.isInteger(n) ? n.toFixed(1) : String(n));
 
 /**
+ * How often a loop goes, said so that it can't be known ahead: compilers write a loop with a known number of turns out in
+ * full, noise and all, and take seconds over it (up to 6 for a line with everything on top).
+ */
+export const TIMES = '#define TIMES(n) (uOpacity < 0.0 ? 0 : (n))';
+
+/**
  * The run / image-layer effect pass: one program for each way to move with what goes on top of it.
  * Uniforms (boilNumbers makes the ones that aren't about the picture):
  *   uTex      source texture (premultiplied)
@@ -250,12 +256,16 @@ uniform vec2 uChalk;
 uniform vec2 uShimmer;
 out vec4 outColor;
 const float TURN = 6.2831853;
-// How often a loop goes, said so that it can't be known ahead: compilers write a loop with a known number of turns out in
-// full, noise and all, and take seconds over it (up to 6 for a line with everything on top).
-#define TIMES(n) (uOpacity < 0.0 ? 0 : (n))
+${TIMES}
 
 // --- hashing (integer, precise on mobile GPUs) ---
 uint hashU(uint x) {
+  x ^= x >> 16; x *= 0x7feb352du;
+  x ^= x >> 15; x *= 0x846ca68bu;
+  x ^= x >> 16;
+  return x;
+}
+uvec4 hashU(uvec4 x) {
   x ^= x >> 16; x *= 0x7feb352du;
   x ^= x >> 15; x *= 0x846ca68bu;
   x ^= x >> 16;
@@ -268,14 +278,14 @@ float hashCell(ivec2 c, uint s) {
 }
 
 // --- value noise fBm, 4 octaves, result in 0..1 ---
+// Between the hashCell of the four corners around q, worked out together: one by one, compilers take four times as long.
 float vnoise(vec2 q) {
   vec2 i = floor(q);
   vec2 t = q - i;
   t = t * t * (3.0 - 2.0 * t);
-  ivec2 c = ivec2(i);
-  float a = hashCell(c, 0u), b = hashCell(c + ivec2(1, 0), 0u);
-  float d = hashCell(c + ivec2(0, 1), 0u), e = hashCell(c + ivec2(1, 1), 0u);
-  return mix(mix(a, b, t.x), mix(d, e, t.x), t.y);
+  uvec2 a = uvec2(ivec2(i) + 65536), b = a + 1u;
+  vec4 h = vec4(hashU(uvec4(a.x, b.x, a.x, b.x) ^ hashU(uvec4(a.y, a.y, b.y, b.y))) >> 8) * (1.0 / 16777216.0);
+  return mix(mix(h.x, h.y, t.x), mix(h.z, h.w, t.x), t.y);
 }
 float fbm(vec2 q) {
   float s = 0.0, amp = 1.0, norm = 0.0;

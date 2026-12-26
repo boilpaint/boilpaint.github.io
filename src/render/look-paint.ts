@@ -1,4 +1,4 @@
-import type { Look, LookKind, Mat2D } from '../model/types';
+import type { Look, Mat2D } from '../model/types';
 import { getGL, uploadImage, type GL } from './gl';
 import { LookPainter, needsMips } from './looks';
 import type { Box } from './raster';
@@ -35,9 +35,9 @@ function open(): Studio | null {
 }
 
 /** Whether a look can be painted here at once; if not, it is being got ready in the background (ask again). */
-export function lookReady(kind: LookKind): boolean {
+export function lookReady(look: Look): boolean {
   const st = open();
-  return !st || st.painter.ready(kind);
+  return !st || st.painter.ready(look);
 }
 
 export interface PaintLook {
