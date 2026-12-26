@@ -733,7 +733,7 @@ label.bp-line { cursor: pointer; }
 .bp-tl-inner { position: relative; }
 /* The 1 px around the sticky parts covers the sliver of what scrolls behind them, on screens where a pixel isn't whole. */
 .bp-tl-head { position: sticky; top: 0; z-index: 4; display: flex; background: var(--bp-panel); box-shadow: 0 -1px var(--bp-panel); }
-.bp-tl-corner { position: sticky; left: 0; z-index: 2; flex: none; width: var(--bp-tl-gutter); background: var(--bp-panel); box-shadow: -1px 0 var(--bp-panel); }
+.bp-tl-corner { position: sticky; left: 0; z-index: 3; flex: none; width: var(--bp-tl-gutter); background: var(--bp-panel); box-shadow: -1px 0 var(--bp-panel); }
 .bp-tl-ruler { position: relative; height: 24px; cursor: ew-resize; background: repeating-linear-gradient(90deg, var(--bp-line2) 0 1.5px, transparent 1.5px var(--bp-tl-cell)) bottom / 100% 6px no-repeat; }
 .bp-tl-dense .bp-tl-ruler { background: none; }
 .bp-tl-tick { position: absolute; bottom: 0; height: 12px; border-left: 1.5px solid var(--bp-line2); pointer-events: none; }
