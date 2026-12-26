@@ -13,9 +13,11 @@ import type { CelLink, DrawingLayer, Item, Layer, Mat2D, Project } from './types
 type Animated = DrawingLayer & { frames: Item[][] };
 
 const byId = (xs: Item[]) => new Map(xs.map((x) => [x.id, x]));
-function same(a: unknown, b: unknown): boolean {
+/** Whether two things say the same, whatever they are made of. Pure. */
+export function same(a: unknown, b: unknown): boolean {
   if (a === b) return true;
   if (typeof a !== 'object' || typeof b !== 'object' || !a || !b || Array.isArray(a) !== Array.isArray(b)) return false;
+  if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((x, i) => same(x, b[i]));
   const ka = Object.keys(a), kb = Object.keys(b);
   return ka.length === kb.length && ka.every((k) => same((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k]));
 }

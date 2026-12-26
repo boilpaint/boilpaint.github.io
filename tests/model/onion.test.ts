@@ -74,3 +74,32 @@ describe('onionOps', () => {
     expect(b).toBe(a);
   });
 });
+
+describe('ink that is on both drawings', () => {
+  const two = (a: Item[], b: Item[]): Project => {
+    const p = skin(make('ab'), 1, 1), l = p.layers[0] as DrawingLayer;
+    return { ...p, layers: [{ ...l, frames: [a, b] }] };
+  };
+  const A = stroke('A'), B = stroke('B'), C = stroke('C'), names = (p: Project, f: number) => seen(p, f)?.map((s) => s[0]) ?? null;
+  test('is left out: it would only tint the drawing on show', () => {
+    expect(names(two([A, B], [A, C]), 1)).toEqual(['B']);
+    expect(names(two([A, B], [A, C]), 0)).toEqual(['C']);
+    expect(names(two([A], [A, C]), 1)).toBeNull();
+  });
+  test('counts as the same after being read from a file, but not once it was changed', () => {
+    expect(names(two([A], [structuredClone(A), C]), 1)).toBeNull();
+    expect(names(two([A], [{ ...A, transform: [1, 0, 0, 1, 5, 0] }, C]), 1)).toEqual(['A']);
+    expect(names(two([A], [{ ...A, color: '#f00' }, C]), 1)).toEqual(['A']);
+    expect(names(two([A], [{ ...A, points: [0, 0, 10, 11] }, C]), 1)).toEqual(['A']);
+  });
+  test('leaves its erasers behind, for the ink that still shows', () => {
+    expect(names(two([A, B, rub('e')], [A, rub('e'), C]), 1)).toEqual(['Be']);
+    expect(names(two([A, rub('e')], [A, C]), 1)).toBeNull();
+  });
+  test('shows again when it is taken off the drawing on show, and only then is the skin another one', () => {
+    const p = two([A, B], [A, C]), key = (q: Project) => onionAt(q, 1)!.key;
+    expect(key(drawOn(p, 1, A, C, stroke('D')))).toBe(key(p));
+    expect(names(drawOn(p, 1, C), 1)).toEqual(['AB']);
+    expect(key(drawOn(p, 1, C))).not.toBe(key(p));
+  });
+});
